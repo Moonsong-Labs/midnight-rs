@@ -71,9 +71,9 @@ async fn fund(
                 .prepare(request)
                 .await?
         }
-        Fill::Assembled(tx_info) => {
+        Fill::Assembled { tx_info, ttl } => {
             let funding = wallet.funding(&tx_info.context)?;
-            prepare_no_validate(*tx_info, Some(&funding.dust)).await?
+            prepare_no_validate(*tx_info, Some(&funding.dust), ttl).await?
         }
         Fill::Sealed {
             tx_info,
