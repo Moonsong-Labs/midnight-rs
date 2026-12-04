@@ -819,6 +819,18 @@ mod tests {
         assert!(back.shielded.is_empty() && back.dust.is_empty());
     }
 
+    /// A NIGHT transfer spends only fallible UTXOs, so the node emits no
+    /// `UnshieldedTokens` event when its segment fails. The absent event
+    /// shows that the chain spent no UTXO, not that the spent list is unknown.
+    #[test]
+    fn a_partial_success_with_no_unshielded_tokens_event_hands_back_every_utxo() {
+        let outcome = Outcome::PartialSuccess {
+            spent: spent_utxos(None, [0; 32].into()),
+        };
+        let back = unspent(&reservation(), &outcome);
+        assert_eq!(back.unshielded, reservation().unshielded);
+    }
+
     /// A failed dispatch rolls back, so every input is unspent. An applied
     /// transaction spent them all. When no event shows what the chain spent,
     /// an input can be spent, so nothing goes back.
