@@ -162,8 +162,7 @@ filtering") rather than exact lookups, so the indexer cannot learn which
 specific UTXOs a wallet owns. Serving exact Merkle paths for specific UTXOs
 on demand would reveal which UTXOs the wallet intends to spend, undermining
 this privacy property. This is consistent with the overall architecture
-where clients build proofs locally and the indexer only serves opaque event
-streams.
+where clients build proofs locally.
 
 ## Wallet Lifecycle
 

@@ -156,11 +156,11 @@ let state: MyPrivateState = match store.head(contract.address()).await? {
 };
 ```
 
-Give `contract.address()`, the lower-case hex form that the calls use, because the store keys each journal by the exact string. `None` means that no call recorded a state, so the next call starts from `Default`. The head can be a `Pending` snapshot whose transaction has no verdict yet.
+Give `contract.address()`, the lower-case hex form that the calls use, because the store keys each journal by the exact string. `None` means that no call or deploy recorded a state, so the next call starts from `Default`. The head can be a `Pending` snapshot whose transaction has no verdict yet.
 
 ### Starting a joined contract from off-chain data
 
-`Contract::at` takes no private state, so the witnesses of a joined contract start from `Default`. To start from data that you hold off-chain, put the data in your `Witnesses` value and set `PrivateState = Option<T>`. A witness gets `&self`, so it can build the state when it finds `None`:
+`Contract::at` takes no private state, so the witnesses of a joined contract start from `Default` while the store holds no state for the contract. To start from data that you hold off-chain, put the data in your `Witnesses` value and set `PrivateState = Option<T>`. A witness gets `&self`, so it can build the state when it finds `None`:
 
 ```rust,ignore
 struct MyWitnesses {
