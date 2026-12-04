@@ -36,8 +36,6 @@ async fn the_hash_the_sdk_computes_is_the_one_the_chain_uses() {
         .await
         .expect("submit self-transfer");
     let transaction_hash = pending.transaction_hash();
-    // The wait reads the chainHead follow of the node connection, which the
-    // handle keeps after its provider drops.
     drop(provider);
     let receipt = tokio::time::timeout(Duration::from_secs(120), pending.get_receipt())
         .await
