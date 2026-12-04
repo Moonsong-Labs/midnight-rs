@@ -54,9 +54,9 @@ struct NodeConnection {
 
 /// The task that drives the chainHead follow of a connection.
 ///
-/// The follow restarts after each stop or reconnect, so on a node that serves
-/// it the task runs, and holds the connection open, until the drop of the last
-/// `Arc` of this value aborts it.
+/// The follow restarts after each stop or reconnect. So on a node that serves
+/// it, the task runs until the drop of the last `Arc` of this value aborts it.
+/// While it runs, it holds the connection open.
 ///
 /// Each holder of the client of a connection holds an `Arc` of it, because the
 /// client reads blocks and transaction statuses through the follow.
