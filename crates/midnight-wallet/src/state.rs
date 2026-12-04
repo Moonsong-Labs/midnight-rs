@@ -19,7 +19,7 @@ use super::pending::{PendingBook, PendingFile, PendingReservations, lock, within
 use crate::chain_pin::ChainPin;
 use crate::generation::Generation;
 use crate::replay::{
-    LedgerStream, UnshieldedReplay, replay_ledger_events, replay_unshielded_events,
+    LedgerStream, UnshieldedReplay, id_range, replay_ledger_events, replay_unshielded_events,
 };
 use crate::storage::wallet_storage_id;
 use crate::wallet::ChainSync;
@@ -1169,16 +1169,25 @@ pub(crate) async fn replay_zswap_events(
         start_id,
         resuming,
         progress,
-        |id, raw, ledger| {
-            if ledger != Generation::V9 {
-                return Err(WalletError::Sync(format!(
-                    "zswap event id={id} is ledger 8 data after the fork"
-                )));
-            }
-            let ev = decode_event(raw, "zswap")?;
-            state = state
-                .replay_events(secret_keys, [&ev])
-                .map_err(|e| WalletError::Sync(format!("replay zswap event id={id}: {e}")))?;
+        |events| {
+            let decoded = events
+                .iter()
+                .map(|event| {
+                    if event.ledger != Generation::V9 {
+                        return Err(WalletError::Sync(format!(
+                            "zswap event id={} is ledger 8 data after the fork",
+                            event.id
+                        )));
+                    }
+                    decode_event(&event.bytes, "zswap")
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            state = state.replay_events(secret_keys, &decoded).map_err(|e| {
+                WalletError::Sync(format!(
+                    "replay zswap events id={:?}: {e}",
+                    id_range(events)
+                ))
+            })?;
             Ok(())
         },
     )
@@ -1206,6 +1215,10 @@ pub(crate) struct DustReplay {
 /// The replay consumes the ledger 8 events without applying them. The hard
 /// fork to ledger 9 replaced the chain's Dust state with an empty one, so
 /// these events describe Dust that no longer exists.
+///
+/// When the count of consumed events passes a multiple of
+/// `DUST_CHECKPOINT_INTERVAL`, the replay applies those events and then hands
+/// the wallet to `checkpoint`, with the id of the last event that it consumed.
 pub(crate) async fn replay_dust_events(
     sub_client: &SubscriptionClient,
     mut dust_wallet: DustWallet<DefaultDB>,
@@ -1234,24 +1247,31 @@ pub(crate) async fn replay_dust_events(
         start_id,
         resuming,
         progress,
-        move |id, raw, ledger| {
-            if ledger == Generation::V9 {
-                let ev = decode_event(raw, "dust")?;
-                wallet
-                    .replay_events([&ev])
-                    .map_err(|e| WalletError::Sync(format!("apply dust event id={id}: {e}")))?;
-                if let Some(t) = event_block_time(&ev) {
+        move |events| {
+            let decoded = events
+                .iter()
+                .filter(|event| event.ledger == Generation::V9)
+                .map(|event| decode_event(&event.bytes, "dust"))
+                .collect::<Result<Vec<_>, _>>()?;
+            if !decoded.is_empty() {
+                wallet.replay_events(&decoded).map_err(|e| {
+                    WalletError::Sync(format!("apply dust events id={:?}: {e}", id_range(events)))
+                })?;
+            }
+            for ev in &decoded {
+                if let Some(t) = event_block_time(ev) {
                     *last_time = Some(t);
                 }
-                if let Some(n) = event_spend_nullifier(&ev) {
+                if let Some(n) = event_spend_nullifier(ev) {
                     nullifiers.push(n);
                 }
             }
-            consumed += 1;
-            if consumed.is_multiple_of(DUST_CHECKPOINT_INTERVAL)
+            let before = consumed;
+            consumed += events.len() as u64;
+            if before / DUST_CHECKPOINT_INTERVAL != consumed / DUST_CHECKPOINT_INTERVAL
                 && let Some(save) = &checkpoint
             {
-                save(wallet, id);
+                save(wallet, *id_range(events).end());
             }
             Ok(())
         },
