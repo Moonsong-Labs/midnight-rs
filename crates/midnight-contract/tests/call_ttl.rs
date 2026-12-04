@@ -65,14 +65,15 @@ async fn a_call_with_a_short_ttl_lands() {
 
     let tx: FinalizedTransaction<DefaultDB> =
         tagged_deserialize(&mut &call[..]).expect("a proven call");
+    let ttls: Vec<u64> = tx
+        .intents()
+        .map(|(_, intent)| intent.ttl.to_secs())
+        .collect();
     let requested = before + TTL.as_secs()..=after + TTL.as_secs();
-    for (segment, intent) in tx.intents() {
-        let ttl = intent.ttl.to_secs();
-        assert!(
-            requested.contains(&ttl),
-            "the intent at segment {segment} has a TTL of {ttl}, outside {requested:?}"
-        );
-    }
+    assert!(
+        !ttls.is_empty() && ttls.iter().all(|ttl| requested.contains(ttl)),
+        "the call's intent TTLs {ttls:?} are not all in {requested:?}"
+    );
 
     provider
         .send_transaction(TransactionRequest::sponsor(call))
