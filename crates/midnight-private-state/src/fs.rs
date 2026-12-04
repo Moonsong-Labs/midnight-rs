@@ -89,12 +89,17 @@ struct ExportEntry {
 /// exclusive lock on `<root>/journal.lock`. So stores on one root, in one
 /// process or in several, never interleave their changes. A call that waits
 /// for the lock blocks its thread.
+///
+/// Where the platform or the filesystem has no file lock, the store makes
+/// the change without it. Then only clones of one store wait for each other,
+/// and only for changes to one address.
 #[derive(Debug, Clone)]
 pub struct FsPrivateStateProvider {
     root: PathBuf,
-    /// Per-address mutexes, shared by clones. Two tasks of this store that
-    /// change one journal wait for each other here, off the worker thread,
-    /// before they take the blocking lock of [`Self::with_journal_lock`].
+    /// Per-address mutexes, shared by clones. A task that changes the journal
+    /// of one address waits here without blocking its thread, then takes the
+    /// file lock of [`Self::with_journal_lock`]. `forget_all` and
+    /// `import_private_states` take only the file lock.
     locks: Arc<StdMutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
 }
 
@@ -160,7 +165,7 @@ impl FsPrivateStateProvider {
         Some(store)
     }
 
-    /// The mutex of `address` in `locks`, created on first use.
+    /// Locks the mutex of `address` in `locks`, created on first use.
     async fn lock_address(&self, address: &str) -> tokio::sync::OwnedMutexGuard<()> {
         let lock = {
             let mut map = self.locks.lock().expect("private-state lock map poisoned");
@@ -173,15 +178,22 @@ impl FsPrivateStateProvider {
     /// type docs). `f` is synchronous because the lock blocks the thread. If
     /// a holder awaited, a waiter could block the one worker thread that the
     /// holder needs.
+    ///
+    /// Runs `f` with no file lock when the platform or the filesystem has
+    /// none (`ErrorKind::Unsupported`).
     fn with_journal_lock<T>(
         &self,
         f: impl FnOnce() -> Result<T, PrivateStateError>,
     ) -> Result<T, PrivateStateError> {
         create_private_dir(&self.root)?;
         let path = self.root.join(JOURNAL_LOCK);
-        let _lock = open_lock_file(&path)
-            .and_then(|file| file.lock().map(|()| file))
-            .map_err(|e| PrivateStateError::Io(format!("lock {}: {e}", path.display())))?;
+        let lock_error = |e| PrivateStateError::Io(format!("lock {}: {e}", path.display()));
+        let lock_file = open_lock_file(&path).map_err(lock_error)?;
+        if let Err(e) = lock_file.lock()
+            && e.kind() != std::io::ErrorKind::Unsupported
+        {
+            return Err(lock_error(e));
+        }
         f()
     }
 

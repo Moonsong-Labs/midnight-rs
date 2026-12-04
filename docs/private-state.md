@@ -97,7 +97,7 @@ Under the store root, one directory per contract address, one file per snapshot:
 
 `forget_all`, `clear_signing_keys`, `export_private_states` and `export_signing_keys` act on the store of one wallet. They do not touch the store of another wallet under the same base.
 
-Every change to a journal, `forget` and `forget_all` included, holds an exclusive lock on `<root>/journal.lock`. So stores on one root, in one process or in several, never interleave their changes. A call that waits for the lock blocks its thread.
+Every change to a journal, `forget` and `forget_all` included, holds an exclusive lock on `<root>/journal.lock`. So stores on one root, in one process or in several, never interleave their changes. A call that waits for the lock blocks its thread. Where the platform or the filesystem has no file lock, the store makes the change without it. Then only clones of one store wait for each other, and only for changes to one address.
 
 On Unix, the store creates its directories with mode 0700 and its files with mode 0600, so no other local user can read the private state or the signing keys. An existing directory keeps its mode. Other platforms keep their default permissions.
 
