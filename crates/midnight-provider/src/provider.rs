@@ -128,7 +128,8 @@ impl MidnightProvider {
     /// Create a provider from the node's WebSocket URL.
     ///
     /// The node connection is **not** established here; it is deferred to
-    /// the first call that requires it.
+    /// the first call that requires it. A `ws://` URL to a host other than
+    /// loopback logs a warning, because its data travels in clear text.
     ///
     /// A wallet is built on its own and attached with
     /// [`Self::with_wallet`]. With the local implementation from
@@ -148,6 +149,12 @@ impl MidnightProvider {
     /// # }
     /// ```
     pub fn new(node_url: &str) -> Self {
+        if let Some(host) = clear_text_remote_host(node_url) {
+            warn!(
+                host,
+                "The node URL sends data in clear text to a remote host. Use wss:// for a remote node."
+            );
+        }
         Self {
             node_url: node_url.to_string(),
             wallet: (),
@@ -470,6 +477,30 @@ mod names_no_contract_tests {
         assert!(!names_no_contract(&refusal(
             "Unable to get requested contract state"
         )));
+    }
+}
+
+/// The host that `url` reaches in clear text, when that host is not loopback.
+pub(crate) fn clear_text_remote_host(url: &str) -> Option<String> {
+    if subxt::rpcs::utils::url_is_secure(url).ok()? {
+        return None;
+    }
+    reqwest::Url::parse(url).ok()?.host_str().map(str::to_owned)
+}
+
+#[cfg(test)]
+mod clear_text_remote_host_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_remote_host_without_tls_is_named_without_credentials() {
+        assert_eq!(
+            clear_text_remote_host("http://user:secret@prover.example.com:6300/?token=x")
+                .as_deref(),
+            Some("prover.example.com")
+        );
+        assert_eq!(clear_text_remote_host("wss://node.example.com:443"), None);
+        assert_eq!(clear_text_remote_host("http://localhost:6300"), None);
     }
 }
 

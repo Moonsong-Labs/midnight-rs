@@ -3,8 +3,10 @@
 use std::sync::Arc;
 
 use midnight_helpers::{DefaultDB, ProofProvider};
+use tracing::warn;
 
 use crate::local_prover::LocalProver;
+use crate::provider::clear_text_remote_host;
 use crate::remote_prover::RemoteProofServer;
 
 /// Where proofs are made.
@@ -47,6 +49,9 @@ impl Prover {
     /// within that deadline. A failed proof fails the fill with
     /// [`WalletError::Proving`](midnight_types::WalletError::Proving).
     ///
+    /// An `http://` URL to a host other than loopback logs a warning, because
+    /// each proof request sends the witness values in clear text.
+    ///
     /// ```rust,no_run
     /// # const NODE_URL: &str = "ws://localhost:9944";
     /// use midnight_provider::{MidnightProvider, Prover};
@@ -55,6 +60,12 @@ impl Prover {
     ///     MidnightProvider::new(NODE_URL).with_prover(Prover::remote("http://localhost:6300"));
     /// ```
     pub fn remote(url: &str) -> Self {
+        if let Some(host) = clear_text_remote_host(url) {
+            warn!(
+                host,
+                "The proof server URL sends the witness values in clear text to a remote host. Use https:// for a remote proof server."
+            );
+        }
         Self(Backend::Remote(Arc::new(RemoteProofServer::new(
             url.to_owned(),
         ))))
