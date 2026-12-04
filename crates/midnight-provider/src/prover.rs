@@ -61,10 +61,7 @@ impl Prover {
     /// ```
     pub fn remote(url: &str) -> Self {
         if let Some(host) = clear_text_remote_host(url) {
-            warn!(
-                host,
-                "The proof server URL sends the witness values in clear text to a remote host. Use https:// for a remote proof server."
-            );
+            warn!(host, "proof requests to a remote host are not encrypted");
         }
         Self(Backend::Remote(Arc::new(RemoteProofServer::new(
             url.to_owned(),

@@ -150,10 +150,7 @@ impl MidnightProvider {
     /// ```
     pub fn new(node_url: &str) -> Self {
         if let Some(host) = clear_text_remote_host(node_url) {
-            warn!(
-                host,
-                "The node URL sends data in clear text to a remote host. Use wss:// for a remote node."
-            );
+            warn!(host, "the connection to a remote node is not encrypted");
         }
         Self {
             node_url: node_url.to_string(),
