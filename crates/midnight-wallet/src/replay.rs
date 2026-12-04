@@ -1175,8 +1175,9 @@ mod tests {
 
         /// A reconnect resumes after the last event read, which can still
         /// wait in the batch. A batch per connection loses the events of a
-        /// dropped one while the cursor moves past them. A batch that holds
-        /// events of two generations reaches the ledger of only one of them.
+        /// dropped one while the cursor moves past them. The stream also
+        /// crosses from ledger 8 to ledger 9, and each call must hold the
+        /// events of one generation.
         #[tokio::test]
         async fn a_replay_applies_each_event_once_in_batches_of_one_generation() {
             let last = 10;
