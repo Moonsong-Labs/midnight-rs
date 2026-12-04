@@ -109,10 +109,9 @@ impl TransactionRequest {
     /// TypeScript wallet SDK sends it. So one transfer can spend many NIGHT
     /// UTXOs. The fallible offer fails, for example, when another transaction
     /// spent one of its UTXOs first. The transaction then still pays the fee
-    /// and drops the payment. The wait on the sent transaction returns
-    /// `NotApplied::PartialSuccess`. The transfer's other UTXOs stay reserved
-    /// until its TTL passes (see [`Self::with_ttl`]). A transfer of any other
-    /// token applies whole or not at all.
+    /// and drops the payment. The wait for the finalized verdict returns
+    /// `NotApplied::PartialSuccess`, and it hands the transfer's UTXOs back to
+    /// the wallet. A transfer of any other token applies whole or not at all.
     ///
     /// Read `to` from an unshielded address with
     /// [`parse_unshielded_recipient`](crate::address::parse_unshielded_recipient),

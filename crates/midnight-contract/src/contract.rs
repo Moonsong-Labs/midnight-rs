@@ -1576,8 +1576,10 @@ impl<P> Contract<P> {
     /// submit hands them back before it returns. A wait on the [`PendingCall`]
     /// that reads
     /// [`SubmitError::Invalid`](midnight_provider::SubmitError::Invalid) also
-    /// hands them back. Any other error from the submit on keeps them reserved
-    /// until a sync sees the chain spend them, or until their TTL passes.
+    /// hands them back. A wait that reads `NotApplied` hands back those that
+    /// the transaction did not spend. Any other error from the submit on keeps
+    /// them reserved until a sync sees the chain spend them, or until their TTL
+    /// passes.
     #[doc(hidden)]
     #[expect(
         clippy::too_many_arguments,

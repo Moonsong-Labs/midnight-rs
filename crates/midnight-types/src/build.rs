@@ -325,11 +325,20 @@ impl KeptReservation {
     }
 
     /// Hand the inputs back now, because the transaction can no longer land.
-    pub fn release(self) {
+    pub fn release(mut self) {
+        let spent = std::mem::take(&mut self.spent);
+        self.release_part(&spent);
+    }
+
+    /// Hand back `part` of the inputs now, because the chain applied the
+    /// transaction without them. The other inputs stay reserved.
+    ///
+    /// `part` holds entries of [`Self::spent`], each with its stamp.
+    pub fn release_part(self, part: &SpentInputs) {
         if let Some(release) = self.release
-            && !self.spent.is_empty()
+            && !part.is_empty()
         {
-            release(&self.spent);
+            release(part);
         }
     }
 }
@@ -409,6 +418,18 @@ mod tests {
         let (reservation, released) = recorded(spending(8));
         reservation.keep_on_drop().release();
         assert_eq!(*released.lock().unwrap(), [Nullifier(HashOutput([8; 32]))]);
+    }
+
+    /// A partial release hands back only what the transaction did not spend. A
+    /// release of the whole set would let a later build select an input that
+    /// the chain spent.
+    #[test]
+    fn a_partial_release_hands_back_only_its_part() {
+        let mut spent = spending(1);
+        spent.shielded.extend(spending(2).shielded);
+        let (reservation, released) = recorded(spent);
+        reservation.keep_on_drop().release_part(&spending(2));
+        assert_eq!(*released.lock().unwrap(), [Nullifier(HashOutput([2; 32]))]);
     }
 
     /// A registration or a sponsor refuses `without_fee`, and a sponsor
