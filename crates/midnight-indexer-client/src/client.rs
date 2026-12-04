@@ -23,8 +23,8 @@ impl IndexerClient {
     /// the query URL, and the client sends the endpoint's credential on each
     /// query.
     ///
-    /// The client follows no redirect, so a query that gets a 3xx fails. A
-    /// redirect to another host carries the credential header there.
+    /// The client follows no redirect, so a query that gets a 3xx fails. This
+    /// keeps the credential header from the host that a redirect names.
     ///
     /// # Errors
     ///
