@@ -662,8 +662,8 @@ impl Wallet {
     ///
     /// `reserved_at` should be the [`chain_time`] of the build context
     /// (typically [`PreparedTransfer::reserved_at`](midnight_types::build::PreparedTransfer::reserved_at)),
-    /// which a release names. `expires_at` should be the TTL of the
-    /// transaction ([`PreparedTransfer::expires_at`](midnight_types::build::PreparedTransfer::expires_at)):
+    /// which a release names. `expires_at` should be the time after which the
+    /// transaction can no longer land ([`PreparedTransfer::expires_at`](midnight_types::build::PreparedTransfer::expires_at)):
     /// TTL eviction compares it against the chain time of `block_context`.
     /// Confirmed-state files never persist these reservations.
     ///
