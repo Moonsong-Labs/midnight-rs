@@ -14,7 +14,9 @@ use midnight_helpers::{
 };
 use tracing::info;
 
-use crate::remote_prover::{ProofServerError, REQUEST_TIMEOUT, RemoteProofServer, post};
+use crate::remote_prover::{
+    ProofServerError, REQUEST_TIMEOUT, RemoteProofServer, http_client, post,
+};
 
 #[async_trait]
 impl<D: DB + Clone> ProofProvider<D> for RemoteProofServer {
@@ -35,7 +37,7 @@ impl<D: DB + Clone> ProofProvider<D> for RemoteProofServer {
         let proving = tokio::task::spawn_blocking(move || {
             let client = ProofServerClient {
                 server: ProofServerProvider { base_url, resolver },
-                http: reqwest::Client::new(),
+                http: http_client(),
             };
             tokio::runtime::Builder::new_current_thread()
                 .enable_all()

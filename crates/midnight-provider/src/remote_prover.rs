@@ -36,6 +36,17 @@ pub(crate) enum ProofServerError {
     UnsupportedProofVersion(String),
 }
 
+/// The HTTP client of one proof.
+///
+/// It follows no redirect, so a 3xx fails the request: the request body holds
+/// the witness values, and a 307 or 308 sends it again to the new host.
+pub(crate) fn http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("an HTTP client with the default TLS setup")
+}
+
 /// POST `body` to the proof server's `endpoint` and return the response body.
 ///
 /// `timeout` bounds the whole request, retries included. This function retries
@@ -151,29 +162,45 @@ mod tests {
 
     use super::*;
 
-    /// A proof server that records the body of each request and then sends
-    /// `answer`, or holds the connection with no answer when `answer` is
-    /// `None`. It returns its URL and the recorded bodies.
-    async fn proof_server(answer: Option<&'static [u8]>) -> (String, Arc<Mutex<Vec<Vec<u8>>>>) {
+    /// A proof server that records the body of each request. It sends the
+    /// answers in turn and repeats the last one, or holds each connection
+    /// with no answer when `answers` is empty. It returns its URL and the
+    /// recorded bodies.
+    async fn proof_server(answers: Vec<String>) -> (String, Arc<Mutex<Vec<Vec<u8>>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let bodies = Arc::new(Mutex::new(Vec::new()));
         let recorded = Arc::clone(&bodies);
+        let answers = Arc::new(answers);
         tokio::spawn(async move {
             loop {
                 let (mut stream, _) = listener.accept().await.unwrap();
                 let recorded = Arc::clone(&recorded);
+                let answers = Arc::clone(&answers);
                 tokio::spawn(async move {
                     let body = read_request_body(&mut stream).await;
-                    recorded.lock().unwrap().push(body);
-                    match answer {
-                        Some(answer) => stream.write_all(answer).await.unwrap(),
+                    let index = {
+                        let mut recorded = recorded.lock().unwrap();
+                        recorded.push(body);
+                        recorded.len() - 1
+                    };
+                    match answers.get(index).or(answers.last()) {
+                        Some(answer) => stream.write_all(answer.as_bytes()).await.unwrap(),
                         None => std::future::pending().await,
                     }
                 });
             }
         });
         (url, bodies)
+    }
+
+    /// An HTTP/1.1 answer that closes the connection. Each of `headers` ends
+    /// with `\r\n`.
+    fn answer(status: &str, headers: &str, body: &str) -> String {
+        format!(
+            "HTTP/1.1 {status}\r\n{headers}content-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        )
     }
 
     /// Read one HTTP request to its end, so that the close after the answer
@@ -203,8 +230,8 @@ mod tests {
     /// A timed-out attempt leaves no time for a retry.
     #[tokio::test]
     async fn a_server_that_does_not_answer_fails_the_request_at_its_deadline() {
-        let (url, bodies) = proof_server(None).await;
-        let http = reqwest::Client::new();
+        let (url, bodies) = proof_server(vec![]).await;
+        let http = http_client();
 
         let request = post(
             &http,
@@ -228,13 +255,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_5xx_is_retried_with_the_same_body_until_the_retries_run_out() {
-        let (url, bodies) = proof_server(Some(
-            b"HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
-        ))
-        .await;
+        let (url, bodies) = proof_server(vec![answer("503 Service Unavailable", "", "")]).await;
 
         let err = post(
-            &reqwest::Client::new(),
+            &http_client(),
             &url,
             "/prove",
             b"preimage".to_vec(),
@@ -257,10 +281,39 @@ mod tests {
         );
     }
 
+    /// The body is the proof preimage, which holds the witness values.
+    #[tokio::test]
+    async fn a_redirect_fails_the_request_and_its_target_gets_no_preimage() {
+        let (target, target_bodies) = proof_server(vec![answer("200 OK", "", "proof")]).await;
+        let location = format!("location: {target}/prove\r\n");
+        let (url, bodies) =
+            proof_server(vec![answer("307 Temporary Redirect", &location, "")]).await;
+
+        let result = post(
+            &http_client(),
+            &url,
+            "/prove",
+            b"preimage".to_vec(),
+            Duration::from_secs(60),
+        )
+        .await;
+
+        assert!(target_bodies.lock().unwrap().is_empty());
+        let err = result.unwrap_err();
+        assert!(
+            matches!(
+                err.downcast_ref::<ProofServerError>(),
+                Some(ProofServerError::Http { status: 307, .. })
+            ),
+            "{err:#}"
+        );
+        assert_eq!(bodies.lock().unwrap().len(), 1);
+    }
+
     #[tokio::test]
     async fn a_url_with_no_host_fails_the_request_with_no_panic() {
         let err = post(
-            &reqwest::Client::new(),
+            &http_client(),
             "localhost:6300",
             "/prove",
             b"preimage".to_vec(),
