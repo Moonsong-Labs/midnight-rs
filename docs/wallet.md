@@ -446,7 +446,7 @@ let envelope = provider
 let pending = provider.send_tx_envelope(envelope).await?;
 ```
 
-`fill` reserves the spent inputs just like `send_transaction`. `send_tx_envelope` hands them back when the node never gets the transaction or rejects it, and a drop of the envelope hands them back at once. `TxEnvelope::into_bytes` gives the bytes for another party and keeps the inputs reserved until a sync sees the chain spend them or the reservation expires (see [Pending reservations](#pending-reservations)).
+`fill` reserves the spent inputs just like `send_transaction`. `send_tx_envelope` hands them back when the node never gets the transaction or rejects it, and a drop of the envelope hands them back at once. `TxEnvelope::into_bytes` gives the bytes for another party and keeps the inputs reserved until a sync sees the chain spend them or their TTL ends (see [Pending reservations](#pending-reservations)).
 
 A request made `without_fee`, and a swap half, give a transaction that pays no fee. `send_tx_envelope` and `prepare` refuse it with `ProviderError::Transaction`, because the node refuses it. `send_transaction` refuses such a request with the same error before its fill, so it reserves no input and makes no proof. Hand its bytes to the party that pays its fee with `TransactionRequest::sponsor`.
 
@@ -519,9 +519,9 @@ The reservation travels with the transaction, from the `FundedTx` to the `Proven
 - `MidnightProvider::send_tx_envelope` and `prepare`, when the prepare fails (the connect included), or when they refuse a transaction that pays no fee.
 - The `PendingTx`, when `get_receipt` reads `Invalid`. A send moves the reservation to the `PendingTx` before the call starts.
 
-A release changes the wallet's memory at once. `pending.json` follows at the next write of the wallet: the next `sign_transaction`, or a sync whose commit moves a cursor or the ledger parameters, clears a confirmed reservation, or follows a failed save. Until then the file keeps a proven entry that a release dropped, and a restart before that write holds the entry until a sync sees the chain spend its inputs or it expires.
+A release changes the wallet's memory at once. `pending.json` follows at the next write of the wallet: the next `sign_transaction`, or a sync whose commit moves a cursor or the ledger parameters, clears a confirmed reservation, or follows a failed save. Until then the file keeps a proven entry that a release dropped, and a restart before that write holds the entry until a sync sees the chain spend its inputs or its TTL ends.
 
-A failed submit call (`SubmitRpc`) keeps the inputs reserved, because the node can still hold the transaction, and so does a dropped `PendingTx`. The bytes of `TxEnvelope::into_bytes` keep their inputs reserved too, so their reservation ends only when a sync sees the chain spend them, or when it expires. Other than that, you don't normally interact with this directly: the funding reserves, and the sync loop clears.
+A failed submit call (`SubmitRpc`) keeps the inputs reserved, because the node can still hold the transaction, and so does a dropped `PendingTx`. The bytes of `TxEnvelope::into_bytes` keep their inputs reserved too, so their reservation ends when a sync sees the chain spend them, or when their TTL ends. Other than that, you don't normally interact with this directly: the funding reserves, and the sync loop clears.
 
 ## Lifecycle summary
 
