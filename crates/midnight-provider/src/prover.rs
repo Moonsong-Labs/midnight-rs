@@ -32,7 +32,10 @@ impl Prover {
     /// `MIDNIGHT_PARAM_SOURCE` (default `https://srs.midnight.network/`). The
     /// cache is the directory that upstream `MidnightDataProvider` picks,
     /// `MIDNIGHT_PP` first. For offline or container use, fill that cache once
-    /// with network access. Then point `MIDNIGHT_PP` at it.
+    /// with network access. Then point `MIDNIGHT_PP` at it. The SDK has no
+    /// call that fills the cache. Upstream `MidnightDataProvider::fetch` and
+    /// `MidnightDataProvider::fetch_k` of `midnight-base-crypto` fill it, as
+    /// the start-up of the ledger's `proof-server` does.
     pub fn local() -> Self {
         Self(Backend::Local)
     }
