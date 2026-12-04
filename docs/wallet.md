@@ -309,7 +309,7 @@ balance.dust.balance_speck;                // u128: all the Dust, reserved or no
 balance.dust.spendable_speck;              // u128: the Dust a new build can draw on now
 ```
 
-A build reserves the inputs it spends: shielded coins, unshielded UTXOs and Dust UTXOs. A reservation ends when a release hands the inputs back, or when its TTL ends (see [Pending reservations](#pending-reservations)). A reservation of unshielded UTXOs or Dust UTXOs also ends when a sync or resync sees the chain confirm the transaction. A confirmed shielded coin leaves the balance when a sync or resync drops it from the wallet's Zswap state.
+A build reserves the inputs it spends: shielded coins, unshielded UTXOs and Dust UTXOs. A reservation ends when a release hands the inputs back, or when it expires (see [Pending reservations](#pending-reservations)). A reservation of unshielded UTXOs or Dust UTXOs also ends when a sync or resync sees the chain confirm the transaction. A confirmed shielded coin leaves the balance when a sync or resync drops it from the wallet's Zswap state.
 
 A reserved coin or UTXO reads `spendable: false`. `spendable_shielded_value` and `spendable_unshielded_value` leave it out, and `shielded_value` and `unshielded_value` count it. In the same way, `spendable_utxos` and `spendable_speck` leave the reserved Dust out, and `balance_speck` counts it. So a wallet whose only Dust UTXO a pending build reserves reads a `spendable_speck` of 0 and a positive `balance_speck`.
 
@@ -446,7 +446,7 @@ let envelope = provider
 let pending = provider.send_tx_envelope(envelope).await?;
 ```
 
-`fill` reserves the spent inputs just like `send_transaction`. `send_tx_envelope` hands them back when the node never gets the transaction or rejects it, and a drop of the envelope hands them back at once. `TxEnvelope::into_bytes` gives the bytes for another party and keeps the inputs reserved until a sync sees the chain spend them or their TTL ends (see [Pending reservations](#pending-reservations)).
+`fill` reserves the spent inputs just like `send_transaction`. `send_tx_envelope` hands them back when the node never gets the transaction or rejects it, and a drop of the envelope hands them back at once. `TxEnvelope::into_bytes` gives the bytes for another party and keeps the inputs reserved until a sync sees the chain spend them or the reservation expires (see [Pending reservations](#pending-reservations)).
 
 A request made `without_fee`, and a swap half, give a transaction that pays no fee. `send_tx_envelope` and `prepare` refuse it with `ProviderError::Transaction`, because the node refuses it. `send_transaction` refuses such a request with the same error before its fill, so it reserves no input and makes no proof. Hand its bytes to the party that pays its fee with `TransactionRequest::sponsor`.
 
@@ -507,9 +507,9 @@ The replay runs against the indexer that the wallet synced from, and reads keep 
 In-flight spends that have been built but not yet confirmed on-chain are tracked in `PendingReservations`. They serve two purposes:
 
 - **Prevent double-spending across builds.** Input selection skips reserved coins.
-- **Drop on confirmation or TTL.** Event replay (initial sync and every resync) collects the dust nullifiers and unshielded UTXO keys it observes spent and clears the matching reservations at its commit point; `evict_expired` (which every funded build runs through the wallet's `funding`) drops entries whose TTL passed, as a backstop for transactions that never confirm.
+- **Drop on confirmation or expiry.** Event replay (initial sync and every resync) collects the dust nullifiers and unshielded UTXO keys it observes spent and clears the matching reservations at its commit point; `evict_expired` (which every funded build runs through the wallet's `funding`) drops expired entries, as a backstop for transactions that never confirm.
 
-Each reservation expires at the earliest TTL of the intents that its build made (see [Transfers](#transfers)). The wallet drops the reservation once the time of the chain's latest block passes that TTL, because the transaction can no longer land.
+Each reservation expires when its transaction can no longer land. That is the earliest TTL of the intents that its build made (see [Transfers](#transfers)). A build that pays with Dust can expire sooner. The chain refuses its Dust actions once the block time passes their `ctime` plus the chain's `dust_grace_period` (3 hours on the networks that midnight-node ships). The wallet drops the reservation once the time of the chain's latest block passes its expiry.
 
 A reservation reaches `pending.json`, next to the wallet state, once its transaction is proven. A process that stops during a proof (Ctrl-C, a kill or a panic) leaves no reservation for that transaction in `pending.json`, so the next process can spend its inputs. A proven transaction keeps its reservation across a restart, also when its bytes never reach a node, because the wallet cannot know whether they left the process. `sign_transaction` writes it, because the provider calls it after the proof. A custom wallet that wraps `Wallet` ends its `sign_transaction` with the inner one, or the reservation never reaches disk.
 
@@ -519,9 +519,9 @@ The reservation travels with the transaction, from the `FundedTx` to the `Proven
 - `MidnightProvider::send_tx_envelope` and `prepare`, when the prepare fails (the connect included), or when they refuse a transaction that pays no fee.
 - The `PendingTx`, when `get_receipt` reads `Invalid`. A send moves the reservation to the `PendingTx` before the call starts.
 
-A release changes the wallet's memory at once. `pending.json` follows at the next write of the wallet: the next `sign_transaction`, or a sync whose commit moves a cursor or the ledger parameters, clears a confirmed reservation, or follows a failed save. Until then the file keeps a proven entry that a release dropped, and a restart before that write holds the entry until a sync sees the chain spend its inputs or its TTL ends.
+A release changes the wallet's memory at once. `pending.json` follows at the next write of the wallet: the next `sign_transaction`, or a sync whose commit moves a cursor or the ledger parameters, clears a confirmed reservation, or follows a failed save. Until then the file keeps a proven entry that a release dropped, and a restart before that write holds the entry until a sync sees the chain spend its inputs or it expires.
 
-A failed submit call (`SubmitRpc`) keeps the inputs reserved, because the node can still hold the transaction, and so does a dropped `PendingTx`. The bytes of `TxEnvelope::into_bytes` keep their inputs reserved too, so their reservation ends only when a sync sees the chain spend them, or when their TTL ends. Other than that, you don't normally interact with this directly: the funding reserves, and the sync loop clears.
+A failed submit call (`SubmitRpc`) keeps the inputs reserved, because the node can still hold the transaction, and so does a dropped `PendingTx`. The bytes of `TxEnvelope::into_bytes` keep their inputs reserved too, so their reservation ends only when a sync sees the chain spend them, or when it expires. Other than that, you don't normally interact with this directly: the funding reserves, and the sync loop clears.
 
 ## Lifecycle summary
 
