@@ -267,7 +267,9 @@ impl<W> MidnightProvider<W> {
     /// fails, before the error returns, and when the `PreparedTx` drops before
     /// its send. Its send moves the reservation to the [`PendingTx`], which
     /// hands the inputs back when [`PendingTx::get_receipt`] reads
-    /// [`SubmitError::Invalid`](crate::SubmitError::Invalid).
+    /// [`SubmitError::Invalid`](crate::SubmitError::Invalid), and those that
+    /// the transaction did not spend when it reads
+    /// [`NotApplied`](crate::NotApplied).
     ///
     /// Send the transaction only through the returned `PreparedTx`. Bytes
     /// that you send another way can land after a drop of the `PreparedTx`

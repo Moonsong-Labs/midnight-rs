@@ -271,7 +271,8 @@ type Release = Box<dyn FnOnce(&SpentInputs) + Send + Sync>;
 pub struct Reservation(KeptReservation);
 
 impl Reservation {
-    /// A reservation of `spent`, which `release` hands back.
+    /// A reservation of `spent`. `release` gets the entries to hand back,
+    /// which can be part of `spent`.
     pub fn new(
         spent: SpentInputs,
         release: impl FnOnce(&SpentInputs) + Send + Sync + 'static,
@@ -330,8 +331,7 @@ impl KeptReservation {
         self.release_part(&spent);
     }
 
-    /// Hand back `part` of the inputs now, because the chain applied the
-    /// transaction without them. The other inputs stay reserved.
+    /// Hand back `part` of the inputs now. The other inputs stay reserved.
     ///
     /// `part` holds entries of [`Self::spent`], each with its stamp.
     pub fn release_part(self, part: &SpentInputs) {
