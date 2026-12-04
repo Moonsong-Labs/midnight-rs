@@ -267,7 +267,9 @@ impl<W> MidnightProvider<W> {
     /// fails, before the error returns, and when the `PreparedTx` drops before
     /// its send. Its send moves the reservation to the [`PendingTx`], which
     /// hands the inputs back when [`PendingTx::get_receipt`] reads
-    /// [`SubmitError::Invalid`](crate::SubmitError::Invalid).
+    /// [`SubmitError::Invalid`](crate::SubmitError::Invalid), and those that
+    /// the transaction did not spend when it reads
+    /// [`NotApplied`](crate::NotApplied).
     ///
     /// Send the transaction only through the returned `PreparedTx`. Bytes
     /// that you send another way can land after a drop of the `PreparedTx`
@@ -302,7 +304,7 @@ impl<W> MidnightProvider<W> {
     /// Send a signed transaction, and carry the reservation that `tx` carries
     /// on the returned handle.
     ///
-    /// The inputs that the wallet reserved go back to it in two cases:
+    /// The inputs that the wallet reserved go back to it in these cases:
     ///
     /// - The prepare fails: the connect, the metadata read, or the encoding of
     ///   the extrinsic. The transaction never left this process, whatever the
@@ -311,6 +313,8 @@ impl<W> MidnightProvider<W> {
     ///   [`SubmitError::Invalid`](crate::SubmitError::Invalid), the node's
     ///   definitive rejection. It arrives after this method returns, so the
     ///   reservation travels with the handle.
+    /// - [`PendingTx::get_receipt`] reads [`NotApplied`](crate::NotApplied).
+    ///   Only the inputs that the transaction did not spend go back.
     ///
     /// Any other failure keeps the inputs reserved until their TTL passes,
     /// because the node can still hold the transaction. This is
