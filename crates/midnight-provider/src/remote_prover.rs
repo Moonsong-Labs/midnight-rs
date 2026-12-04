@@ -79,7 +79,9 @@ pub(crate) async fn post(
     let request = http
         .post(format!("{base_url}{endpoint}"))
         .body(body)
-        .build()?;
+        .build()
+        // The error of a URL with no host shows the URL, credential included.
+        .map_err(reqwest::Error::without_url)?;
     let deadline = Instant::now() + timeout;
     let mut backoff = INITIAL_BACKOFF;
     let mut retries = 0;
@@ -473,8 +475,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_url_with_no_host_fails_the_request_with_no_panic() {
-        let err = post_preimage("localhost:6300", Duration::from_secs(60))
+    async fn a_url_with_no_host_fails_the_request_with_no_panic_and_no_credential() {
+        let err = post_preimage("alice:hunter2@localhost:6300", Duration::from_secs(60))
             .await
             .unwrap_err();
 
@@ -483,6 +485,7 @@ mod tests {
                 .is_some_and(reqwest::Error::is_builder),
             "{err:#}"
         );
+        assert!(!format!("{err:#}").contains("hunter2"), "{err:#}");
     }
 
     /// A trailing `/` posts to `//prove`, which the proof server does not
