@@ -10,7 +10,7 @@ use subxt::rpcs::client::reconnecting_rpc_client::RpcClient as ReconnectingRpcCl
 use subxt::rpcs::client::{RpcClient, rpc_params};
 use subxt::rpcs::{ChainHeadRpcMethods, LegacyRpcMethods};
 use tokio::sync::RwLock;
-use tokio::task::JoinHandle;
+use tokio::task::{AbortHandle, JoinHandle};
 use tracing::{debug, info, warn};
 
 use crate::{NodeApi, NodeHeader, PendingTx, Prover, ProviderError, submit};
@@ -49,6 +49,23 @@ const STATE_QUERY_TIMEOUT: Duration = Duration::from_secs(60);
 struct NodeConnection {
     rpc: RpcClient,
     client: OnlineClient<subxt::SubstrateConfig>,
+    follow: Arc<FollowDriver>,
+}
+
+/// The task that drives the chainHead follow of a connection.
+///
+/// The follow restarts after each stop or reconnect, so on a node that serves
+/// it the task runs, and holds the connection open, until the drop of the last
+/// `Arc` of this value aborts it.
+///
+/// Each holder of the client of a connection holds an `Arc` of it, because the
+/// client reads blocks and transaction statuses through the follow.
+pub(crate) struct FollowDriver(AbortHandle);
+
+impl Drop for FollowDriver {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 /// The cached [`NodeConnection`], and a task on the runtime that opened it.
@@ -85,13 +102,15 @@ impl Drop for CachedConnection {
 /// transaction from node queries, the wallet funds it, the provider proves
 /// it, the wallet signs it, and the provider sends it.
 ///
-/// The provider opens the node connection on first use and keeps it until
-/// the tokio runtime that opened it shuts down. The next query then opens a
-/// new connection on its own runtime. The connection reconnects with backoff
-/// after a network drop. One websocket carries everything: raw Substrate
-/// and `midnight_*` RPCs through the subxt `RpcClient`, and the calls that
-/// need runtime metadata, such as transaction submission, through the
-/// `OnlineClient` built on the same transport.
+/// The provider opens the node connection on first use. The connection closes
+/// when the provider and each [`PreparedTx`](crate::PreparedTx) and
+/// [`PendingTx`] from it drop, or when the tokio runtime that opened it shuts
+/// down. After that shutdown, the next query opens a new connection on its own
+/// runtime. The connection reconnects with backoff after a network drop. One
+/// websocket carries everything: raw Substrate and `midnight_*` RPCs through
+/// the subxt `RpcClient`, and the calls that need runtime metadata, such as
+/// transaction submission, through the `OnlineClient` built on the same
+/// transport.
 ///
 /// A query from another runtime also runs on the tasks of the runtime that
 /// opened the connection. It waits while that runtime is current-thread and
@@ -296,7 +315,7 @@ impl<W> MidnightProvider<W> {
         // A prepare sends nothing to the node, so on every error the
         // reservation drops here and hands the inputs back.
         let conn = query_within(QUERY_TIMEOUT, self.get_or_connect()).await?;
-        submit::prepare_bytes(&conn.client, bytes, reservation).await
+        submit::prepare_bytes(&conn.client, &conn.follow, bytes, reservation).await
     }
 
     /// Send a signed transaction, and carry the reservation that `tx` carries
@@ -364,16 +383,20 @@ impl<W> MidnightProvider<W> {
         if let Some(conn) = cache.as_ref().and_then(CachedConnection::live) {
             return Ok(conn.clone());
         }
-        let conn = NodeConnection { rpc, client };
         // Spawn the follow driver only for the kept connection: a running
         // driver holds its client open.
-        tokio::spawn(async move {
+        let follow = tokio::spawn(async move {
             while let Some(res) = driver.next().await {
                 if let Err(e) = res {
                     debug!(error = %e, "chainHead follow error");
                 }
             }
         });
+        let conn = NodeConnection {
+            rpc,
+            client,
+            follow: Arc::new(FollowDriver(follow.abort_handle())),
+        };
         *cache = Some(CachedConnection {
             conn: conn.clone(),
             runtime_marker: tokio::spawn(std::future::pending()),
@@ -983,6 +1006,51 @@ mod tests {
         assert!(
             closed_rx.await.unwrap(),
             "the connection stayed open after its connect was dropped"
+        );
+    }
+
+    /// A provider that drops closes its node connection. On a node that serves
+    /// the chainHead follow, the follow driver runs until something ends it,
+    /// and it holds the connection while it runs.
+    #[tokio::test]
+    async fn a_dropped_provider_closes_its_node_connection() {
+        let (listener, node_url) = bind_node().await;
+        let (open_tx, mut open_rx) = tokio::sync::watch::channel(0_usize);
+        tokio::spawn(async move {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                open_tx.send_modify(|open| *open += 1);
+                let open_tx = open_tx.clone();
+                tokio::spawn(async move {
+                    let mut ws = testutil::accept_ws(stream).await;
+                    while let Some(request) = testutil::next_json(&mut ws).await {
+                        let result = match request["method"].as_str() {
+                            Some("rpc_methods") => json!({"methods": ["chainHead_v1_follow"]}),
+                            Some("chainSpec_v1_genesisHash" | "chain_getBlockHash") => {
+                                json!(format!("0x{}", "00".repeat(32)))
+                            }
+                            Some("chainHead_v1_follow") => json!("follow"),
+                            _ => continue,
+                        };
+                        answer(&mut ws, &request, result).await;
+                    }
+                    open_tx.send_modify(|open| *open -= 1);
+                });
+            }
+        });
+        let provider = MidnightProvider::new(&node_url);
+        provider.best_block_hash().await.expect("a query");
+        assert_eq!(*open_rx.borrow(), 1, "the query opened no connection");
+
+        drop(provider);
+
+        let closed =
+            tokio::time::timeout(Duration::from_secs(5), open_rx.wait_for(|open| *open == 0))
+                .await
+                .is_ok();
+        assert!(
+            closed,
+            "the node connection stayed open after its provider dropped"
         );
     }
 

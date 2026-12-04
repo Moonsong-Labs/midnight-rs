@@ -5,6 +5,8 @@
 //! unsigned `Midnight::send_mn_transaction` extrinsic, and returns a
 //! [`PendingTx`] handle that drives the watch stream to finality.
 
+use std::sync::Arc;
+
 use crate::types::TransactionHash;
 
 use midnight_types::build::{KeptReservation, Reservation};
@@ -14,7 +16,7 @@ use subxt::tx::{TransactionInBlock, TransactionStatus};
 
 use crate::ProviderError;
 use crate::node_error::{code_in, name_of};
-use crate::provider::QUERY_TIMEOUT;
+use crate::provider::{FollowDriver, QUERY_TIMEOUT};
 
 type AtBlock = subxt::client::OnlineClientAtBlockImpl<subxt::SubstrateConfig>;
 type Status = TransactionStatus<subxt::SubstrateConfig, AtBlock>;
@@ -239,7 +241,9 @@ pub enum NotApplied {
 ///
 /// [`MidnightProvider::send_transaction`],
 /// [`MidnightProvider::send_tx_envelope`] and [`PreparedTx::send`] return it.
-/// Read the hashes before the wait, because the wait consumes the handle.
+/// Read the hashes before the wait, because the wait consumes the handle. The
+/// handle keeps the node connection of its provider open until the handle
+/// drops, also after the provider drops.
 ///
 /// [`MidnightProvider::send_transaction`]: crate::MidnightProvider::send_transaction
 /// [`MidnightProvider::send_tx_envelope`]: crate::MidnightProvider::send_tx_envelope
@@ -299,6 +303,7 @@ pub struct PendingTx {
     progress: subxt::tx::TransactionProgress<subxt::SubstrateConfig, AtBlock>,
     reservation: KeptReservation,
     transaction_hash: TransactionHash,
+    _follow: Arc<FollowDriver>,
 }
 
 impl std::fmt::Debug for PendingTx {
@@ -432,6 +437,9 @@ async fn receipt_with_outcome(
 /// send and the record would leave a transaction on the wire with no local
 /// handle to reconcile it.
 ///
+/// It keeps the node connection of its provider open until it drops, also
+/// after the provider drops.
+///
 /// It holds the reservation that its wallet made:
 ///
 /// - A drop before [`send`](Self::send) hands the inputs back to the wallet
@@ -446,6 +454,7 @@ pub struct PreparedTx {
     tx: subxt::tx::SubmittableTransaction<subxt::SubstrateConfig, AtBlock>,
     transaction_hash: TransactionHash,
     reservation: Reservation,
+    follow: Arc<FollowDriver>,
 }
 
 impl std::fmt::Debug for PreparedTx {
@@ -488,6 +497,7 @@ impl PreparedTx {
             tx,
             transaction_hash,
             reservation,
+            follow,
         } = self;
         // Before the call: once it starts, the node can hold the transaction,
         // so a drop of this future must keep the inputs.
@@ -502,6 +512,7 @@ impl PreparedTx {
             progress,
             reservation,
             transaction_hash,
+            _follow: follow,
         })
     }
 }
@@ -512,6 +523,7 @@ impl PreparedTx {
 /// returned [`PreparedTx`] holds `reservation` until its send.
 pub(crate) async fn prepare_bytes(
     client: &subxt::OnlineClient<subxt::SubstrateConfig>,
+    follow: &Arc<FollowDriver>,
     tx_bytes: Vec<u8>,
     reservation: Reservation,
 ) -> Result<PreparedTx, ProviderError> {
@@ -537,6 +549,7 @@ pub(crate) async fn prepare_bytes(
         tx,
         transaction_hash,
         reservation,
+        follow: Arc::clone(follow),
     })
 }
 
