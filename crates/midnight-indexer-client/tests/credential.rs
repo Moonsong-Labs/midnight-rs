@@ -72,7 +72,10 @@ async fn a_subscription_sends_the_credential_on_the_upgrade() {
         .subscribe::<serde_json::Value>("subscription { events }", serde_json::json!({}))
         .await;
 
-    let head = server.await.unwrap();
+    let head = tokio::time::timeout(Duration::from_secs(5), server)
+        .await
+        .expect("no WebSocket upgrade arrived")
+        .unwrap();
     assert_eq!(
         request_line_and_header(&head, "project_id"),
         ("GET /api/v0/ws HTTP/1.1", Some(SECRET)),
