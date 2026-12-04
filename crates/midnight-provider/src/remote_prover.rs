@@ -185,9 +185,9 @@ const MAX_IN_FLIGHT: usize = 10;
 ///
 /// A failed proof unwinds `prove` with a `String` message, which a fill
 /// returns as [`WalletError::Proving`](midnight_types::WalletError::Proving).
-#[derive(Debug)]
 pub(crate) struct RemoteProofServer {
-    /// The base URL of the server. Each request appends `/check` or `/prove`.
+    /// The base URL of the server, with no trailing `/`. Each request appends
+    /// `/check` or `/prove`.
     pub(crate) url: String,
     /// One permit per request in flight. Every proof through this server
     /// shares them.
@@ -195,12 +195,39 @@ pub(crate) struct RemoteProofServer {
 }
 
 impl RemoteProofServer {
-    pub(crate) fn new(url: String) -> Self {
+    pub(crate) fn new(url: &str) -> Self {
         Self {
-            url,
+            url: url.trim_end_matches('/').to_owned(),
             permits: Arc::new(Semaphore::new(MAX_IN_FLIGHT)),
         }
     }
+}
+
+impl std::fmt::Debug for RemoteProofServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RemoteProofServer")
+            .field("url", &redact_userinfo(&self.url))
+            .finish_non_exhaustive()
+    }
+}
+
+/// `url` with no user name or password, for a log line or `Debug`.
+///
+/// reqwest sends the user name and password of a URL as an `Authorization`
+/// header, so they are a credential. A URL that does not parse shows as
+/// `<invalid URL>`, because the parser cannot find its user name and password.
+pub(crate) fn redact_userinfo(url: &str) -> String {
+    let Ok(mut parsed) = reqwest::Url::parse(url) else {
+        return "<invalid URL>".to_owned();
+    };
+    if parsed.username().is_empty() && parsed.password().is_none() {
+        return url.to_owned();
+    }
+    // Both setters fail only for a URL that cannot hold a user name, and this
+    // one holds one.
+    let _ = parsed.set_username("");
+    let _ = parsed.set_password(None);
+    parsed.into()
 }
 
 #[cfg(test)]
@@ -401,7 +428,7 @@ mod tests {
     #[tokio::test]
     async fn no_more_than_the_job_queue_of_requests_reach_the_server_at_once() {
         let (url, bodies) = proof_server(vec![]).await;
-        let server = RemoteProofServer::new(url);
+        let server = RemoteProofServer::new(&url);
         for _ in 0..MAX_IN_FLIGHT {
             let permits = Arc::clone(&server.permits);
             let url = server.url.clone();
@@ -455,6 +482,28 @@ mod tests {
                 .is_some_and(reqwest::Error::is_builder),
             "{err:#}"
         );
+    }
+
+    /// A trailing `/` posts to `//prove`, which the proof server does not
+    /// serve.
+    #[test]
+    fn a_trailing_slash_of_the_base_url_is_trimmed() {
+        let server = RemoteProofServer::new("http://localhost:6300/");
+
+        assert_eq!(server.url, "http://localhost:6300");
+    }
+
+    #[test]
+    fn debug_of_a_remote_prover_shows_no_credential() {
+        for url in [
+            "http://alice:hunter2@localhost:6300",
+            "http://alice:hunter2@localhost:99999",
+        ] {
+            let debug = format!("{:?}", crate::Prover::remote(url));
+
+            assert!(!debug.contains("alice"), "{debug}");
+            assert!(!debug.contains("hunter2"), "{debug}");
+        }
     }
 
     #[test]

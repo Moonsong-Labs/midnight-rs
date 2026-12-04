@@ -59,9 +59,7 @@ impl Prover {
     ///     MidnightProvider::new(NODE_URL).with_prover(Prover::remote("http://localhost:6300"));
     /// ```
     pub fn remote(url: &str) -> Self {
-        Self(Backend::Remote(Arc::new(RemoteProofServer::new(
-            url.to_owned(),
-        ))))
+        Self(Backend::Remote(Arc::new(RemoteProofServer::new(url))))
     }
 
     /// Prove with `prover`, such as a test prover that counts or fails
