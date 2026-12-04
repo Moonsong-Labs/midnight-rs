@@ -5,8 +5,6 @@
 //!   resolves against
 //! - `__constructor()`: the constructor that a deploy runs, for a contract
 //!   whose constructor the interpreter can run
-//! - One `__helpers()`, `__structs()`, `__enums()` constructor each,
-//!   shared across all circuits in the contract
 
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
@@ -167,9 +165,9 @@ pub(crate) fn type_to_value_conversion(arg_ident: &proc_macro2::Ident, ty: &Type
         // atoms with no element boundary.
         //
         // The flatten-to-`AlignedValue` step still happens at the prover
-        // boundary via `Value::to_aligned_value`, which walks `Value::Tuple`
-        // recursively. So this change preserves the on-chain encoding while
-        // letting the off-chain interpreter index per-element.
+        // boundary via `Value::try_to_aligned_value`, which walks
+        // `Value::Tuple` recursively. So the on-chain encoding stays the same,
+        // and the off-chain interpreter can index each element.
         Type::Vector { ty: inner, .. } => {
             let elem_ident = format_ident!("__vec_elem");
             let elem_conv = type_to_value_conversion(&elem_ident, inner);
