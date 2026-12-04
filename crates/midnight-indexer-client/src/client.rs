@@ -23,6 +23,9 @@ impl IndexerClient {
     /// the query URL, and the client sends the endpoint's credential on each
     /// query.
     ///
+    /// The client follows no redirect, so a query that gets a 3xx fails. A
+    /// redirect to another host carries the credential header there.
+    ///
     /// # Errors
     ///
     /// [`IndexerError::Config`] when the endpoint URL has a query, or when
@@ -33,6 +36,7 @@ impl IndexerClient {
 
         let http = reqwest::Client::builder()
             .timeout(DEFAULT_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::none())
             .default_headers(endpoint.headers().clone())
             .build()
             .map_err(|e| IndexerError::Config(e.to_string()))?;

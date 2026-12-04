@@ -1,11 +1,13 @@
 //! What an endpoint with a credential sends, as the server reads it: the path
 //! as given, and the credential as a request header, on a query and on the
-//! WebSocket upgrade of a subscription.
+//! WebSocket upgrade of a subscription. The target of a redirect gets no
+//! request.
 
 use std::time::Duration;
 
 use midnight_indexer_client::testutil::{bind, read_http_request, write_json_response};
 use midnight_indexer_client::{IndexerClient, IndexerEndpoint, IndexerError, SubscriptionClient};
+use tokio::io::AsyncWriteExt;
 
 const SECRET: &str = "preprodSECRET";
 
@@ -52,6 +54,37 @@ async fn a_query_sends_the_credential_header() {
         ("POST /api/v0 HTTP/1.1", Some(SECRET)),
         "{head}"
     );
+}
+
+/// It catches a client that follows a redirect: the credential header and
+/// the query then reach the new host.
+#[tokio::test]
+async fn a_redirect_is_not_followed() {
+    let (target, target_url) = bind().await;
+    let target = tokio::spawn(async move {
+        let (mut stream, _) = target.accept().await.unwrap();
+        read_http_request(&mut stream).await;
+        write_json_response(&mut stream, "200 OK", r#"{"data":{"block":null}}"#).await;
+    });
+    let (listener, url) = bind().await;
+    tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        read_http_request(&mut stream).await.expect("a request");
+        let redirect = format!(
+            "HTTP/1.1 307 Temporary Redirect\r\nlocation: {target_url}/api/v0\r\n\
+             content-length: 0\r\nconnection: close\r\n\r\n"
+        );
+        stream.write_all(redirect.as_bytes()).await.unwrap();
+    });
+
+    let err = IndexerClient::new(blockfrost_layout(&url))
+        .unwrap()
+        .get_block(None)
+        .await
+        .expect_err("a refused redirect");
+
+    assert!(!err.is_retryable(), "{err:?}");
+    assert!(!target.is_finished(), "the redirect target got a request");
 }
 
 /// It catches a client that sends the credential on the queries but not on
