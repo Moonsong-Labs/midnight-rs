@@ -1177,10 +1177,10 @@ mod tests {
         /// wait in the batch. A batch per connection loses the events of a
         /// dropped one while the cursor moves past them. The stream also
         /// crosses from ledger 8 to ledger 9, and each call must hold the
-        /// events of one generation.
+        /// events of one generation. The stream is longer than one batch.
         #[tokio::test]
         async fn a_replay_applies_each_event_once_in_batches_of_one_generation() {
-            let last = 10;
+            let last = REPLAY_BATCH as i64 + 2;
             let tagged = |tag: &str| hex::encode(format!("midnight:{tag}:"));
             let ledger_8 = tagged(&ledger_8::Event::<DefaultDB>::tag());
             let ledger_9 = tagged(&midnight_helpers::Event::<DefaultDB>::tag());
@@ -1227,6 +1227,12 @@ mod tests {
                     .iter()
                     .all(|call| call.iter().all(|(_, ledger)| *ledger == call[0].1)),
                 "a call holds events of two generations: {calls:?}"
+            );
+            assert!(
+                calls
+                    .iter()
+                    .all(|call| (1..=REPLAY_BATCH).contains(&call.len())),
+                "a call holds no event or more than one batch: {calls:?}"
             );
             assert!(
                 calls.len() < applied.len(),
