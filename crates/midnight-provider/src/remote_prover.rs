@@ -214,20 +214,21 @@ impl std::fmt::Debug for RemoteProofServer {
 /// `url` with no user name or password, for a log line or `Debug`.
 ///
 /// reqwest sends the user name and password of a URL as an `Authorization`
-/// header, so they are a credential. A URL that does not parse shows as
-/// `<invalid URL>`, because the parser cannot find its user name and password.
+/// header, so they are a credential. A URL with no host, or one that does not
+/// parse, shows as `<invalid URL>`: reqwest refuses it, and the parser cannot
+/// tell which part of it is a credential.
 pub(crate) fn redact_userinfo(url: &str) -> String {
-    let Ok(mut parsed) = reqwest::Url::parse(url) else {
-        return "<invalid URL>".to_owned();
+    const INVALID: &str = "<invalid URL>";
+    let Some(mut parsed) = reqwest::Url::parse(url).ok().filter(reqwest::Url::has_host) else {
+        return INVALID.to_owned();
     };
     if parsed.username().is_empty() && parsed.password().is_none() {
         return url.to_owned();
     }
-    // Both setters fail only for a URL that cannot hold a user name, and this
-    // one holds one.
-    let _ = parsed.set_username("");
-    let _ = parsed.set_password(None);
-    parsed.into()
+    match (parsed.set_username(""), parsed.set_password(None)) {
+        (Ok(()), Ok(())) => parsed.into(),
+        _ => INVALID.to_owned(),
+    }
 }
 
 #[cfg(test)]
@@ -498,6 +499,7 @@ mod tests {
         for url in [
             "http://alice:hunter2@localhost:6300",
             "http://alice:hunter2@localhost:99999",
+            "alice:hunter2@localhost:6300",
         ] {
             let debug = format!("{:?}", crate::Prover::remote(url));
 
