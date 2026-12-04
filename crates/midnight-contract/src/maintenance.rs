@@ -232,6 +232,7 @@ fn validate_vk_sequence(
 pub struct ContractMaintenance<'a, P> {
     contract: &'a Contract<P>,
     specs: Vec<OpSpec>,
+    ttl: Option<std::time::Duration>,
 }
 
 impl<'a, P> ContractMaintenance<'a, P> {
@@ -239,6 +240,7 @@ impl<'a, P> ContractMaintenance<'a, P> {
         Self {
             contract,
             specs: Vec::new(),
+            ttl: None,
         }
     }
 
@@ -277,6 +279,18 @@ impl<'a, P> ContractMaintenance<'a, P> {
             committee,
             threshold,
         });
+        self
+    }
+
+    /// Keep the maintenance transaction valid for `ttl` after the chain time
+    /// of its fill, as
+    /// [`TransactionRequest::with_ttl`](midnight_types::TransactionRequest::with_ttl)
+    /// describes. The fill runs in [`PreparedMaintenance::send`], so the TTL
+    /// counts from the send. For a `ttl` that the chain refuses, the send
+    /// fails with [`ContractError::Provider`], which carries
+    /// [`WalletError::TtlOutOfRange`](midnight_types::WalletError::TtlOutOfRange).
+    pub fn with_ttl(mut self, ttl: std::time::Duration) -> Self {
+        self.ttl = Some(ttl);
         self
     }
 
@@ -350,6 +364,7 @@ impl<'a, P> ContractMaintenance<'a, P> {
             contract: self.contract,
             update,
             state,
+            ttl: self.ttl,
         })
     }
 }
@@ -386,6 +401,7 @@ pub struct PreparedMaintenance<'a, P> {
     /// The contract's state at prepare time, which the ledger's check of the
     /// signed update reads.
     state: ContractState<InMemoryDB>,
+    ttl: Option<std::time::Duration>,
 }
 
 impl<'a, P> PreparedMaintenance<'a, P> {
@@ -456,6 +472,7 @@ impl<'a, P> PreparedMaintenance<'a, P> {
         Box::pin(crate::ledger::maintenance::maintenance_funded(
             provider,
             self.update,
+            self.ttl,
         ))
         .await
     }

@@ -101,6 +101,7 @@ pub(crate) async fn call_transaction<W: midnight_types::MidnightWallet>(
     verifier_key: &[u8],
     coin_encryption_keys: &[midnight_types::ShieldedRecipient],
     shielded: ShieldedInputs,
+    ttl: Option<std::time::Duration>,
     // When false, skip Dust funding: the call is built proven but fee-less, for
     // another wallet to sponsor (`TransactionRequest::sponsor`).
     pay_fees: bool,
@@ -119,6 +120,7 @@ pub(crate) async fn call_transaction<W: midnight_types::MidnightWallet>(
         verifier_key,
         coin_encryption_keys,
         shielded,
+        ttl,
         pay_fees,
     ))
     .await

@@ -19,7 +19,7 @@ use midnight_provider::MidnightProvider;
 use midnight_typed_state::{ContractState, InMemoryDB};
 use midnight_types::build::ContractPart;
 use midnight_types::convert::IntoLedger;
-use midnight_types::{MidnightWallet, TransactionRequest, TxEnvelope};
+use midnight_types::{MidnightWallet, TxEnvelope};
 
 use crate::address::format_contract_address;
 use crate::call::ShieldedInputs;
@@ -119,6 +119,7 @@ pub(crate) async fn call_transaction<W: MidnightWallet>(
     verifier_key: &[u8],
     coin_encryption_keys: &[midnight_types::ShieldedRecipient],
     shielded: ShieldedInputs,
+    ttl: Option<std::time::Duration>,
     pay_fees: bool,
 ) -> Result<TxEnvelope, ContractError> {
     let helper_addr: ContractAddress = contract_address.into_ledger();
@@ -351,10 +352,13 @@ pub(crate) async fn call_transaction<W: MidnightWallet>(
     // The wallet's part rides beside the call, which leaves the circuit proof
     // as it is. A transaction with no user circuit can take
     // `super::deploy::build_with_mock_fee_proofs` instead.
-    let request = TransactionRequest::contract(ContractPart::Covered {
-        tx_info: Box::new(tx_info),
-        pins: shielded.coins.iter().map(|coin| coin.nullifier).collect(),
-    });
+    let request = super::request(
+        ContractPart::Covered {
+            tx_info: Box::new(tx_info),
+            pins: shielded.coins.iter().map(|coin| coin.nullifier).collect(),
+        },
+        ttl,
+    );
     let request = if pay_fees {
         request
     } else {

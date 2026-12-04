@@ -72,6 +72,7 @@ async fn a_contract_pays_an_unshielded_token_to_a_user() {
             &midnight_contract::runtime::NoWitnesses,
             &[],
             midnight_contract::ShieldedInputs::default(),
+            None,
             Ok,
         )
         .await
@@ -107,6 +108,7 @@ async fn a_contract_pays_an_unshielded_token_to_a_user() {
             &midnight_contract::runtime::NoWitnesses,
             &[],
             midnight_contract::ShieldedInputs::default(),
+            None,
             Ok,
         )
         .await
