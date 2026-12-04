@@ -6,6 +6,7 @@
 //! ```text
 //! <base>/
 //!   <sha256(wallet_address)>/                        # the store root of one wallet
+//!     journal.lock                                   # locked around each journal change
 //!     states/
 //!       <sha256(address)>/
 //!         address.txt                                # plaintext address marker (for export)
@@ -51,6 +52,7 @@ use crate::{
 const STATES_SUBDIR: &str = "states";
 const KEYS_SUBDIR: &str = "signing-keys";
 const ADDRESS_MARKER: &str = "address.txt";
+const JOURNAL_LOCK: &str = "journal.lock";
 
 /// Signing-key record (signing keys are a flat per-address slot; no
 /// journaling). `deny_unknown_fields` rejects malformed records on import.
@@ -82,16 +84,17 @@ struct ExportEntry {
 /// `forget_all`, `clear_signing_keys`, `export_private_states` and
 /// `export_signing_keys` act on this one wallet's store. They do not touch the
 /// store of another wallet under the same base.
+///
+/// Every change to a journal, `forget` and `forget_all` included, holds an
+/// exclusive lock on `<root>/journal.lock`. So stores on one root, in one
+/// process or in several, never interleave their changes. A call that waits
+/// for the lock blocks its thread.
 #[derive(Debug, Clone)]
 pub struct FsPrivateStateProvider {
     root: PathBuf,
-    /// Per-address mutexes serializing the journal read-modify-write
-    /// operations (`append_pending` / `confirm` / `mark_failed` /
-    /// `rollback_from`). Without this, two concurrent contract calls on the
-    /// same contract could both pass `append_pending`'s duplicate check and
-    /// write sibling pending snapshots, branching the journal so `find_leaf`
-    /// rejects every later read. Wrapped in `Arc` so cloned providers share
-    /// the same lock map (and so the struct stays `Clone`).
+    /// Per-address mutexes, shared by clones. Two tasks of this store that
+    /// change one journal wait for each other here, off the worker thread,
+    /// before they take the blocking lock of [`Self::with_journal_lock`].
     locks: Arc<StdMutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
 }
 
@@ -157,16 +160,29 @@ impl FsPrivateStateProvider {
         Some(store)
     }
 
-    /// Acquire the per-address journal lock, creating it on first use.
-    /// Held across a single read-modify-write so concurrent mutations of
-    /// one address's journal can't interleave and branch it. Different
-    /// addresses never contend.
+    /// The mutex of `address` in `locks`, created on first use.
     async fn lock_address(&self, address: &str) -> tokio::sync::OwnedMutexGuard<()> {
         let lock = {
             let mut map = self.locks.lock().expect("private-state lock map poisoned");
             map.entry(address.to_string()).or_default().clone()
         };
         lock.lock_owned().await
+    }
+
+    /// Runs `f` under the exclusive lock on `<root>/journal.lock` (see the
+    /// type docs). `f` is synchronous because the lock blocks the thread. If
+    /// a holder awaited, a waiter could block the one worker thread that the
+    /// holder needs.
+    fn with_journal_lock<T>(
+        &self,
+        f: impl FnOnce() -> Result<T, PrivateStateError>,
+    ) -> Result<T, PrivateStateError> {
+        create_private_dir(&self.root)?;
+        let path = self.root.join(JOURNAL_LOCK);
+        let _lock = open_lock_file(&path)
+            .and_then(|file| file.lock().map(|()| file))
+            .map_err(|e| PrivateStateError::Io(format!("lock {}: {e}", path.display())))?;
+        f()
     }
 
     fn states_dir(&self) -> PathBuf {
@@ -292,58 +308,60 @@ impl PrivateStateProvider for FsPrivateStateProvider {
         state: &[u8],
     ) -> Result<(), PrivateStateError> {
         let _journal_guard = self.lock_address(address).await;
-        let ext_hex = hex::encode(extrinsic_hash);
-        self.ensure_address_marker(address)?;
-        // Reject duplicates: every lookup by tx id assumes one file per id.
-        if self.find_snapshot_path(address, &ext_hex)?.is_some() {
-            return Err(PrivateStateError::SnapshotAlreadyExists {
-                address: address.to_string(),
-                extrinsic_hash: ext_hex,
-            });
-        }
-        // Under the per-address lock the leaf can't move between this check
-        // and the write below, so requiring `depends_on` to equal the
-        // current leaf is what actually prevents branching: two concurrent
-        // calls that read the same baseline serialize here, and the second
-        // sees the first's snapshot as the new leaf and is rejected with
-        // `JournalConflict` (it must rebuild on the fresh baseline) instead
-        // of writing a sibling.
-        let expected = depends_on.map(hex::encode);
-        let current_leaf = self.head_snapshot(address)?.map(|s| s.extrinsic_hash);
-        if current_leaf != expected {
-            return Err(PrivateStateError::JournalConflict {
-                address: address.to_string(),
-                expected,
-                found: current_leaf,
-            });
-        }
-        let snapshot = Snapshot {
-            status: SnapshotStatus::Pending,
-            extrinsic_hash: ext_hex.clone(),
-            block_hash: None,
-            block_height: None,
-            depends_on: expected.clone(),
-            data: state.to_vec(),
-        };
-        let path = self.new_snapshot_path(address, &ext_hex);
-        // An error tells the caller that no snapshot exists, but a failed
-        // directory sync comes after the rename. The path is new, so remove it.
-        if let Err(err) = self.write_json_atomic(&path, &snapshot) {
-            if let Err(remove) = remove_file_opt(&path) {
-                warn!(
-                    path = %path.display(),
-                    error = %remove,
-                    "a failed append left its snapshot; remove the file before the next call"
-                );
+        self.with_journal_lock(|| {
+            let ext_hex = hex::encode(extrinsic_hash);
+            self.ensure_address_marker(address)?;
+            // Reject duplicates: every lookup by tx id assumes one file per id.
+            if self.find_snapshot_path(address, &ext_hex)?.is_some() {
+                return Err(PrivateStateError::SnapshotAlreadyExists {
+                    address: address.to_string(),
+                    extrinsic_hash: ext_hex,
+                });
             }
-            return Err(err);
-        }
-        debug!(
-            address,
-            extrinsic_hash = %ext_hex,
-            "appended pending snapshot"
-        );
-        Ok(())
+            // Under the journal lock the leaf can't move between this check
+            // and the write below, so requiring `depends_on` to equal the
+            // current leaf is what actually prevents branching: two concurrent
+            // calls that read the same baseline serialize here, and the second
+            // sees the first's snapshot as the new leaf and is rejected with
+            // `JournalConflict` (it must rebuild on the fresh baseline) instead
+            // of writing a sibling.
+            let expected = depends_on.map(hex::encode);
+            let current_leaf = self.head_snapshot(address)?.map(|s| s.extrinsic_hash);
+            if current_leaf != expected {
+                return Err(PrivateStateError::JournalConflict {
+                    address: address.to_string(),
+                    expected,
+                    found: current_leaf,
+                });
+            }
+            let snapshot = Snapshot {
+                status: SnapshotStatus::Pending,
+                extrinsic_hash: ext_hex.clone(),
+                block_hash: None,
+                block_height: None,
+                depends_on: expected.clone(),
+                data: state.to_vec(),
+            };
+            let path = self.new_snapshot_path(address, &ext_hex);
+            // An error tells the caller that no snapshot exists, but a failed
+            // directory sync comes after the rename. The path is new, so remove it.
+            if let Err(err) = self.write_json_atomic(&path, &snapshot) {
+                if let Err(remove) = remove_file_opt(&path) {
+                    warn!(
+                        path = %path.display(),
+                        error = %remove,
+                        "a failed append left its snapshot; remove the file before the next call"
+                    );
+                }
+                return Err(err);
+            }
+            debug!(
+                address,
+                extrinsic_hash = %ext_hex,
+                "appended pending snapshot"
+            );
+            Ok(())
+        })
     }
 
     async fn confirm(
@@ -354,55 +372,57 @@ impl PrivateStateProvider for FsPrivateStateProvider {
         block_hash: [u8; 32],
     ) -> Result<(), PrivateStateError> {
         let _journal_guard = self.lock_address(address).await;
-        let ext_hex = hex::encode(extrinsic_hash);
-        let block_hash_hex = hex::encode(block_hash);
-        let path = self.find_snapshot_path(address, &ext_hex)?.ok_or_else(|| {
-            PrivateStateError::SnapshotNotFound {
-                address: address.to_string(),
-                extrinsic_hash: ext_hex.clone(),
+        self.with_journal_lock(|| {
+            let ext_hex = hex::encode(extrinsic_hash);
+            let block_hash_hex = hex::encode(block_hash);
+            let path = self.find_snapshot_path(address, &ext_hex)?.ok_or_else(|| {
+                PrivateStateError::SnapshotNotFound {
+                    address: address.to_string(),
+                    extrinsic_hash: ext_hex.clone(),
+                }
+            })?;
+            let mut snap: Snapshot = read_json_opt(&path)?.ok_or_else(|| {
+                PrivateStateError::Io(format!("snapshot disappeared at {}", path.display()))
+            })?;
+            // Confirmed is terminal. Idempotency keys on `block_hash` only,
+            // because the block hash uniquely identifies the block on chain;
+            // `block_height` is a derived property of that block, so a stored
+            // `None` height with a matching `block_hash` is just a less
+            // populated copy of the same record. Same-hash re-confirms succeed,
+            // and a None → Some(h) upgrade fills in the height without an
+            // error. Conflicting hashes (genuine corruption) still error.
+            if snap.status == SnapshotStatus::Confirmed {
+                let same_hash = snap.block_hash.as_deref() == Some(&block_hash_hex);
+                if !same_hash {
+                    return Err(PrivateStateError::InvalidFormat(format!(
+                        "snapshot already confirmed with a different block; \
+                         address={address}, extrinsic_hash={ext_hex}, \
+                         existing=(height={:?}, hash={:?}), \
+                         requested=(height={block_height:?}, hash={block_hash_hex})",
+                        snap.block_height, snap.block_hash,
+                    )));
+                }
+                // Same block, possibly enriching the height. Persist only when
+                // we'd actually add information, so the file isn't rewritten
+                // for a pure no-op.
+                if snap.block_height.is_none() && block_height.is_some() {
+                    snap.block_height = block_height;
+                    self.write_json_atomic(&path, &snap)?;
+                }
+                return Ok(());
             }
-        })?;
-        let mut snap: Snapshot = read_json_opt(&path)?.ok_or_else(|| {
-            PrivateStateError::Io(format!("snapshot disappeared at {}", path.display()))
-        })?;
-        // Confirmed is terminal. Idempotency keys on `block_hash` only,
-        // because the block hash uniquely identifies the block on chain;
-        // `block_height` is a derived property of that block, so a stored
-        // `None` height with a matching `block_hash` is just a less
-        // populated copy of the same record. Same-hash re-confirms succeed,
-        // and a None → Some(h) upgrade fills in the height without an
-        // error. Conflicting hashes (genuine corruption) still error.
-        if snap.status == SnapshotStatus::Confirmed {
-            let same_hash = snap.block_hash.as_deref() == Some(&block_hash_hex);
-            if !same_hash {
-                return Err(PrivateStateError::InvalidFormat(format!(
-                    "snapshot already confirmed with a different block; \
-                     address={address}, extrinsic_hash={ext_hex}, \
-                     existing=(height={:?}, hash={:?}), \
-                     requested=(height={block_height:?}, hash={block_hash_hex})",
-                    snap.block_height, snap.block_hash,
-                )));
-            }
-            // Same block, possibly enriching the height. Persist only when
-            // we'd actually add information, so the file isn't rewritten
-            // for a pure no-op.
-            if snap.block_height.is_none() && block_height.is_some() {
-                snap.block_height = block_height;
-                self.write_json_atomic(&path, &snap)?;
-            }
-            return Ok(());
-        }
-        snap.status = SnapshotStatus::Confirmed;
-        snap.block_height = block_height;
-        snap.block_hash = Some(block_hash_hex);
-        self.write_json_atomic(&path, &snap)?;
-        debug!(
-            address,
-            extrinsic_hash = %ext_hex,
-            block_height = ?block_height,
-            "confirmed snapshot"
-        );
-        Ok(())
+            snap.status = SnapshotStatus::Confirmed;
+            snap.block_height = block_height;
+            snap.block_hash = Some(block_hash_hex);
+            self.write_json_atomic(&path, &snap)?;
+            debug!(
+                address,
+                extrinsic_hash = %ext_hex,
+                block_height = ?block_height,
+                "confirmed snapshot"
+            );
+            Ok(())
+        })
     }
 
     async fn mark_failed(
@@ -432,7 +452,7 @@ impl PrivateStateProvider for FsPrivateStateProvider {
         extrinsic_hash: [u8; 32],
     ) -> Result<(), PrivateStateError> {
         let _journal_guard = self.lock_address(address).await;
-        cascade_drop(self, address, &hex::encode(extrinsic_hash))
+        self.with_journal_lock(|| cascade_drop(self, address, &hex::encode(extrinsic_hash)))
     }
 
     /// Both fields come from a single `head_snapshot` call so a concurrent
@@ -450,11 +470,12 @@ impl PrivateStateProvider for FsPrivateStateProvider {
     }
 
     async fn forget(&self, address: &str) -> Result<(), PrivateStateError> {
-        clear_dir(&self.address_dir(address))
+        let _journal_guard = self.lock_address(address).await;
+        self.with_journal_lock(|| clear_dir(&self.address_dir(address)))
     }
 
     async fn forget_all(&self) -> Result<(), PrivateStateError> {
-        clear_dir(&self.states_dir())
+        self.with_journal_lock(|| clear_dir(&self.states_dir()))
     }
 
     async fn set_signing_key(&self, address: &str, key: &[u8]) -> Result<(), PrivateStateError> {
@@ -494,7 +515,7 @@ impl PrivateStateProvider for FsPrivateStateProvider {
         opts: &ImportOptions,
     ) -> Result<ImportResult, PrivateStateError> {
         let entries = crypto::open(FORMAT_STATES, data, opts)?;
-        apply_import_entries(self, entries, opts.conflict)
+        self.with_journal_lock(|| apply_import_entries(self, entries, opts.conflict))
     }
 
     async fn export_signing_keys(
@@ -998,6 +1019,23 @@ fn read_json_dir<T: DeserializeOwned>(dir: &Path) -> Result<Vec<(PathBuf, T)>, P
     Ok(out)
 }
 
+/// Opens the lock file at `path`, created with mode 0600 on Unix.
+///
+/// The store never removes or replaces this file: a waiter on the old file
+/// and a holder of the new one would both run.
+fn open_lock_file(path: &Path) -> std::io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    // `create_new` never creates a file through a link that another user put
+    // at `path`. A read handle is enough to lock.
+    match options.open(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => fs::File::open(path),
+        created => created,
+    }
+}
+
 fn create_private_dir(dir: &Path) -> Result<(), PrivateStateError> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
@@ -1352,13 +1390,13 @@ mod tests {
 
     #[tokio::test]
     async fn concurrent_appends_keep_a_single_leaf() {
-        // Two calls that captured the same baseline race to extend it. The
-        // per-address lock serializes them; exactly one wins and the other
-        // gets JournalConflict, so the journal never branches.
+        // Two stores on one root, as in two processes, race to extend the
+        // same baseline. Exactly one wins and the other gets
+        // JournalConflict, so the journal never branches.
         //
         // One race can miss the overlap, so the test runs many rounds.
         for round in 0..50 {
-            let (_dir, p) = provider();
+            let (dir, p) = provider();
             p.append_pending("0200aa", ext(1), None, b"s1")
                 .await
                 .unwrap();
@@ -1366,7 +1404,8 @@ mod tests {
             // queues the woken task behind the other append on one worker.
             let barrier = Arc::new(std::sync::Barrier::new(2));
             let append = |hash: u8, state: &'static [u8]| {
-                let (p, barrier) = (p.clone(), barrier.clone());
+                let p = FsPrivateStateProvider::new(dir.path());
+                let barrier = barrier.clone();
                 let rt = tokio::runtime::Handle::current();
                 tokio::task::spawn_blocking(move || {
                     barrier.wait();
@@ -1391,6 +1430,39 @@ mod tests {
             assert_eq!(p.snapshots("0200aa").await.unwrap().len(), 2);
             assert!(p.head("0200aa").await.is_ok(), "leaf must stay unique");
         }
+    }
+
+    /// A `forget` between the marker write and the snapshot write of an
+    /// append leaves a journal with no `address.txt`, which an export skips
+    /// with no error.
+    #[tokio::test]
+    async fn forget_and_forget_all_wait_for_the_journal_lock() {
+        let (dir, p) = provider();
+        p.append_pending("0200aa", ext(1), None, b"s1")
+            .await
+            .unwrap();
+        let held = open_lock_file(&dir.path().join(JOURNAL_LOCK)).unwrap();
+        held.lock().unwrap();
+
+        let rt = tokio::runtime::Handle::current();
+        let forget = {
+            let (p, rt) = (p.clone(), rt.clone());
+            std::thread::spawn(move || rt.block_on(p.forget("0200aa")))
+        };
+        let forget_all = {
+            let p = FsPrivateStateProvider::new(dir.path());
+            std::thread::spawn(move || rt.block_on(p.forget_all()))
+        };
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(
+            p.head("0200aa").await.unwrap().is_some(),
+            "a forget ran while another store held the lock"
+        );
+
+        drop(held);
+        forget.join().unwrap().unwrap();
+        forget_all.join().unwrap().unwrap();
+        assert!(p.head("0200aa").await.unwrap().is_none());
     }
 
     #[cfg(unix)]
@@ -1988,6 +2060,7 @@ mod tests {
             .unwrap();
         for (path, mode) in [
             (p.root.clone(), 0o700),
+            (p.root.join(JOURNAL_LOCK), 0o600),
             (p.states_dir(), 0o700),
             (address_dir.clone(), 0o700),
             (address_dir.join(ADDRESS_MARKER), 0o600),
