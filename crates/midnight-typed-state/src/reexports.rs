@@ -1,10 +1,10 @@
 //! Re-exports of midnight-ledger types used by generated code.
 //!
 //! Generated bindings import these explicitly by name, e.g.
-//! `use compact_bindgen::{Aligned, AlignedValue, ...};` (or from
-//! `midnight_typed_state` for the CLI path), so user items with the
-//! same names cannot shadow what the generated code references. They are
-//! not intended for direct use by consumers; prefer the typed accessors.
+//! `use compact_bindgen::{Aligned, AlignedValue, ...};`, so user items
+//! with the same names cannot shadow what the generated code references.
+//! They are not intended for direct use by consumers; prefer the typed
+//! accessors.
 
 pub use midnight_base_crypto::fab::{
     Aligned, AlignedValue, Alignment, InvalidBuiltinDecode, Value, ValueAtom, ValueSlice,
