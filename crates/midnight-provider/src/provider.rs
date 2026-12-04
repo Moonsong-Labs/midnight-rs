@@ -315,7 +315,7 @@ impl<W> MidnightProvider<W> {
         // A prepare sends nothing to the node, so on every error the
         // reservation drops here and hands the inputs back.
         let conn = query_within(QUERY_TIMEOUT, self.get_or_connect()).await?;
-        submit::prepare_bytes(&conn.client, &conn.follow, bytes, reservation).await
+        submit::prepare_bytes(&conn.client, Arc::clone(&conn.follow), bytes, reservation).await
     }
 
     /// Send a signed transaction, and carry the reservation that `tx` carries

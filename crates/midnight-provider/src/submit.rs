@@ -523,7 +523,7 @@ impl PreparedTx {
 /// returned [`PreparedTx`] holds `reservation` until its send.
 pub(crate) async fn prepare_bytes(
     client: &subxt::OnlineClient<subxt::SubstrateConfig>,
-    follow: &Arc<FollowDriver>,
+    follow: Arc<FollowDriver>,
     tx_bytes: Vec<u8>,
     reservation: Reservation,
 ) -> Result<PreparedTx, ProviderError> {
@@ -549,7 +549,7 @@ pub(crate) async fn prepare_bytes(
         tx,
         transaction_hash,
         reservation,
-        follow: Arc::clone(follow),
+        follow,
     })
 }
 
