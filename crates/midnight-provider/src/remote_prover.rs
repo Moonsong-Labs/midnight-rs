@@ -49,8 +49,9 @@ pub(crate) enum ProofServerError {
 
 /// The HTTP client of one proof.
 ///
-/// It follows no redirect, so a 3xx fails the request: the request body holds
-/// the witness values, and a 307 or 308 sends it again to the new host.
+/// It follows no redirect, so a 3xx fails the request. The request body holds
+/// the witness values, and a client that follows a 307 or 308 sends the body
+/// again to the new host.
 pub(crate) fn http_client() -> reqwest::Client {
     reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
@@ -150,11 +151,11 @@ async fn send(
 /// produces the same result on every attempt, so retrying it only delays the
 /// report.
 ///
-/// This client retries any HTTP 5xx, which is wider than midnight-js (429, 500
-/// and 503). A proof server behind a load balancer can answer 502 or 504 while
-/// it restarts, and those are outages like any other. A gateway can also
-/// answer 504 while the server still proves, and the retry then proves the
-/// same preimage again.
+/// midnight-js retries 429, 500 and 503. This client also retries 502, 504 and
+/// every other 5xx. A proof server behind a load balancer can answer 502 or
+/// 504 while it restarts, and those are outages like any other. A gateway can
+/// also answer 504 while the server still proves, and the retry then proves
+/// the same preimage again.
 pub(crate) fn is_transient(err: &anyhow::Error) -> bool {
     if let Some(ProofServerError::Http { status, .. }) = err.downcast_ref::<ProofServerError>() {
         return *status == 429 || (500..600).contains(status);
@@ -171,16 +172,17 @@ pub(crate) fn is_transient(err: &anyhow::Error) -> bool {
 }
 
 // The deadline, the retry count and the backoff are those of midnight-js.
-/// The deadline of one `/check` or `/prove` request, retries included.
+/// The deadline of one `/check` or `/prove` request, retries and the waits for
+/// a permit included.
 pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
 /// The most retries of one request.
 const MAX_RETRIES: u32 = 3;
 /// The delay before the first retry. Each retry doubles it.
 const INITIAL_BACKOFF: Duration = Duration::from_secs(1);
-/// The most requests in flight at one proof server: the default job queue of
-/// a ledger 9 proof server (`--job-capacity`). The server answers 429 to a
-/// request that finds its queue full, and the ledger proves every part of a
-/// transaction at once.
+/// The most requests in flight through one [`RemoteProofServer`]: the default
+/// job queue of a ledger 9 proof server (`--job-capacity`). The server answers
+/// 429 to a request that finds its queue full, and the ledger proves every
+/// part of a transaction at once.
 const MAX_IN_FLIGHT: usize = 10;
 
 /// Proof backend that delegates proving to a remote HTTP proof server.
@@ -217,8 +219,8 @@ impl std::fmt::Debug for RemoteProofServer {
 ///
 /// reqwest sends the user name and password of a URL as an `Authorization`
 /// header, so they are a credential. A URL with no host, or one that does not
-/// parse, shows as `<invalid URL>`: reqwest refuses it, and the parser cannot
-/// tell which part of it is a credential.
+/// parse, shows as `<invalid URL>`. reqwest refuses such a URL, and the parser
+/// cannot tell which part of it is a credential.
 pub(crate) fn redact_userinfo(url: &str) -> String {
     const INVALID: &str = "<invalid URL>";
     let Some(mut parsed) = reqwest::Url::parse(url).ok().filter(reqwest::Url::has_host) else {
