@@ -193,8 +193,20 @@ impl PreparedTransfer {
         tx: UnprovenTx,
         dust_spends: Spends,
     ) -> Self {
-        // Read both from the context and the transaction this build made
-        // rather than take them as arguments, so they cannot disagree.
+        let no_intent = longest_ttl(&tx_info.context);
+        Self::expiring(tx_info, tx, dust_spends, no_intent)
+    }
+
+    /// [`Self::new`], with `no_intent` as the expiry of a transaction that
+    /// carries no intent.
+    fn expiring(
+        tx_info: StandardTransactionInfo<DefaultDB, BuildContext>,
+        tx: UnprovenTx,
+        dust_spends: Spends,
+        no_intent: Timestamp,
+    ) -> Self {
+        // Read the stamp and every TTL from the context and the transaction
+        // this build made, so they cannot disagree.
         let reserved_at = chain_time(&tx_info.context.latest_block_context());
         let dust_grace_period = tx_info
             .context
@@ -206,7 +218,7 @@ impl PreparedTransfer {
                 None => intent.ttl,
             })
             .min()
-            .unwrap_or_else(|| longest_ttl(&tx_info.context))
+            .unwrap_or(no_intent)
             .max(reserved_at);
         Self {
             tx_info,
@@ -259,8 +271,8 @@ impl PreparedTransfer {
     /// their `ctime` plus the chain's `dust_grace_period`. A transaction with
     /// no intent carries no TTL, and it gets the chain's `global_ttl` after
     /// the chain time of the build. A build from [`balance_external`] expires
-    /// no later than the transaction that it covers, as that function
-    /// describes.
+    /// no later than the earliest TTL of the transaction that it covers, as
+    /// that function describes.
     ///
     /// It is never before [`Self::reserved_at`], so a later build at the same
     /// chain time cannot take these inputs with the same stamp.
@@ -1264,10 +1276,9 @@ pub fn balance_external(
         let Some(part) = part else {
             return Ok(None);
         };
-        let mut prepared = PreparedTransfer::new(tx_info, part, spends);
+        let mut prepared = PreparedTransfer::expiring(tx_info, part, spends, ttl);
         prepared.set_spent_shielded_inputs(plan.inputs.iter().map(|(n, _)| *n).collect());
         prepared.set_spent_unshielded_inputs(spent_utxos);
-        prepared.expires_at = prepared.expires_at.min(ttl);
         prepared.external = Some(external.clone());
         return Ok(Some(prepared));
     }
