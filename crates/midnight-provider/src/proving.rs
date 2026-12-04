@@ -12,6 +12,7 @@ use midnight_helpers::{
     CostModel, DB, ProofProvider, ProofServerProvider, ProvenTransaction, Resolver, ResolverTrait,
     StdRng, UnprovenTransaction,
 };
+use tokio::sync::Semaphore;
 use tracing::info;
 
 use crate::remote_prover::{
@@ -29,15 +30,19 @@ impl<D: DB + Clone> ProofProvider<D> for RemoteProofServer {
     ) -> ProvenTransaction<D> {
         info!(url = %self.url, "remote proving");
         let base_url = self.url.clone();
+        let permits = Arc::clone(&self.permits);
 
         // A ledger 9 proof is not `Send`, so it runs to completion on a thread
         // of its own, as the upstream local prover does. The HTTP client lives
         // on that thread's runtime too: a pooled connection is bound to the
-        // runtime that opened it, and this one ends with the proof.
+        // runtime that opened it, and this one ends with the proof. The
+        // permits are shared by every proof: a semaphore works across
+        // runtimes.
         let proving = tokio::task::spawn_blocking(move || {
             let client = ProofServerClient {
                 server: ProofServerProvider { base_url, resolver },
                 http: http_client(),
+                permits,
             };
             tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -70,6 +75,7 @@ impl<D: DB + Clone> ProofProvider<D> for RemoteProofServer {
 struct ProofServerClient<'a> {
     server: ProofServerProvider<'a>,
     http: reqwest::Client,
+    permits: Arc<Semaphore>,
 }
 
 impl ProofServerClient<'_> {
@@ -84,6 +90,7 @@ impl ProofServerClient<'_> {
             .await?;
         let bytes = post(
             &self.http,
+            &self.permits,
             &self.server.base_url,
             "/check",
             ser,
@@ -109,6 +116,7 @@ impl ProofServerClient<'_> {
             .await?;
         let bytes = post(
             &self.http,
+            &self.permits,
             &self.server.base_url,
             "/prove",
             ser,

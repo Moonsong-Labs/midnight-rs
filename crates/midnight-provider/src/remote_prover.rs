@@ -13,8 +13,11 @@
 //! for each request, and returns an untyped error for a failed status, which
 //! the retry loop cannot classify.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use reqwest::header::RETRY_AFTER;
+use tokio::sync::Semaphore;
 use tracing::warn;
 
 /// Failures this client raises itself, typed so the retry loop can tell a
@@ -29,11 +32,19 @@ pub(crate) enum ProofServerError {
     Http {
         endpoint: &'static str,
         status: u16,
+        /// The wait that the server asks for before a retry, from the
+        /// seconds form of `Retry-After`.
+        retry_after: Option<Duration>,
         body: String,
     },
     /// The server answered with a proof this SDK cannot represent.
     #[error("proof server returned an unsupported proof version: {0}")]
     UnsupportedProofVersion(String),
+    /// The deadline passed while the request waited for a permit.
+    #[error(
+        "proof server {endpoint} request timed out while {MAX_IN_FLIGHT} other requests were in flight"
+    )]
+    QueueTimeout { endpoint: &'static str },
 }
 
 /// The HTTP client of one proof.
@@ -49,13 +60,17 @@ pub(crate) fn http_client() -> reqwest::Client {
 
 /// POST `body` to the proof server's `endpoint` and return the response body.
 ///
-/// `timeout` bounds the whole request, retries included. This function retries
-/// a transient failure (see [`is_transient`]) at most [`MAX_RETRIES`] times,
-/// and only while the backoff ends before the deadline. A non-2xx status
-/// becomes [`ProofServerError::Http`]. A malformed URL or a transport failure,
-/// a timeout included, passes through as a `reqwest::Error`.
+/// `timeout` bounds the whole request, retries and the waits for a permit
+/// included. Each attempt holds one of `permits` until its answer is read.
+/// This function retries a transient failure (see [`is_transient`]) at most
+/// [`MAX_RETRIES`] times, and only while the wait ends before the deadline.
+/// The wait is the server's `Retry-After` when it gives one, and the backoff
+/// when it does not. A non-2xx status becomes [`ProofServerError::Http`]. A
+/// malformed URL or a transport failure, a timeout included, passes through as
+/// a `reqwest::Error`.
 pub(crate) async fn post(
     http: &reqwest::Client,
+    permits: &Semaphore,
     base_url: &str,
     endpoint: &'static str,
     body: Vec<u8>,
@@ -65,37 +80,59 @@ pub(crate) async fn post(
         .post(format!("{base_url}{endpoint}"))
         .body(body)
         .build()?;
-    let start = Instant::now();
-    let remaining = || timeout.saturating_sub(start.elapsed());
-    let mut delay = INITIAL_BACKOFF;
+    let deadline = Instant::now() + timeout;
+    let mut backoff = INITIAL_BACKOFF;
     let mut retries = 0;
     loop {
-        let mut attempt = request.try_clone().expect("a byte body is reusable");
-        *attempt.timeout_mut() = Some(remaining());
-        match send(http, attempt, endpoint).await {
+        let attempt = request.try_clone().expect("a byte body is reusable");
+        let err = match send(http, permits, attempt, endpoint, deadline).await {
             Ok(bytes) => return Ok(bytes),
-            Err(err) if retries < MAX_RETRIES && is_transient(&err) && delay < remaining() => {
-                warn!(endpoint, ?err, retry_in = ?delay, "proof server request failed, retrying");
-                tokio::time::sleep(delay).await;
-                delay *= 2;
-                retries += 1;
-            }
-            Err(err) => return Err(err),
+            Err(err) => err,
+        };
+        let wait = match err.downcast_ref::<ProofServerError>() {
+            Some(ProofServerError::Http {
+                retry_after: Some(retry_after),
+                ..
+            }) => *retry_after,
+            _ => backoff,
+        };
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if retries == MAX_RETRIES || !is_transient(&err) || wait >= remaining {
+            return Err(err);
         }
+        warn!(endpoint, ?err, retry_in = ?wait, "proof server request failed, retrying");
+        tokio::time::sleep(wait).await;
+        backoff *= 2;
+        retries += 1;
     }
 }
 
+/// Send `request` once, while it holds one of `permits`.
 async fn send(
     http: &reqwest::Client,
-    request: reqwest::Request,
+    permits: &Semaphore,
+    mut request: reqwest::Request,
     endpoint: &'static str,
+    deadline: Instant,
 ) -> Result<Vec<u8>, anyhow::Error> {
+    let remaining = || deadline.saturating_duration_since(Instant::now());
+    let Ok(permit) = tokio::time::timeout(remaining(), permits.acquire()).await else {
+        return Err(ProofServerError::QueueTimeout { endpoint }.into());
+    };
+    let _permit = permit.expect("the permits are never closed");
+    *request.timeout_mut() = Some(remaining());
     let resp = http.execute(request).await?;
     let status = resp.status();
     if !status.is_success() {
+        let retry_after = resp
+            .headers()
+            .get(RETRY_AFTER)
+            .and_then(|value| value.to_str().ok()?.trim().parse().ok())
+            .map(Duration::from_secs);
         return Err(ProofServerError::Http {
             endpoint,
             status: status.as_u16(),
+            retry_after,
             body: resp.text().await.unwrap_or_default(),
         }
         .into());
@@ -105,18 +142,20 @@ async fn send(
 
 /// Whether `err` is worth retrying.
 ///
-/// Only a server-side outage or a transport failure is. Everything else is
-/// deterministic: a missing key, a malformed request, an unsupported proof
-/// version or a decode failure produces the same result on every attempt, so
-/// retrying it only delays the report.
+/// Only a full job queue (429, see [`MAX_IN_FLIGHT`]), a server-side outage
+/// or a transport failure is. Everything else is deterministic: a missing key,
+/// a malformed request, an unsupported proof version or a decode failure
+/// produces the same result on every attempt, so retrying it only delays the
+/// report.
 ///
-/// This client retries any HTTP 5xx, which is deliberately wider than
-/// midnight-js (it retries 500 and 503 only). A proof server behind a load
-/// balancer can answer 502 or 504 while it restarts, and those are outages like
-/// any other.
+/// This client retries any HTTP 5xx, which is wider than midnight-js (429, 500
+/// and 503). A proof server behind a load balancer can answer 502 or 504 while
+/// it restarts, and those are outages like any other. A gateway can also
+/// answer 504 while the server still proves, and the retry then proves the
+/// same preimage again.
 pub(crate) fn is_transient(err: &anyhow::Error) -> bool {
     if let Some(ProofServerError::Http { status, .. }) = err.downcast_ref::<ProofServerError>() {
-        return (500..600).contains(status);
+        return *status == 429 || (500..600).contains(status);
     }
     // Transport-level failures never reached the server, so the request may
     // still succeed once it does. `is_request` is reqwest's `Kind::Request`,
@@ -136,6 +175,11 @@ pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
 const MAX_RETRIES: u32 = 3;
 /// The delay before the first retry. Each retry doubles it.
 const INITIAL_BACKOFF: Duration = Duration::from_secs(1);
+/// The most requests in flight at one proof server: the default job queue of
+/// a ledger 9 proof server (`--job-capacity`). The server answers 429 to a
+/// request that finds its queue full, and the ledger proves every part of a
+/// transaction at once.
+const MAX_IN_FLIGHT: usize = 10;
 
 /// Proof backend that delegates proving to a remote HTTP proof server.
 ///
@@ -145,11 +189,17 @@ const INITIAL_BACKOFF: Duration = Duration::from_secs(1);
 pub(crate) struct RemoteProofServer {
     /// The base URL of the server. Each request appends `/check` or `/prove`.
     pub(crate) url: String,
+    /// One permit per request in flight. Every proof through this server
+    /// shares them.
+    pub(crate) permits: Arc<Semaphore>,
 }
 
 impl RemoteProofServer {
     pub(crate) fn new(url: String) -> Self {
-        Self { url }
+        Self {
+            url,
+            permits: Arc::new(Semaphore::new(MAX_IN_FLIGHT)),
+        }
     }
 }
 
@@ -203,6 +253,20 @@ mod tests {
         )
     }
 
+    /// POST a preimage to `/prove` at `url`, with permits of its own.
+    async fn post_preimage(url: &str, timeout: Duration) -> Result<Vec<u8>, anyhow::Error> {
+        let permits = Semaphore::new(MAX_IN_FLIGHT);
+        post(
+            &http_client(),
+            &permits,
+            url,
+            "/prove",
+            b"preimage".to_vec(),
+            timeout,
+        )
+        .await
+    }
+
     /// Read one HTTP request to its end, so that the close after the answer
     /// does not reset the connection, and return its body.
     async fn read_request_body(stream: &mut TcpStream) -> Vec<u8> {
@@ -231,15 +295,8 @@ mod tests {
     #[tokio::test]
     async fn a_server_that_does_not_answer_fails_the_request_at_its_deadline() {
         let (url, bodies) = proof_server(vec![]).await;
-        let http = http_client();
 
-        let request = post(
-            &http,
-            &url,
-            "/prove",
-            b"preimage".to_vec(),
-            Duration::from_millis(200),
-        );
+        let request = post_preimage(&url, Duration::from_millis(200));
         let err = tokio::time::timeout(Duration::from_secs(10), request)
             .await
             .expect("the deadline must end the request")
@@ -257,15 +314,9 @@ mod tests {
     async fn a_5xx_is_retried_with_the_same_body_until_the_retries_run_out() {
         let (url, bodies) = proof_server(vec![answer("503 Service Unavailable", "", "")]).await;
 
-        let err = post(
-            &http_client(),
-            &url,
-            "/prove",
-            b"preimage".to_vec(),
-            Duration::from_secs(60),
-        )
-        .await
-        .unwrap_err();
+        let err = post_preimage(&url, Duration::from_secs(60))
+            .await
+            .unwrap_err();
 
         assert!(
             matches!(
@@ -289,14 +340,7 @@ mod tests {
         let (url, bodies) =
             proof_server(vec![answer("307 Temporary Redirect", &location, "")]).await;
 
-        let result = post(
-            &http_client(),
-            &url,
-            "/prove",
-            b"preimage".to_vec(),
-            Duration::from_secs(60),
-        )
-        .await;
+        let result = post_preimage(&url, Duration::from_secs(60)).await;
 
         assert!(target_bodies.lock().unwrap().is_empty());
         let err = result.unwrap_err();
@@ -310,17 +354,101 @@ mod tests {
         assert_eq!(bodies.lock().unwrap().len(), 1);
     }
 
+    /// A full job queue answers 429. The deadline ends before the first
+    /// backoff, so only the wait that the server asks for leaves time for the
+    /// retry.
     #[tokio::test]
-    async fn a_url_with_no_host_fails_the_request_with_no_panic() {
-        let err = post(
-            &http_client(),
-            "localhost:6300",
+    async fn a_full_queue_is_retried_after_the_wait_that_the_server_asks_for() {
+        let (url, bodies) = proof_server(vec![
+            answer("429 Too Many Requests", "retry-after: 0\r\n", ""),
+            answer("200 OK", "", "proof"),
+        ])
+        .await;
+
+        let proof = post_preimage(&url, INITIAL_BACKOFF / 2).await.unwrap();
+
+        assert_eq!(proof, b"proof");
+        assert_eq!(bodies.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_retry_after_past_the_deadline_fails_the_request_at_once() {
+        let (url, bodies) = proof_server(vec![answer(
+            "429 Too Many Requests",
+            "retry-after: 3600\r\n",
+            "",
+        )])
+        .await;
+
+        let request = post_preimage(&url, Duration::from_secs(60));
+        let err = tokio::time::timeout(Duration::from_secs(10), request)
+            .await
+            .expect("the request must not wait past its deadline")
+            .unwrap_err();
+
+        assert!(
+            matches!(
+                err.downcast_ref::<ProofServerError>(),
+                Some(ProofServerError::Http { status: 429, .. })
+            ),
+            "{err:#}"
+        );
+        assert_eq!(bodies.lock().unwrap().len(), 1);
+    }
+
+    /// The first requests hold every permit, so the next one waits for a
+    /// permit until its deadline and never reaches the server.
+    #[tokio::test]
+    async fn no_more_than_the_job_queue_of_requests_reach_the_server_at_once() {
+        let (url, bodies) = proof_server(vec![]).await;
+        let server = RemoteProofServer::new(url);
+        for _ in 0..MAX_IN_FLIGHT {
+            let permits = Arc::clone(&server.permits);
+            let url = server.url.clone();
+            tokio::spawn(async move {
+                let body = b"preimage".to_vec();
+                let timeout = Duration::from_secs(60);
+                post(&http_client(), &permits, &url, "/prove", body, timeout).await
+            });
+        }
+        let first_requests_arrive = async {
+            while bodies.lock().unwrap().len() < MAX_IN_FLIGHT {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), first_requests_arrive)
+            .await
+            .expect("the first requests must reach the server");
+
+        let http = http_client();
+        let next = post(
+            &http,
+            &server.permits,
+            &server.url,
             "/prove",
             b"preimage".to_vec(),
-            Duration::from_secs(60),
-        )
-        .await
-        .unwrap_err();
+            Duration::from_millis(200),
+        );
+        let err = tokio::time::timeout(Duration::from_secs(10), next)
+            .await
+            .expect("the deadline must end the wait for a permit")
+            .unwrap_err();
+
+        assert!(
+            matches!(
+                err.downcast_ref::<ProofServerError>(),
+                Some(ProofServerError::QueueTimeout { .. })
+            ),
+            "{err:#}"
+        );
+        assert_eq!(bodies.lock().unwrap().len(), MAX_IN_FLIGHT);
+    }
+
+    #[tokio::test]
+    async fn a_url_with_no_host_fails_the_request_with_no_panic() {
+        let err = post_preimage("localhost:6300", Duration::from_secs(60))
+            .await
+            .unwrap_err();
 
         assert!(
             err.downcast_ref::<reqwest::Error>()
@@ -330,11 +458,12 @@ mod tests {
     }
 
     #[test]
-    fn a_5xx_is_transient_and_a_4xx_or_decode_failure_is_not() {
+    fn a_5xx_or_429_is_transient_and_another_4xx_or_decode_failure_is_not() {
         let http = |status| {
             anyhow::Error::new(ProofServerError::Http {
                 endpoint: "/prove",
                 status,
+                retry_after: None,
                 body: String::new(),
             })
         };
@@ -342,6 +471,7 @@ mod tests {
             (http(400), false),
             (http(404), false),
             (http(422), false),
+            (http(429), true),
             (http(500), true),
             (http(502), true),
             (http(503), true),
