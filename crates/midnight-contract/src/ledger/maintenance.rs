@@ -11,7 +11,7 @@ use midnight_helpers::{
 use midnight_provider::MidnightProvider;
 use midnight_typed_state::{ContractState, InMemoryDB};
 use midnight_types::convert::IntoLedger;
-use midnight_types::{MidnightWallet, TransactionRequest, TxEnvelope};
+use midnight_types::{MidnightWallet, TxEnvelope};
 
 use super::call::INTENT_SEGMENT;
 use super::deploy::{assembled, with_single_action};
@@ -148,13 +148,14 @@ pub(crate) fn check(
 pub(crate) async fn maintenance_funded<W: MidnightWallet>(
     provider: &MidnightProvider<W>,
     update: MaintenanceUpdate<DefaultDB>,
+    ttl: Option<std::time::Duration>,
 ) -> Result<TxEnvelope, ContractError> {
     let tx_info = with_single_action(
         provider.transaction_info().await?,
         AttachMaintenance { update },
     );
     Ok(provider
-        .fill(TransactionRequest::contract(assembled(tx_info)))
+        .fill(super::request(assembled(tx_info), ttl))
         .await?)
 }
 

@@ -161,6 +161,7 @@ async fn a_fee_less_call_with_witnesses_needs_a_store_before_any_node_query() {
             &NoWitnesses,
             &[],
             ShieldedInputs::default(),
+            None,
         )
         .await
         .expect_err("a contract with witnesses and no store must not build");
@@ -187,6 +188,7 @@ async fn a_fee_less_call_with_witnesses_needs_a_store_before_any_node_query() {
             &NoWitnesses,
             &[],
             ShieldedInputs::default(),
+            None,
         )
         .await
         .expect_err("a URL with no scheme fails the connect");

@@ -8,9 +8,9 @@ use midnight_helpers::{
 };
 use midnight_provider::MidnightProvider;
 use midnight_typed_state::{ContractState, InMemoryDB};
+use midnight_types::MidnightWallet;
 use midnight_types::build::ContractPart;
 use midnight_types::convert::{IntoLedger, IntoSdk};
-use midnight_types::{MidnightWallet, TransactionRequest};
 
 use super::call::INTENT_SEGMENT;
 
@@ -24,6 +24,7 @@ pub(crate) async fn deploy_funded<W: MidnightWallet>(
     provider: &MidnightProvider<W>,
     initial_state: ContractState<InMemoryDB>,
     shielded_offer: Option<&ShieldedOffer>,
+    ttl: Option<std::time::Duration>,
 ) -> Result<DeployResult, ContractError> {
     let tx_info = provider.transaction_info().await?;
     let deploy = ContractDeploy::new(&mut rand::thread_rng(), initial_state);
@@ -52,7 +53,7 @@ pub(crate) async fn deploy_funded<W: MidnightWallet>(
         None => assembled(tx_info),
         Some(offer) => with_offer(tx_info, offer),
     };
-    let transaction = Box::pin(provider.fill(TransactionRequest::contract(part))).await?;
+    let transaction = Box::pin(provider.fill(super::request(part, ttl))).await?;
 
     Ok(DeployResult {
         address,
