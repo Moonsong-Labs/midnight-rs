@@ -204,7 +204,7 @@ contract.maintenance()
     .await?;
 ```
 
-The batch precondition check simulates each step in order, so `remove("x")` followed by `insert("x", ..)` is valid even though a lone `insert("x", ..)` on an existing circuit is not.
+The batch precondition check simulates each step in order, so `remove("x")` followed by `insert("x", ..)` is valid even though a lone `insert("x", ..)` on a circuit that holds a verifier key is not.
 
 For a **k-of-n** committee, distribute the bytes to sign and collect signatures out of band:
 
