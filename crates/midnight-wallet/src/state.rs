@@ -1217,8 +1217,8 @@ pub(crate) struct DustReplay {
 /// fork to ledger 9 replaced the chain's Dust state with an empty one, so
 /// these events describe Dust that no longer exists.
 ///
-/// The replay applies each batch before it hands the wallet to `checkpoint`,
-/// at the id that `dust_checkpoint_id` returns for the batch.
+/// When `dust_checkpoint_id` returns an id for a batch, the replay applies the
+/// batch and then hands the wallet to `checkpoint` with that id.
 pub(crate) async fn replay_dust_events(
     sub_client: &SubscriptionClient,
     mut dust_wallet: DustWallet<DefaultDB>,
