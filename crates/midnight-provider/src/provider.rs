@@ -302,7 +302,7 @@ impl<W> MidnightProvider<W> {
     /// Send a signed transaction, and carry the reservation that `tx` carries
     /// on the returned handle.
     ///
-    /// The inputs that the wallet reserved go back to it in three cases:
+    /// The inputs that the wallet reserved go back to it in these cases:
     ///
     /// - The prepare fails: the connect, the metadata read, or the encoding of
     ///   the extrinsic. The transaction never left this process, whatever the

@@ -18,8 +18,9 @@ use crate::{FilledTx, FundedTx, ProvenTx, ShieldedRecipient, TxEnvelope, WalletE
 /// The trait has no release method. [`Self::fund_transaction`] reserves what
 /// it spends, and the reservation travels with the stages. A drop of an
 /// unsent stage hands the inputs back. A sent transaction keeps them until a
-/// sync sees the chain spend them, until their TTL passes, until the node
-/// rejects the transaction, or until the chain finalizes it without them.
+/// sync sees the chain spend them, until their TTL passes, or until the node
+/// rejects the transaction. When the chain finalizes the transaction but does
+/// not apply it, the inputs that its events show as unspent go back too.
 ///
 /// `Wallet` in `midnight-wallet` implements it. So do `&T` and `Arc<T>` of an
 /// implementation, so a caller can attach a borrowed or a shared wallet and

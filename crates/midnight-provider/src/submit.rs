@@ -179,7 +179,11 @@ enum Outcome {
     PartialSuccess {
         spent: Option<Vec<SpentUtxoKey>>,
     },
-    Failure,
+    /// `rolled_back` is true when `System::ExtrinsicFailed` shows that the
+    /// dispatch failed, which rolls back all of its writes.
+    Failure {
+        rolled_back: bool,
+    },
 }
 
 /// Return `receipt` when the chain applied the transaction, and
@@ -193,7 +197,7 @@ fn applied(
     match outcome {
         Outcome::Applied => Ok(receipt),
         Outcome::PartialSuccess { .. } => Err(NotApplied::PartialSuccess(receipt)),
-        Outcome::Failure => Err(NotApplied::Failure(receipt)),
+        Outcome::Failure { .. } => Err(NotApplied::Failure(receipt)),
     }
 }
 
@@ -203,10 +207,13 @@ fn applied(
 /// A failed dispatch rolls back, so it spent nothing. A partial success spent
 /// the unshielded UTXOs of its `spent` list: the node leaves out the inputs of
 /// each failed segment. The list names no shielded coin and no Dust, so those
-/// stay reserved. With no list, a reserved UTXO can be spent, so all stay.
+/// stay reserved. With no list, or with no event that shows the rollback, a
+/// reserved input can be spent, so all stay.
 fn unspent(reserved: &SpentInputs, outcome: &Outcome) -> SpentInputs {
     match outcome {
-        Outcome::Applied | Outcome::PartialSuccess { spent: None } => SpentInputs::default(),
+        Outcome::Applied
+        | Outcome::PartialSuccess { spent: None }
+        | Outcome::Failure { rolled_back: false } => SpentInputs::default(),
         Outcome::PartialSuccess { spent: Some(spent) } => SpentInputs {
             unshielded: reserved
                 .unshielded
@@ -216,7 +223,7 @@ fn unspent(reserved: &SpentInputs, outcome: &Outcome) -> SpentInputs {
                 .collect(),
             ..SpentInputs::default()
         },
-        Outcome::Failure => reserved.clone(),
+        Outcome::Failure { rolled_back: true } => reserved.clone(),
     }
 }
 
@@ -368,13 +375,17 @@ impl PendingTx {
     /// Before it returns [`NotApplied`], the wait hands the inputs that the
     /// transaction did not spend back to the wallet:
     ///
-    /// - [`NotApplied::Failure`]: all inputs, because the chain applied no part
-    ///   of the transaction.
+    /// - [`NotApplied::Failure`]: all inputs, when the `System::ExtrinsicFailed`
+    ///   event shows that the chain applied no part of the transaction.
     /// - [`NotApplied::PartialSuccess`]: each unshielded UTXO that the
     ///   `Midnight::UnshieldedTokens` event of the transaction does not list as
     ///   spent. The event names no shielded coin and no Dust, so those stay
     ///   reserved. The shielded coins of a failed segment stay reserved until
     ///   their TTL passes.
+    ///
+    /// When the `ExtrinsicFailed` event of a failure is missing, or the
+    /// `UnshieldedTokens` event of a partial success does not decode, no input
+    /// goes back.
     ///
     /// # Errors
     ///
@@ -476,9 +487,9 @@ fn spent_utxos(
 }
 
 /// Fetch the extrinsic's events and derive the [`Outcome`] from the
-/// `Midnight` pallet's `TxApplied` / `TxPartialSuccess` events. Default to
-/// `Failure` when neither is present (the dispatch errored and only
-/// `System::ExtrinsicFailed` was emitted).
+/// `Midnight` pallet's `TxApplied` / `TxPartialSuccess` events, and from
+/// `System::ExtrinsicFailed`, which a dispatch that errors emits instead.
+/// Default to `Failure` when none of them is present.
 async fn receipt_with_outcome(
     in_block: &InBlock,
     transaction_hash: TransactionHash,
@@ -491,7 +502,7 @@ async fn receipt_with_outcome(
         .map_err(|e| SubmitError::VerdictFetch {
             message: format!("fetch events: {e}"),
         })?;
-    let mut outcome = Outcome::Failure;
+    let mut outcome = Outcome::Failure { rolled_back: false };
     // The pallet emits `UnshieldedTokens` before the event of the verdict.
     let mut tokens = None;
     for ev in events.iter() {
@@ -508,6 +519,10 @@ async fn receipt_with_outcome(
                 outcome = Outcome::PartialSuccess {
                     spent: spent_utxos(tokens.as_ref(), transaction_hash),
                 };
+                break;
+            }
+            ("System", "ExtrinsicFailed") => {
+                outcome = Outcome::Failure { rolled_back: true };
                 break;
             }
             _ => {}
@@ -748,7 +763,7 @@ mod tests {
             Outcome::PartialSuccess {
                 spent: Some(Vec::new()),
             },
-            Outcome::Failure,
+            Outcome::Failure { rolled_back: true },
         ] {
             let err = applied(tx, outcome).expect_err("only TxApplied counts as applied");
             let message = err.to_string();
@@ -805,17 +820,21 @@ mod tests {
     }
 
     /// A failed dispatch rolls back, so every input is unspent. An applied
-    /// transaction spent them all. When the event does not decode, a
-    /// guaranteed input can be spent, so nothing goes back.
+    /// transaction spent them all. When no event shows what the chain spent,
+    /// an input can be spent, so nothing goes back.
     #[test]
     fn a_failure_hands_back_all_and_an_applied_or_unknown_none() {
-        let all = unspent(&reservation(), &Outcome::Failure);
+        let all = unspent(&reservation(), &Outcome::Failure { rolled_back: true });
         let expected = reservation();
         assert_eq!(all.dust, expected.dust);
         assert_eq!(all.unshielded, expected.unshielded);
         assert_eq!(all.shielded, expected.shielded);
 
-        for outcome in [Outcome::Applied, Outcome::PartialSuccess { spent: None }] {
+        for outcome in [
+            Outcome::Applied,
+            Outcome::PartialSuccess { spent: None },
+            Outcome::Failure { rolled_back: false },
+        ] {
             assert!(unspent(&reservation(), &outcome).is_empty());
         }
     }
