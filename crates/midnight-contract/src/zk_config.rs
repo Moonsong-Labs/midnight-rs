@@ -24,8 +24,8 @@ pub struct ZkArtifacts {
 /// Errors a [`ZkConfigProvider`] may return.
 #[derive(Debug, thiserror::Error)]
 pub enum ZkConfigError {
-    /// The provider does not serve `circuit`. Callers that probe many circuits
-    /// (e.g. the proving resolver) treat this as "not mine", not a failure.
+    /// The provider does not serve `circuit`. A proof that needs its keys
+    /// then fails.
     #[error("no zk artifacts for circuit `{0}`")]
     NotFound(String),
     /// Some but not all of a circuit's artifacts are present — a misconfigured
@@ -88,10 +88,10 @@ pub trait ZkConfigProvider: Send + Sync {
     fn zkir(&self, circuit: &str) -> Result<Vec<u8>, ZkConfigError>;
 
     /// All three artifacts for `circuit`. The default fetches each in turn and
-    /// surfaces [`ZkConfigError::NotFound`] when the circuit is absent, so the
-    /// proving resolver can map "not found" to "not my circuit". Implementations
-    /// that can distinguish a partial set should override this to return
-    /// [`ZkConfigError::Incomplete`] (see [`FsZkConfigProvider`]).
+    /// surfaces [`ZkConfigError::NotFound`] when the circuit is absent.
+    /// Implementations that can distinguish a partial set should override
+    /// this to return [`ZkConfigError::Incomplete`] (see
+    /// [`FsZkConfigProvider`]).
     fn artifacts(&self, circuit: &str) -> Result<ZkArtifacts, ZkConfigError> {
         Ok(ZkArtifacts {
             prover_key: self.prover_key(circuit)?,

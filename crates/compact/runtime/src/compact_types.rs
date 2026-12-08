@@ -233,8 +233,9 @@ pub fn merkle_leaf_hash(av: AlignedValue) -> AlignedValue {
 /// For `Value::Integer`, this picks the right number of bytes from the
 /// target `Uint{maxval}` width — `Value::Integer(1000)` embedded as
 /// `Uint<128>` becomes a 16-byte atom, not the 8-byte default
-/// `to_aligned_value` would produce. Integers that exceed the declared bound
-/// (e.g. 300 for `Uint{maxval: 255}`) are an error, never a silent wrap.
+/// `try_to_aligned_value` would produce. Integers that exceed the declared
+/// bound (e.g. 300 for `Uint{maxval: 255}`) are an error, never a silent
+/// wrap.
 pub fn encode_typed(val: &Value, ty: &Type) -> Result<AlignedValue, InterpreterError> {
     use midnight_base_crypto::fab;
     let unsupported =
@@ -328,8 +329,9 @@ pub fn encode_typed(val: &Value, ty: &Type) -> Result<AlignedValue, InterpreterE
         // into the parent's atom list.
         //
         // The declared width is load-bearing, which is why this cannot be done
-        // in the type-free `Value::to_aligned_value`: a `Uint<32>` field must
-        // encode as a 4-byte atom, and `integer_fallback_aligned` would emit 8.
+        // in the type-free `Value::try_to_aligned_value`: a `Uint<32>` field
+        // must encode as a 4-byte atom, and `integer_fallback_aligned` would
+        // emit 8.
         // Alignment participates in `AlignedValue` equality and `persistentHash`
         // zero-pads each atom to its declared width, so a wrong width is a wrong
         // digest.
