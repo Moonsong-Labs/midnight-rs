@@ -133,11 +133,55 @@ The fee-less call of a call builder, `.without_fee()`, records no snapshot. So a
 
 The generated witness adapter writes the buffer only when the `serde_json` encoding of the state changes, and an empty buffer counts as the encoding of `Default`. So a call whose witnesses only read the state records no snapshot. A `PrivateState` with a `HashMap` can encode in another key order with no change of value, which reads as a change. Prefer an ordered map, such as a `BTreeMap`.
 
+A private state must read back unchanged after a `serde_json` round trip. `serde_json` writes a NaN or an infinite `f64` as `null`, `Some(None)` in an `Option<Option<T>>` reads back as `None`, and a `#[serde(skip)]` field reads back as its default.
+
 ### Threading through a deploy
 
 A deploy records the private state of the new contract as its first snapshot. The constructor's witnesses start from the state of the generated `with_initial_private_state`, and the deploy records the state that they leave. With `with_initial_state`, which skips the constructor, the deploy records the initial private state as it is.
 
 The deploy does steps 3 and 4 of a call, with no `depends_on`, because the address is new. An empty private state records nothing, so a deploy needs a store only for a private state that is not empty. Without one, the deploy fails with `ContractError::Construction` before any proof. `PendingDeploy::get_receipt` settles the snapshot as in step 6. An `into_contract` with no `get_receipt` before it waits for the best block only, and leaves it `Pending`. The first call on the contract starts from it, `Pending` or `Confirmed`.
+
+### Reading the private state
+
+The SDK has no typed read of the private state, and the store has no `set`: a state enters the journal only as the snapshot of a transaction. To read the state, keep a clone of the `Arc` that you give to `with_private_state`. Then decode the journal head with `serde_json`, the encoding that the generated code writes:
+
+```rust,ignore
+let store: Arc<dyn PrivateStateProvider> =
+    Arc::new(FsPrivateStateProvider::for_wallet(&base, &wallet_address));
+let provider = provider.with_wallet(&wallet).with_private_state(Arc::clone(&store));
+// ...
+let state: MyPrivateState = match store.head(contract.address()).await? {
+    Some(bytes) => serde_json::from_slice(&bytes)?,
+    None => MyPrivateState::default(),
+};
+```
+
+Give `contract.address()`, the lower-case hex form that the calls use, because the store keys each journal by the exact string. `None` means that no call or deploy recorded a state, so the next call starts from `Default`. The head can be a `Pending` snapshot whose transaction has no verdict yet.
+
+### Starting a joined contract from off-chain data
+
+`Contract::at` takes no private state, so the witnesses of a joined contract start from `Default` while the store holds no state for the contract. To start from data that you hold off-chain, put the data in your `Witnesses` value and set `PrivateState = Option<T>`. A witness gets `&self`, so it can build the state when it finds `None`:
+
+```rust,ignore
+struct MyWitnesses {
+    initial: MyState,
+}
+
+impl my_contract::Witnesses for MyWitnesses {
+    type PrivateState = Option<MyState>;
+
+    fn next_value(&self, ps: &mut Option<MyState>) -> Result<u64, my_contract::WitnessError> {
+        let state = ps.get_or_insert_with(|| self.initial.clone());
+        Ok(state.advance())
+    }
+}
+```
+
+The store holds no state for the contract until a `.send()` call runs a witness that changes the state. That call records the state as its snapshot. `.without_fee()` refuses a call that changes the state (see [Threading through a circuit call](#threading-through-a-circuit-call)).
+
+### Two private states on one contract
+
+A store keeps one journal per contract address. A program that holds two private states for one contract, such as one wallet that plays both parties, uses two stores. Give each store its own root with `FsPrivateStateProvider::new`, and attach each store to its own `MidnightProvider`. Both providers can share one wallet, because `&Wallet` and `Arc<Wallet>` implement `MidnightWallet`. Connect one contract handle through each provider. Two wallets need nothing more, because `for_wallet` gives each wallet its own store.
 
 ### Fallible-phase verdict
 

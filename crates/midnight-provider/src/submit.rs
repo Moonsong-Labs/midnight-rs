@@ -214,10 +214,17 @@ pub enum NotApplied {
     /// `DeployBuilder` -> one deploy; maintenance -> one update; a NIGHT
     /// transfer -> its payment), so within
     /// those flows `PartialSuccess` unambiguously means "my segment didn't
-    /// apply". Their Dust fee intent is a second fallible segment, but it
-    /// holds nothing that the fallible phase can refuse. For a transaction
-    /// that merges several fallible segments, the event does not tell which
-    /// of them failed.
+    /// apply". A call, or a deploy with a shielded offer, pays its Dust fee
+    /// in an intent of its own, at segment `0xFEED` or at the first free
+    /// segment above it. A NIGHT transfer, a Dust registration, a deploy
+    /// without a shielded offer or a maintenance update carries its Dust fee
+    /// in its intent at segment 1. That intent also holds the unshielded
+    /// payment, the registration or the contract action. A shielded transfer
+    /// has no other intent, so its segment-1 intent holds the Dust actions
+    /// alone. The ledger applies all Dust spends and registrations in the
+    /// guaranteed phase, before any fallible segment, so they cannot fail
+    /// with the fallible part. For a transaction that merges several
+    /// fallible segments, the event does not tell which of them failed.
     #[error(
         "transaction {} landed in block {} but the chain did not apply it (partial success)",
         .0.transaction_hash,
