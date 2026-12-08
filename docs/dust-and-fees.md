@@ -123,9 +123,9 @@ on the forum and in community channels:
 
 #### Possible optimizations
 
-The following approaches could eliminate the genesis replay requirement.
-None exist in the current codebase. No open issues or proposals for them
-were found in the midnight-indexer or midnight-node repositories.
+The indexer serves a route that avoids the full replay, and the JS wallet SDK uses it in an opt-in sync. The `dustGenerations` subscription gives the generations of one Dust address at a block, with collapsed Merkle tree updates for the leaves of other wallets. The `dustNullifierTransactions` subscription finds the transactions that spend the wallet's Dust, by nullifier prefix. The `dustCommitmentMerkleTreeUpdate` query gives a range of the commitment tree as one collapsed update. The indexer marks `dustGenerations` and `dustCommitmentMerkleTreeUpdate` as `@beta`. midnight-rs does not use this route: its Dust sync replays every `dustLedgerEvents` event.
+
+The approaches below are other ways to remove the genesis replay.
 
 1. **Indexer-provided Merkle paths on demand**: the indexer could serve
    current paths for specific UTXOs (similar to Bitcoin SPV). The wallet
@@ -162,8 +162,7 @@ filtering") rather than exact lookups, so the indexer cannot learn which
 specific UTXOs a wallet owns. Serving exact Merkle paths for specific UTXOs
 on demand would reveal which UTXOs the wallet intends to spend, undermining
 this privacy property. This is consistent with the overall architecture
-where clients build proofs locally and the indexer only serves opaque event
-streams.
+where clients build proofs locally.
 
 ## Wallet Lifecycle
 

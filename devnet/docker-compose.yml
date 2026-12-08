@@ -34,7 +34,8 @@ services:
 
   proof-server:
     container_name: midnight-example-proof-server
-    # The proof server of the ledger release that the SDK links.
-    image: "midnightntwrk/proof-server:9.0.1"
+    # A proof server of the ledger 9 line. It need not match the ledger
+    # patch release that the SDK links.
+    image: "midnightntwrk/proof-server:9.0.2"
     ports:
       - "6300:6300"

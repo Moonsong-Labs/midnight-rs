@@ -179,7 +179,7 @@ match pending.get_receipt().await {
 }
 ```
 
-What the events do not carry is which segment failed. Every transaction the SDK builds holds one fallible segment that can fail, so `PartialSuccess` is unambiguous there. Its Dust fee intent is a second fallible segment, but that segment carries nothing the fallible phase can refuse. A merged multi-party transaction (`merge_transactions`, two `shielded_swap` halves) holds several, and the SDK does not report which of them failed.
+What the events do not carry is which segment failed. Every transaction the SDK builds holds one fallible segment that can fail, so `PartialSuccess` is unambiguous there. A call, or a deploy with a shielded offer, pays its Dust fee in an intent of its own, at segment `0xFEED` or at the first free segment above it. A NIGHT transfer, a Dust registration, a deploy without a shielded offer or a maintenance update carries its Dust fee in its intent at segment 1. That intent also holds the unshielded payment, the registration or the contract action. A shielded transfer has no other intent, so its segment-1 intent holds the Dust actions alone. The ledger applies all Dust spends and registrations in the guaranteed phase, before any fallible segment, so they cannot fail with the fallible part. A merged multi-party transaction (`merge_transactions`, two `shielded_swap` halves) holds several fallible segments, and the SDK does not report which of them failed.
 
 When `get_receipt` fails with no verdict, the error is `ProviderError::Submission` carrying a typed [`SubmitError`](../crates/midnight-provider/src/submit.rs) instead of a string to parse. The variants encode the retry semantics: `Invalid` is a definitive node rejection (safe to rebuild and resubmit), `Dropped` and `NodeError` are not (the tx may still be re-included; resubmitting the same inputs risks a double spend), and `WatchStream` means the watch subscription itself broke while the tx's fate stayed unknown.
 
@@ -251,13 +251,13 @@ Before a call runs its circuit, midnight-rs compares the circuit's local verifie
 
 The chain supports three governance operations on a deployed contract:
 
-- **Insert verifier key.** Add a verifier key for a new circuit ID, or rotate the key for an existing one. Needed when you add circuits after deployment or rotate ZK setup.
+- **Insert verifier key.** Add a verifier key for a circuit ID. The ledger refuses an insert when the circuit already has a key of that version, so a rotation removes the old key and inserts the new one in one update. Needed when you add circuits after deployment or rotate ZK setup.
 - **Remove verifier key.** Mark a circuit as no longer callable.
 - **Replace contract maintenance authority.** Change which signing key controls future maintenance updates.
 
 midnight-js: see `packages/contracts/src/governance/` (`submit-insert-vk-tx.ts`, `submit-remove-vk-tx.ts`, `submit-replace-authority-tx.ts`).
 
-midnight-rs: exposed via `Contract::at(addr).maintenance()`, which returns a `ContractMaintenance` builder. Chain `insert_verifier_key`, `remove_verifier_key`, and `replace_authority` (applied in order, atomically, in one signed update), then `prepare()` for a `PreparedMaintenance`. Signing is caller-controlled: read `data_to_sign()`, attach signatures with `sign(committee_index, key)` / `add_signature(...)`, then call `send()` to submit, or `build()` for the proven bytes without a submit. The initial authority is set at deploy via `DeployBuilder::with_maintenance_authority`, and `Contract::maintenance_authority()` reads the current committee. The SDK never stores a key. See [`contract-maintenance-governance.md`](./contract-maintenance-governance.md).
+midnight-rs: exposed via `Contract::maintenance()` on a contract handle, which returns a `ContractMaintenance` builder. Chain `insert_verifier_key`, `remove_verifier_key`, and `replace_authority` (applied in order, atomically, in one signed update), then `prepare()` for a `PreparedMaintenance`. Signing is caller-controlled: read `data_to_sign()`, attach signatures with `sign(committee_index, key)` / `add_signature(...)`, then call `send()`, which submits the update and returns a `PendingTx`. No step gives the proven bytes without a submit. The initial authority is set at deploy via `DeployBuilder::with_maintenance_authority`, and `Contract::maintenance_authority()` reads the current committee. The SDK never stores a key. See [`contract-maintenance-governance.md`](./contract-maintenance-governance.md).
 
 ## Per-contract private state
 

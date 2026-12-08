@@ -24,9 +24,9 @@
 //! either, and it does not work yet. The crate that owns the mapping,
 //! `midnight-node-ledger`, pulls `frame-support`, `sp-runtime` and several
 //! ledger generations, which this SDK does not depend on. More to the point,
-//! the pinned fork in `Cargo.toml` and the node image in
+//! the midnight-node tag that `Cargo.toml` pins and the node image in
 //! `devnet/docker-compose.yml` move independently. A generated table follows
-//! the fork, and the node that a caller talks to can run another table.
+//! that tag, and the node that a caller talks to can run another table.
 //!
 //! ## So this names only what we have seen
 //!
