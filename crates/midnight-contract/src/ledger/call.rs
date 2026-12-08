@@ -350,7 +350,7 @@ pub(crate) async fn call_transaction<W: MidnightWallet>(
     }
     // The wallet's part rides beside the call, which leaves the circuit proof
     // as it is. A transaction with no user circuit can take
-    // `super::deploy::build_with_mock_fee_proofs` instead.
+    // `super::deploy::assembled` instead.
     let request = TransactionRequest::contract(ContractPart::Covered {
         tx_info: Box::new(tx_info),
         pins: shielded.coins.iter().map(|coin| coin.nullifier).collect(),

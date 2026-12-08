@@ -11,4 +11,10 @@ ignore = [
     # crypto-bigint 0.7.6, which only elliptic-curve 0.14 uses. Remove this
     # entry when no crate depends on elliptic-curve 0.13.
     "RUSTSEC-2026-0387",
+    # curve25519-dalek 4.1.3 comes from midnight-curves 0.3.1, which the
+    # ledger release set pins. Its faulty AVX-512 backend compiles only on a
+    # nightly toolchain, and this repo builds on stable (rust-toolchain.toml).
+    # A consumer on nightly sets `--cfg curve25519_dalek_backend="serial"`.
+    # The fix is in 5.1.0. Remove this entry when midnight-curves requires it.
+    "RUSTSEC-2026-0620",
 ]
