@@ -16,7 +16,7 @@ use tokio::sync::Semaphore;
 use tracing::info;
 
 use crate::remote_prover::{
-    ProofServerError, REQUEST_TIMEOUT, RemoteProofServer, http_client, post, redact_userinfo,
+    ProofServerError, REQUEST_TIMEOUT, RemoteProofServer, http_client, post,
 };
 
 #[async_trait]
@@ -28,7 +28,7 @@ impl<D: DB + Clone> ProofProvider<D> for RemoteProofServer {
         resolver: &'static Resolver,
         cost_model: CostModel,
     ) -> ProvenTransaction<D> {
-        info!(url = %redact_userinfo(&self.url), "remote proving");
+        info!(url = %crate::provider::redact_url(&self.url), "remote proving");
         let base_url = self.url.clone();
         let permits = Arc::clone(&self.permits);
 

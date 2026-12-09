@@ -210,28 +210,8 @@ impl RemoteProofServer {
 impl std::fmt::Debug for RemoteProofServer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RemoteProofServer")
-            .field("url", &redact_userinfo(&self.url))
+            .field("url", &crate::provider::redact_url(&self.url))
             .finish_non_exhaustive()
-    }
-}
-
-/// `url` with no user name or password, for a log line or `Debug`.
-///
-/// reqwest sends the user name and password of a URL as an `Authorization`
-/// header, so they are a credential. A URL with no host, or one that does not
-/// parse, shows as `<invalid URL>`. reqwest refuses such a URL, and the parser
-/// cannot tell which part of it is a credential.
-pub(crate) fn redact_userinfo(url: &str) -> String {
-    const INVALID: &str = "<invalid URL>";
-    let Some(mut parsed) = reqwest::Url::parse(url).ok().filter(reqwest::Url::has_host) else {
-        return INVALID.to_owned();
-    };
-    if parsed.username().is_empty() && parsed.password().is_none() {
-        return url.to_owned();
-    }
-    match (parsed.set_username(""), parsed.set_password(None)) {
-        (Ok(()), Ok(())) => parsed.into(),
-        _ => INVALID.to_owned(),
     }
 }
 

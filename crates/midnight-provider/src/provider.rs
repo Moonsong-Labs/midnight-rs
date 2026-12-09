@@ -126,11 +126,12 @@ impl<W: std::fmt::Debug> std::fmt::Debug for MidnightProvider<W> {
 
 /// `url` as `scheme://host:port/path`, for a log line or `Debug`.
 ///
-/// The userinfo and the query of a node URL can hold a credential, such as a
-/// Blockfrost `project_id`. A URL with no host, or one that does not parse,
+/// The userinfo and the query of a URL can hold a credential: a Blockfrost
+/// `project_id`, or a user name and password, which reqwest sends as an
+/// `Authorization` header. A URL with no host, or one that does not parse,
 /// shows as `<invalid URL>`. The parser cannot tell which part of such a URL
 /// is a credential.
-fn redact_url(url: &str) -> String {
+pub(crate) fn redact_url(url: &str) -> String {
     const INVALID: &str = "<invalid URL>";
     let Ok(url) = reqwest::Url::parse(url) else {
         return INVALID.to_owned();
