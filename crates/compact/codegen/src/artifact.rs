@@ -334,8 +334,6 @@ fn as_usize<T: Copy + TryInto<usize> + std::fmt::Display>(
         .map_err(|_| ArtifactError(format!("{what} out of range: {n}")))
 }
 
-/// Every binder in an expression tree: let bindings and inline-function
-/// parameters (circuit arguments are collected by the caller).
 /// Refuse a circuit the interpreter cannot execute, naming the construct.
 /// Running this at load is what lets execution assume every form it meets is
 /// one it handles.

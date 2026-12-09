@@ -6,9 +6,6 @@
 //! `PersistentHashWriter`, `JubjubSubgroup`, `EmbeddedGroupAffine`,
 //! `transient_hash`, etc.) don't have to take direct dependencies on
 //! each.
-//!
-//! Pairs with `midnight-helpers`, which only re-exports a curated subset of
-//! these crates' types alongside its higher-level wallet helpers.
 
 pub use midnight_base_crypto as base;
 pub use midnight_curves as curves;

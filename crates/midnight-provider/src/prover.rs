@@ -34,7 +34,11 @@ impl Prover {
     /// `MIDNIGHT_PARAM_SOURCE` (default `https://srs.midnight.network/`). The
     /// cache is the directory that upstream `MidnightDataProvider` picks,
     /// `MIDNIGHT_PP` first. For offline or container use, fill that cache once
-    /// with network access. Then point `MIDNIGHT_PP` at it.
+    /// with network access. Then point `MIDNIGHT_PP` at it. The SDK has no
+    /// call that fills the cache without a proof. Upstream
+    /// `MidnightDataProvider::fetch` and `MidnightDataProvider::fetch_k` of
+    /// `midnight-base-crypto` fill it, as the start-up of the ledger's
+    /// `proof-server` does.
     pub fn local() -> Self {
         Self(Backend::Local)
     }
@@ -44,9 +48,13 @@ impl Prover {
     ///
     /// The server must prove ledger 9 transactions, as the `proof-server`
     /// image of the devnet does. It downloads none of the files of
-    /// [`Self::local`]. Each `/check` or `/prove` request has a deadline of
-    /// 300 s, and a transient failure is retried with exponential backoff
-    /// within that deadline. A failed proof fails the fill with
+    /// [`Self::local`]. At most 10 requests of this prover wait at the server
+    /// at once, the size of its default job queue. Each `/check` or `/prove`
+    /// request has a deadline of 300 s, the wait for its turn included. A full
+    /// queue (429) or another transient failure is retried within that
+    /// deadline, after the server's `Retry-After` or an exponential backoff.
+    /// The client follows no redirect, so `url` must name the server itself.
+    /// A failed proof fails the fill with
     /// [`WalletError::Proving`](midnight_types::WalletError::Proving).
     ///
     /// An `http://` URL to a host other than loopback logs a warning, because
@@ -63,9 +71,7 @@ impl Prover {
         if let Some(host) = clear_text_remote_host(url) {
             warn!(host, "proof requests to a remote host are not encrypted");
         }
-        Self(Backend::Remote(Arc::new(RemoteProofServer::new(
-            url.to_owned(),
-        ))))
+        Self(Backend::Remote(Arc::new(RemoteProofServer::new(url))))
     }
 
     /// Prove with `prover`, such as a test prover that counts or fails
