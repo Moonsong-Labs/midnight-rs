@@ -103,12 +103,12 @@ pub(crate) struct UnshieldedTxProgress {
 ///
 /// The first attempt asks for the last event already applied, not the next
 /// one. The indexer answers at once with that event and its `max_id`, which
-/// says whether anything newer exists, and [`already_applied`] drops the
-/// event itself. Asking for the next one leaves the stream silent at the tip,
-/// and the only way to read that silence is to wait out the idle timeout. A
+/// says whether anything newer exists, and [`already_read`] drops the event
+/// itself. Asking for the next one leaves the stream silent at the tip, and
+/// the only way to read that silence is to wait out the idle timeout. A
 /// reconnect mid-replay has events waiting, so it resumes from the next one.
-fn resume_id(applied_this_replay: u64, last_id: i64) -> i64 {
-    if applied_this_replay > 0 {
+fn resume_id(read_this_replay: u64, last_id: i64) -> i64 {
+    if read_this_replay > 0 {
         last_id + 1
     } else {
         last_id
@@ -125,15 +125,14 @@ fn last_applied_before(start_id: i64) -> i64 {
 // The indexer client bounds transport liveness (connect/handshake timeout,
 // keepalive ping, idle timeout — see `midnight_indexer_client::subscription`)
 // and surfaces connection failures as retryable errors. The replay loops own
-// the recovery: on a retryable failure they re-subscribe from the next
-// unapplied event id with bounded exponential backoff. The retry counter
-// resets only on applied progress — an applied event, or (in the unshielded
-// loop) any progress update, which signals server liveness — so the bound applies
-// to *consecutive failures without applied progress*, not the whole
-// (potentially hours-long) initial sync. Deduped re-deliveries of
-// already-applied events do not reset it: a non-compliant server that
-// re-delivers one duplicate per reconnect and then drops cannot defeat
-// the bound.
+// the recovery: on a retryable failure they re-subscribe from the event after
+// the last one they read, with bounded exponential backoff. The retry counter
+// resets only on progress: a new event, or (in the unshielded loop) any
+// progress update, which signals server liveness. So the bound applies to
+// *consecutive failures without progress*, not the whole (potentially
+// hours-long) initial sync. Deduped re-deliveries of events already read do
+// not reset it: a non-compliant server that re-delivers one duplicate per
+// reconnect and then drops cannot defeat the bound.
 // ---------------------------------------------------------------------------
 
 /// Maximum consecutive retryable failures before a replay loop gives up.
@@ -164,18 +163,18 @@ fn event_timeout(resuming: bool) -> std::time::Duration {
     }
 }
 
-/// Whether an incoming event id was already applied and must be skipped.
+/// Whether an incoming event id was already read and must be skipped.
 ///
 /// Guards resumption: after a mid-replay reconnect (or when resuming from a
 /// persisted cursor) the server may re-deliver events at or below our
-/// cursor; re-applying them would corrupt state (double-counted UTXOs,
-/// re-applied ledger events). `last_id` is only meaningful as an *applied*
-/// cursor once we applied something this session (`applied_any`) or the
-/// caller asked to start past the beginning (`start_id > 0`, where
-/// `last_id` was initialized to `start_id - 1`). The remaining case —
-/// fresh sync from id 0 — must not skip a genuine first event with id 0.
-fn already_applied(msg_id: i64, last_id: i64, start_id: i64, applied_any: bool) -> bool {
-    (applied_any || start_id > 0) && msg_id <= last_id
+/// cursor; applying them again would corrupt state (double-counted UTXOs,
+/// re-applied ledger events). `last_id` is only meaningful as a cursor once
+/// we read something this session (`read_any`) or the caller asked to start
+/// past the beginning (`start_id > 0`, where `last_id` was initialized to
+/// `start_id - 1`). The remaining case, a fresh sync from id 0, must not skip
+/// a genuine first event with id 0.
+fn already_read(msg_id: i64, last_id: i64, start_id: i64, read_any: bool) -> bool {
+    (read_any || start_id > 0) && msg_id <= last_id
 }
 
 /// Per-connection event order check for the replay loops.
@@ -185,7 +184,7 @@ fn already_applied(msg_id: i64, last_id: i64, start_id: i64, applied_any: bool) 
 /// loops reset it on every (re)connect. The indexer delivers events in
 /// ascending id order within one subscription, so a fresh connection may
 /// legally start at the cursor + 1 or re-deliver ids at or below the
-/// cross-connection applied cursor (which [`already_applied`] then skips),
+/// cross-connection read cursor (which [`already_read`] then skips),
 /// but once a connection has delivered an id, anything lower from the same
 /// connection means the stream is corrupt or hostile, including an id at
 /// or below the cursor arriving after the connection already advanced past
@@ -317,6 +316,35 @@ impl LedgerStream {
 /// Events between two progress reports of a ledger-event replay.
 const PROGRESS_INTERVAL: u64 = 10_000;
 
+/// The most events that a ledger-event replay hands to one `apply` call.
+///
+/// The ledger rehashes its Merkle trees once per `replay_events` call, so the
+/// events of one call share the upper levels of their paths. A call cannot
+/// yield, so this size also bounds how long a replay holds its thread.
+const REPLAY_BATCH: usize = 256;
+
+/// An event that a ledger-event replay read, in its encoding.
+pub(crate) struct EncodedEvent {
+    /// The indexer's id of the event.
+    pub id: i64,
+    /// The tagged encoding of the event.
+    pub bytes: Vec<u8>,
+    /// The generation that the tag of the event names.
+    pub ledger: Generation,
+}
+
+/// The ids of the first and the last event of a batch.
+///
+/// # Panics
+///
+/// If `events` is empty. A replay never hands `apply` an empty batch.
+pub(crate) fn id_range(events: &[EncodedEvent]) -> std::ops::RangeInclusive<i64> {
+    let (Some(first), Some(last)) = (events.first(), events.last()) else {
+        panic!("a ledger-event replay hands `apply` at least one event");
+    };
+    first.id..=last.id
+}
+
 /// Where a ledger-event replay stopped.
 pub(crate) struct LedgerReplay {
     /// The id of the last event consumed.
@@ -326,6 +354,17 @@ pub(crate) struct LedgerReplay {
     pub later_ledger: Option<(i64, Generation)>,
 }
 
+/// Why a ledger-event replay stopped reading its stream.
+enum Stop {
+    /// The replay read up to the highest event id that the indexer reports.
+    Tip,
+    /// The indexer reports no events on the stream.
+    NoEvents,
+    /// The stream moves to a later generation at this event, which the
+    /// replay did not consume.
+    LaterLedger(i64, Generation),
+}
+
 /// Hex-decode the event a `LedgerEventMessage` carries.
 fn event_bytes(msg: &LedgerEventMessage, kind: &str) -> Result<Vec<u8>, WalletError> {
     hex::decode(&msg.raw).map_err(|e| WalletError::Sync(format!("decode {kind} event hex: {e}")))
@@ -333,11 +372,13 @@ fn event_bytes(msg: &LedgerEventMessage, kind: &str) -> Result<Vec<u8>, WalletEr
 
 /// Replay `stream` from `start_id` for a wallet in the generation `ledger`.
 ///
-/// The replay hands each new event to `apply` with its id, its bytes and its
-/// generation, which is `ledger` or an earlier one, and consumes the event
-/// when `apply` returns `Ok`. An error from `apply` ends the replay with that
-/// error. The replay stops before the first event of a later generation and
-/// reports it in [`LedgerReplay::later_ledger`].
+/// The replay reads the new events in id order and hands them to `apply` in
+/// batches of 1 to [`REPLAY_BATCH`] events. All the events of a batch are of
+/// one generation, which is `ledger` or an earlier one. The replay hands an
+/// event to `apply` before it reports progress on that event, before it
+/// reports completion, and before it returns `Ok`. An error from `apply` ends
+/// the replay with that error. The replay stops before the first event of a
+/// later generation and reports it in [`LedgerReplay::later_ledger`].
 pub(crate) async fn replay_ledger_events(
     sub_client: &SubscriptionClient,
     stream: LedgerStream,
@@ -345,15 +386,17 @@ pub(crate) async fn replay_ledger_events(
     start_id: i64,
     resuming: bool,
     progress: Option<mpsc::Sender<SyncProgress>>,
-    mut apply: impl FnMut(i64, &[u8], Generation) -> Result<(), WalletError>,
+    mut apply: impl FnMut(&[EncodedEvent]) -> Result<(), WalletError>,
 ) -> Result<LedgerReplay, WalletError> {
     let kind = stream.kind();
     let mut last_id: i64 = last_applied_before(start_id);
     let mut count: u64 = 0;
     let mut retries: u32 = 0;
-    let mut later_ledger = None;
+    // Outside the reconnect loop: a reconnect resumes after `last_id`, which
+    // can name an event that waits here.
+    let mut batch: Vec<EncodedEvent> = Vec::with_capacity(REPLAY_BATCH);
 
-    'reconnect: loop {
+    let stop = 'reconnect: loop {
         let resume_id = resume_id(count, last_id);
         let variables = serde_json::json!({ "id": resume_id });
         let mut subscription = match sub_client
@@ -390,27 +433,32 @@ pub(crate) async fn replay_ledger_events(
 
                     if msg.max_id == 0 {
                         debug!("no {kind} events on this chain");
-                        break 'reconnect;
+                        break 'reconnect Stop::NoEvents;
                     }
 
-                    if already_applied(msg.id, last_id, start_id, count > 0) {
+                    if already_read(msg.id, last_id, start_id, count > 0) {
                         debug!(id = msg.id, last_id, "skipping re-delivered {kind} event");
                         if msg.id >= msg.max_id {
-                            info!(count, last_id, "{kind} replay complete");
-                            send_progress(&progress, stream.complete(count));
-                            break 'reconnect;
+                            break 'reconnect Stop::Tip;
                         }
                         continue;
                     }
 
-                    let raw = event_bytes(msg, kind)?;
-                    let event_ledger = Generation::of_event(&raw)?;
+                    let bytes = event_bytes(msg, kind)?;
+                    let event_ledger = Generation::of_event(&bytes)?;
                     if event_ledger > ledger {
                         info!(id = msg.id, ledger = ?event_ledger, "{kind} events move to a later ledger");
-                        later_ledger = Some((msg.id, event_ledger));
-                        break 'reconnect;
+                        break 'reconnect Stop::LaterLedger(msg.id, event_ledger);
                     }
-                    apply(msg.id, &raw, event_ledger)?;
+                    if batch.last().is_some_and(|last| last.ledger != event_ledger) {
+                        apply(&batch)?;
+                        batch.clear();
+                    }
+                    batch.push(EncodedEvent {
+                        id: msg.id,
+                        bytes,
+                        ledger: event_ledger,
+                    });
 
                     // Only a new event counts as progress for the reconnect
                     // bound; deduped re-deliveries must not reset it.
@@ -418,23 +466,26 @@ pub(crate) async fn replay_ledger_events(
                     last_id = msg.id;
                     count += 1;
 
-                    if count.is_multiple_of(PROGRESS_INTERVAL) {
-                        info!(
-                            count,
-                            id = msg.id,
-                            max_id = msg.max_id,
-                            "{kind} replay progress"
-                        );
-                        let alive = send_progress(&progress, stream.events(msg.id, msg.max_id));
-                        if !alive {
-                            return Err(progress_cancelled(kind));
+                    let report = count.is_multiple_of(PROGRESS_INTERVAL);
+                    if report || batch.len() == REPLAY_BATCH {
+                        apply(&batch)?;
+                        batch.clear();
+                        if report {
+                            info!(
+                                count,
+                                id = msg.id,
+                                max_id = msg.max_id,
+                                "{kind} replay progress"
+                            );
+                            let alive = send_progress(&progress, stream.events(msg.id, msg.max_id));
+                            if !alive {
+                                return Err(progress_cancelled(kind));
+                            }
                         }
                     }
 
                     if msg.id >= msg.max_id {
-                        info!(count, last_id, "{kind} replay complete");
-                        send_progress(&progress, stream.complete(count));
-                        break 'reconnect;
+                        break 'reconnect Stop::Tip;
                     }
                 }
                 Ok(Some(Err(e))) if e.is_retryable() && retries < RECONNECT_MAX_RETRIES => {
@@ -447,8 +498,7 @@ pub(crate) async fn replay_ledger_events(
                 Ok(None) => {
                     if resuming && count == 0 {
                         info!(last_id, "{kind} already at tip");
-                        send_progress(&progress, stream.complete(0));
-                        break 'reconnect;
+                        break 'reconnect Stop::Tip;
                     }
                     // A server `complete` mid-replay: treat as a dropped
                     // connection and resume from the cursor.
@@ -469,8 +519,7 @@ pub(crate) async fn replay_ledger_events(
                 Err(_) => {
                     if resuming && count == 0 {
                         info!(last_id, "{kind} already at tip");
-                        send_progress(&progress, stream.complete(0));
-                        break 'reconnect;
+                        break 'reconnect Stop::Tip;
                     }
                     return Err(gave_up(
                         kind,
@@ -479,8 +528,20 @@ pub(crate) async fn replay_ledger_events(
                 }
             }
         }
-    }
+    };
 
+    if !batch.is_empty() {
+        apply(&batch)?;
+    }
+    let later_ledger = match stop {
+        Stop::Tip => {
+            info!(count, last_id, "{kind} replay complete");
+            send_progress(&progress, stream.complete(count));
+            None
+        }
+        Stop::NoEvents => None,
+        Stop::LaterLedger(id, found) => Some((id, found)),
+    };
     Ok(LedgerReplay {
         last_id,
         later_ledger,
@@ -584,12 +645,7 @@ pub(crate) async fn replay_unshielded_events(
                                     });
                                 }
                                 conn_high = Some(id);
-                                if already_applied(
-                                    id,
-                                    last_seen_tx_id,
-                                    start_tx_id,
-                                    applied_txs > 0,
-                                ) {
+                                if already_read(id, last_seen_tx_id, start_tx_id, applied_txs > 0) {
                                     debug!(
                                         tx_id = id,
                                         last_seen_tx_id, "skipping re-delivered unshielded tx"
@@ -1004,6 +1060,7 @@ mod tests {
     /// `test-util` feature) and is shared with the indexer-client and
     /// provider test suites.
     mod reconnect_ws {
+        use midnight_helpers::{DefaultDB, Tagged, ledger_8};
         use midnight_indexer_client::testutil::{
             accept_subscriber, bind, ledger_event, next_json, send_json, send_next,
             subscription_variable, unshielded_progress,
@@ -1100,8 +1157,8 @@ mod tests {
                 5,
                 true,
                 None,
-                |id, _, _| {
-                    applied.push(id);
+                |events| {
+                    applied.extend(events.iter().map(|e| e.id));
                     Ok(())
                 },
             )
@@ -1114,6 +1171,73 @@ mod tests {
             );
 
             server.await.unwrap();
+        }
+
+        /// A reconnect resumes after the last event read, which can still
+        /// wait in the batch. A batch per connection loses the events of a
+        /// dropped one while the cursor moves past them. The stream also
+        /// crosses from ledger 8 to ledger 9, and each call must hold the
+        /// events of one generation. The stream is longer than one batch.
+        #[tokio::test]
+        async fn a_replay_applies_each_event_once_in_batches_of_one_generation() {
+            let last = REPLAY_BATCH as i64 + 2;
+            let tagged = |tag: &str| hex::encode(format!("midnight:{tag}:"));
+            let ledger_8 = tagged(&ledger_8::Event::<DefaultDB>::tag());
+            let ledger_9 = tagged(&midnight_helpers::Event::<DefaultDB>::tag());
+            let (listener, url) = bind().await;
+            let server = tokio::spawn(async move {
+                let raw = |id: i64| if id == 1 { &ledger_8 } else { &ledger_9 };
+                let (mut ws, sub) = accept_subscriber(&listener).await;
+                for id in 1..=3 {
+                    let message = ledger_event("dustLedgerEvents", id, raw(id), last);
+                    send_next(&mut ws, &sub, message).await;
+                }
+                drop(ws);
+
+                let (mut ws, sub) = accept_subscriber(&listener).await;
+                assert_eq!(subscription_variable(&sub, "id"), 4);
+                for id in 3..=last {
+                    let message = ledger_event("dustLedgerEvents", id, raw(id), last);
+                    send_next(&mut ws, &sub, message).await;
+                }
+                while next_json(&mut ws).await.is_some() {}
+            });
+
+            let mut calls: Vec<Vec<(i64, Generation)>> = Vec::new();
+            replay_ledger_events(
+                &SubscriptionClient::new(&url),
+                LedgerStream::Dust,
+                Generation::V9,
+                0,
+                false,
+                None,
+                |events| {
+                    calls.push(events.iter().map(|e| (e.id, e.ledger)).collect());
+                    Ok(())
+                },
+            )
+            .await
+            .expect("the replay survives the drop");
+            server.await.unwrap();
+
+            let applied: Vec<i64> = calls.iter().flatten().map(|(id, _)| *id).collect();
+            assert_eq!(applied, (1..=last).collect::<Vec<_>>(), "calls {calls:?}");
+            assert!(
+                calls
+                    .iter()
+                    .all(|call| call.iter().all(|(_, ledger)| *ledger == call[0].1)),
+                "a call holds events of two generations: {calls:?}"
+            );
+            assert!(
+                calls
+                    .iter()
+                    .all(|call| (1..=REPLAY_BATCH).contains(&call.len())),
+                "a call holds no event or more than one batch: {calls:?}"
+            );
+            assert!(
+                calls.len() < applied.len(),
+                "the ledger must get the events in batches: {calls:?}"
+            );
         }
 
         /// A resume with no new transaction for the address must keep the
