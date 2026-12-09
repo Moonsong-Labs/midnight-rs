@@ -19,7 +19,8 @@ use super::pending::{PendingBook, PendingFile, PendingReservations, lock, within
 use crate::chain_pin::ChainPin;
 use crate::generation::Generation;
 use crate::replay::{
-    LedgerStream, UnshieldedReplay, replay_ledger_events, replay_unshielded_events,
+    EncodedEvent, LedgerStream, UnshieldedReplay, id_range, replay_ledger_events,
+    replay_unshielded_events,
 };
 use crate::storage::wallet_storage_id;
 use crate::wallet::ChainSync;
@@ -1169,16 +1170,25 @@ pub(crate) async fn replay_zswap_events(
         start_id,
         resuming,
         progress,
-        |id, raw, ledger| {
-            if ledger != Generation::V9 {
-                return Err(WalletError::Sync(format!(
-                    "zswap event id={id} is ledger 8 data after the fork"
-                )));
-            }
-            let ev = decode_event(raw, "zswap")?;
-            state = state
-                .replay_events(secret_keys, [&ev])
-                .map_err(|e| WalletError::Sync(format!("replay zswap event id={id}: {e}")))?;
+        |events| {
+            let decoded = events
+                .iter()
+                .map(|event| {
+                    if event.ledger != Generation::V9 {
+                        return Err(WalletError::Sync(format!(
+                            "zswap event id={} is ledger 8 data after the fork",
+                            event.id
+                        )));
+                    }
+                    decode_event(&event.bytes, "zswap")
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            state = state.replay_events(secret_keys, &decoded).map_err(|e| {
+                WalletError::Sync(format!(
+                    "replay zswap events id={:?}: {e}",
+                    id_range(events)
+                ))
+            })?;
             Ok(())
         },
     )
@@ -1206,6 +1216,9 @@ pub(crate) struct DustReplay {
 /// The replay consumes the ledger 8 events without applying them. The hard
 /// fork to ledger 9 replaced the chain's Dust state with an empty one, so
 /// these events describe Dust that no longer exists.
+///
+/// When `dust_checkpoint_id` returns an id for a batch, the replay applies the
+/// batch and then hands the wallet to `checkpoint` with that id.
 pub(crate) async fn replay_dust_events(
     sub_client: &SubscriptionClient,
     mut dust_wallet: DustWallet<DefaultDB>,
@@ -1234,21 +1247,26 @@ pub(crate) async fn replay_dust_events(
         start_id,
         resuming,
         progress,
-        move |id, raw, ledger| {
-            if ledger == Generation::V9 {
-                let ev = decode_event(raw, "dust")?;
-                wallet
-                    .replay_events([&ev])
-                    .map_err(|e| WalletError::Sync(format!("apply dust event id={id}: {e}")))?;
-                if let Some(t) = event_block_time(&ev) {
+        move |events| {
+            let decoded = events
+                .iter()
+                .filter(|event| event.ledger == Generation::V9)
+                .map(|event| decode_event(&event.bytes, "dust"))
+                .collect::<Result<Vec<_>, _>>()?;
+            if !decoded.is_empty() {
+                wallet.replay_events(&decoded).map_err(|e| {
+                    WalletError::Sync(format!("apply dust events id={:?}: {e}", id_range(events)))
+                })?;
+            }
+            for ev in &decoded {
+                if let Some(t) = event_block_time(ev) {
                     *last_time = Some(t);
                 }
-                if let Some(n) = event_spend_nullifier(&ev) {
+                if let Some(n) = event_spend_nullifier(ev) {
                     nullifiers.push(n);
                 }
             }
-            consumed += 1;
-            if consumed.is_multiple_of(DUST_CHECKPOINT_INTERVAL)
+            if let Some(id) = dust_checkpoint_id(&mut consumed, events)
                 && let Some(save) = &checkpoint
             {
                 save(wallet, id);
@@ -1264,6 +1282,20 @@ pub(crate) async fn replay_dust_events(
         last_block_time,
         spend_nullifiers,
     })
+}
+
+/// Add the events of a Dust batch to `consumed`, and return the id at which a
+/// checkpoint falls due.
+///
+/// A checkpoint falls due when `consumed` reaches or passes a multiple of
+/// [`DUST_CHECKPOINT_INTERVAL`]. Its id is that of the last event of the batch.
+fn dust_checkpoint_id(consumed: &mut u64, events: &[EncodedEvent]) -> Option<i64> {
+    let before = *consumed;
+    *consumed += events.len() as u64;
+    if before / DUST_CHECKPOINT_INTERVAL == *consumed / DUST_CHECKPOINT_INTERVAL {
+        return None;
+    }
+    events.last().map(|event| event.id)
 }
 
 /// Extract the block_time from a dust event, if present.
@@ -1398,6 +1430,29 @@ mod tests {
             contract: None,
         });
         assert_eq!(event_spend_nullifier(&other), None);
+    }
+
+    /// A count that misses events never saves, and a checkpoint before the
+    /// last event of the batch makes the resume apply the rest again.
+    #[test]
+    fn a_dust_checkpoint_falls_due_at_the_last_event_of_the_batch_that_reaches_the_interval() {
+        let batch = |len: i64| -> Vec<EncodedEvent> {
+            (1_000..1_000 + len)
+                .map(|id| EncodedEvent {
+                    id,
+                    bytes: Vec::new(),
+                    ledger: Generation::V9,
+                })
+                .collect()
+        };
+        let start = DUST_CHECKPOINT_INTERVAL - 16;
+
+        let mut consumed = start;
+        assert_eq!(dust_checkpoint_id(&mut consumed, &batch(16)), Some(1_015));
+        assert_eq!(consumed, DUST_CHECKPOINT_INTERVAL);
+
+        let mut consumed = start;
+        assert_eq!(dust_checkpoint_id(&mut consumed, &batch(15)), None);
     }
 
     /// Minimal offline wallet for unit tests: fresh state, no sync.
