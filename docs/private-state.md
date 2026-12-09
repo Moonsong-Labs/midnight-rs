@@ -84,6 +84,7 @@ Under the store root, one directory per contract address, one file per snapshot:
 ```
 <base>/
   <sha256(wallet_address)>/                            # the store root of one wallet
+    journal.lock                                       # locked around each journal change
     states/
       <sha256(address)>/
         address.txt                                    # plaintext address marker (export reads this)
@@ -95,6 +96,8 @@ Under the store root, one directory per contract address, one file per snapshot:
 ```
 
 `forget_all`, `clear_signing_keys`, `export_private_states` and `export_signing_keys` act on the store of one wallet. They do not touch the store of another wallet under the same base.
+
+Every change to a journal, `forget` and `forget_all` included, holds an exclusive lock on `<root>/journal.lock`. So stores on one root, in one process or in several, never interleave their changes. A call that waits for the lock blocks its thread. Where the platform or the filesystem has no file lock, the store makes the change without it. Then only clones of one store wait for each other, and only for changes to one address.
 
 On Unix, the store creates its directories with mode 0700 and its files with mode 0600, so no other local user can read the private state or the signing keys. An existing directory keeps its mode. Other platforms keep their default permissions.
 
@@ -121,7 +124,7 @@ When a `PrivateStateProvider` is attached, a circuit call does the work around e
 1. **Load.** `store.head_with_extrinsic(address)` returns both the witness baseline and the previous snapshot's `extrinsic_hash` (captured for the new snapshot's `depends_on`) in a single read, so a concurrent `append_pending` can't produce a torn read where the two come from different journal versions.
 2. **Execute.** Each `call_witness` receives `&mut WitnessContext`; witnesses read and mutate the buffer in place.
 3. **Prepare.** `provider.prepare(result)` builds the unsigned extrinsic for the proven tx locally from the node's metadata *without submitting it*, exposing the `extrinsic_hash` the tx will have once it lands. The node validates the tx only at submit. The `PreparedTx` holds the reservation of the build, so a call that stops before its submit hands its inputs back to the wallet. `send_call_with` then decodes the circuit's result, so a result that does not decode stops the call before the append.
-4. **Append pending.** *Before* the tx reaches the mempool, the post-call buffer is written as a `Pending` snapshot keyed by that `extrinsic_hash`. Recording first closes the window where a crash between submit and append would leave a tx on the wire with no journal entry, so the next call would build on a stale baseline. `append_pending` also rejects a write whose `depends_on` is no longer the journal's leaf (`JournalConflict`), which together with a per-address lock stops two concurrent calls on the same contract from branching the journal.
+4. **Append pending.** *Before* the tx reaches the mempool, the post-call buffer is written as a `Pending` snapshot keyed by that `extrinsic_hash`. Recording first closes the window where a crash between submit and append would leave a tx on the wire with no journal entry, so the next call would build on a stale baseline. `append_pending` also rejects a write whose `depends_on` is no longer the journal's leaf (`JournalConflict`), which together with the journal lock stops two concurrent calls on the same contract from branching the journal.
 
    The tx is then submitted. A failure before the append (for example, the SDK cannot reach the node or build the extrinsic) writes no snapshot. A failed append (`ContractError::PendingSnapshotFailed`) submits nothing. Both hand the inputs of the build back to the wallet before the error returns. A failed submit call (`SubmitError::SubmitRpc`) does not say whether the node holds the tx (see its docs). So the call keeps the `Pending` snapshot and returns `ContractError::SubmissionWait`. The recovery is the same as in step 5.
 5. **Wait.** `PendingCall::get_receipt` blocks until the chain has finalized the tx. The SDK sets no deadline on the wait, so the caller chooses one, for example with `tokio::time::timeout`. subxt can still end the watch (see the `PendingTx` docs). A `PendingCall` that the caller drops leaves the snapshot `Pending`, as after a `SubmissionWait`. A timeout drops it too. The recovery below is the same.
@@ -133,11 +136,55 @@ The fee-less call of a call builder, `.without_fee()`, records no snapshot. So a
 
 The generated witness adapter writes the buffer only when the `serde_json` encoding of the state changes, and an empty buffer counts as the encoding of `Default`. So a call whose witnesses only read the state records no snapshot. A `PrivateState` with a `HashMap` can encode in another key order with no change of value, which reads as a change. Prefer an ordered map, such as a `BTreeMap`.
 
+A private state must read back unchanged after a `serde_json` round trip. `serde_json` writes a NaN or an infinite `f64` as `null`, `Some(None)` in an `Option<Option<T>>` reads back as `None`, and a `#[serde(skip)]` field reads back as its default.
+
 ### Threading through a deploy
 
 A deploy records the private state of the new contract as its first snapshot. The constructor's witnesses start from the state of the generated `with_initial_private_state`, and the deploy records the state that they leave. With `with_initial_state`, which skips the constructor, the deploy records the initial private state as it is.
 
 The deploy does steps 3 and 4 of a call, with no `depends_on`, because the address is new. An empty private state records nothing, so a deploy needs a store only for a private state that is not empty. Without one, the deploy fails with `ContractError::Construction` before any proof. `PendingDeploy::get_receipt` settles the snapshot as in step 6. An `into_contract` with no `get_receipt` before it waits for the best block only, and leaves it `Pending`. The first call on the contract starts from it, `Pending` or `Confirmed`.
+
+### Reading the private state
+
+The SDK has no typed read of the private state, and the store has no `set`: a state enters the journal only as the snapshot of a transaction. To read the state, keep a clone of the `Arc` that you give to `with_private_state`. Then decode the journal head with `serde_json`, the encoding that the generated code writes:
+
+```rust,ignore
+let store: Arc<dyn PrivateStateProvider> =
+    Arc::new(FsPrivateStateProvider::for_wallet(&base, &wallet_address));
+let provider = provider.with_wallet(&wallet).with_private_state(Arc::clone(&store));
+// ...
+let state: MyPrivateState = match store.head(contract.address()).await? {
+    Some(bytes) => serde_json::from_slice(&bytes)?,
+    None => MyPrivateState::default(),
+};
+```
+
+Give `contract.address()`, the lower-case hex form that the calls use, because the store keys each journal by the exact string. `None` means that no call or deploy recorded a state, so the next call starts from `Default`. The head can be a `Pending` snapshot whose transaction has no verdict yet.
+
+### Starting a joined contract from off-chain data
+
+`Contract::at` takes no private state, so the witnesses of a joined contract start from `Default` while the store holds no state for the contract. To start from data that you hold off-chain, put the data in your `Witnesses` value and set `PrivateState = Option<T>`. A witness gets `&self`, so it can build the state when it finds `None`:
+
+```rust,ignore
+struct MyWitnesses {
+    initial: MyState,
+}
+
+impl my_contract::Witnesses for MyWitnesses {
+    type PrivateState = Option<MyState>;
+
+    fn next_value(&self, ps: &mut Option<MyState>) -> Result<u64, my_contract::WitnessError> {
+        let state = ps.get_or_insert_with(|| self.initial.clone());
+        Ok(state.advance())
+    }
+}
+```
+
+The store holds no state for the contract until a `.send()` call runs a witness that changes the state. That call records the state as its snapshot. `.without_fee()` refuses a call that changes the state (see [Threading through a circuit call](#threading-through-a-circuit-call)).
+
+### Two private states on one contract
+
+A store keeps one journal per contract address. A program that holds two private states for one contract, such as one wallet that plays both parties, uses two stores. Give each store its own root with `FsPrivateStateProvider::new`, and attach each store to its own `MidnightProvider`. Both providers can share one wallet, because `&Wallet` and `Arc<Wallet>` implement `MidnightWallet`. Connect one contract handle through each provider. Two wallets need nothing more, because `for_wallet` gives each wallet its own store.
 
 ### Fallible-phase verdict
 
