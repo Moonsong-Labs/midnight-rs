@@ -189,9 +189,10 @@ fn entry_point(circuit: &str) -> EntryPointBuf {
 /// simulating each in order so a batch is checked the way the ledger applies it.
 ///
 /// `ops` is `(circuit, is_insert)` in submission order. Insert requires the
-/// circuit absent (it never replaces); remove requires it present. Because the
-/// effects are simulated, `remove("x")` then `insert("x", ..)` in one batch is
-/// valid even though the lone insert would not be.
+/// circuit absent (it never replaces); remove requires it present. An entry
+/// with neither a v2 nor a v3 key counts as absent. Because the effects are
+/// simulated, `remove("x")` then `insert("x", ..)` in one batch is valid even
+/// though the lone insert would not be.
 fn validate_vk_sequence(
     state: &ContractState<InMemoryDB>,
     ops: &[(&str, bool)],
@@ -200,7 +201,10 @@ fn validate_vk_sequence(
     for &(circuit, is_insert) in ops {
         let present = match presence.get(circuit) {
             Some(p) => *p,
-            None => state.operations.contains_key(&entry_point(circuit)),
+            None => state
+                .operations
+                .get(&entry_point(circuit))
+                .is_some_and(|op| op.v2.is_some() || op.v3.is_some()),
         };
         if is_insert && present {
             return Err(ContractError::Maintenance(format!(
@@ -244,9 +248,9 @@ impl<'a, P> ContractMaintenance<'a, P> {
         }
     }
 
-    /// Add an insert-verifier-key step. Errors (at `prepare`) if the circuit is
-    /// already defined at that point in the batch. `verifier_key` is the raw
-    /// bytes of a compiled `*.verifier` artifact.
+    /// Add an insert-verifier-key step. Errors (at `prepare`) if the circuit
+    /// already holds a verifier key at that point in the batch. `verifier_key`
+    /// is the raw bytes of a compiled `*.verifier` artifact.
     pub fn insert_verifier_key(
         mut self,
         circuit: impl Into<String>,
@@ -259,8 +263,8 @@ impl<'a, P> ContractMaintenance<'a, P> {
         self
     }
 
-    /// Add a remove-verifier-key step. Errors (at `prepare`) if the circuit is
-    /// not defined at that point in the batch.
+    /// Add a remove-verifier-key step. Errors (at `prepare`) if the circuit
+    /// holds no verifier key at that point in the batch.
     pub fn remove_verifier_key(mut self, circuit: impl Into<String>) -> Self {
         self.specs.push(OpSpec::Remove {
             circuit: circuit.into(),
@@ -491,13 +495,23 @@ mod tests {
         )
     }
 
-    fn state_with_circuit(name: &str) -> ContractState<InMemoryDB> {
-        use midnight_onchain_runtime::state::ContractOperation;
+    fn state_with_operation(
+        name: &str,
+        op: midnight_onchain_runtime::state::ContractOperation,
+    ) -> ContractState<InMemoryDB> {
         let mut state = empty_state();
-        state.operations = state
-            .operations
-            .insert(entry_point(name), ContractOperation::new(None, None));
+        state.operations = state.operations.insert(entry_point(name), op);
         state
+    }
+
+    fn state_with_circuit(name: &str) -> ContractState<InMemoryDB> {
+        let mut key = Vec::new();
+        midnight_serialize::tagged_serialize(
+            &*midnight_helpers::mn_ledger::dust::SPEND_VK,
+            &mut key,
+        )
+        .unwrap();
+        state_with_operation(name, crate::ledger::state::operation(name, &key).unwrap())
     }
 
     fn schnorr_member() -> ContractMaintenanceVerifyingKey {
@@ -603,6 +617,18 @@ mod tests {
             validate_vk_sequence(&empty_state(), &[("increment", false)]).is_err(),
             "removing a non-existent circuit should error"
         );
+    }
+
+    /// The ledger refuses a removal from an entry with no key at apply, after
+    /// it takes the fee. It accepts an insert into that entry.
+    #[test]
+    fn an_entry_with_no_key_counts_as_absent() {
+        let keyless = state_with_operation(
+            "increment",
+            midnight_onchain_runtime::state::ContractOperation::new(None, None),
+        );
+        assert!(validate_vk_sequence(&keyless, &[("increment", false)]).is_err());
+        assert!(validate_vk_sequence(&keyless, &[("increment", true)]).is_ok());
     }
 
     #[test]

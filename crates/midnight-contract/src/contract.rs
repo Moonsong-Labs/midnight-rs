@@ -1335,7 +1335,10 @@ impl<P> Contract<P> {
     /// - [`ContractError::Provider`] when the read of the state or the block
     ///   time, or the fill fails.
     #[doc(hidden)]
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the inputs of a call, as the generated call builder holds them"
+    )]
     pub async fn without_fee_call_with(
         &self,
         circuit: &compact_codegen::ir::Circuit,
