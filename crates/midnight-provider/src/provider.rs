@@ -116,11 +116,31 @@ pub struct MidnightProvider<W = ()> {
 impl<W: std::fmt::Debug> std::fmt::Debug for MidnightProvider<W> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MidnightProvider")
-            .field("node_url", &self.node_url)
+            .field("node_url", &redact_url(&self.node_url))
             .field("wallet", &self.wallet)
             .field("prover", &self.prover)
             .field("private_state_attached", &self.private_state.is_some())
             .finish_non_exhaustive()
+    }
+}
+
+/// `url` as `scheme://host:port/path`, for a log line or `Debug`.
+///
+/// The userinfo and the query of a node URL can hold a credential, such as a
+/// Blockfrost `project_id`. A URL with no host, or one that does not parse,
+/// shows as `<invalid URL>`. The parser cannot tell which part of such a URL
+/// is a credential.
+fn redact_url(url: &str) -> String {
+    const INVALID: &str = "<invalid URL>";
+    let Ok(url) = reqwest::Url::parse(url) else {
+        return INVALID.to_owned();
+    };
+    let Some(host) = url.host_str() else {
+        return INVALID.to_owned();
+    };
+    match url.port() {
+        Some(port) => format!("{}://{host}:{port}{}", url.scheme(), url.path()),
+        None => format!("{}://{host}{}", url.scheme(), url.path()),
     }
 }
 
@@ -348,7 +368,7 @@ impl<W> MidnightProvider<W> {
             return Ok(conn.clone());
         }
 
-        info!(url = %self.node_url, "Connecting to Midnight node");
+        info!(url = %redact_url(&self.node_url), "Connecting to Midnight node");
         let reconnecting = ReconnectingRpcClient::builder()
             .build(&self.node_url)
             .await
@@ -730,6 +750,31 @@ mod tests {
             ),
             "got {err:?}"
         );
+    }
+
+    #[test]
+    fn debug_of_a_provider_shows_the_node_url_with_no_credential() {
+        let provider =
+            MidnightProvider::new("wss://alice:hunter2@rpc.example:9944/ws?project_id=tok123");
+
+        let debug = format!("{provider:?}");
+
+        assert!(debug.contains("\"wss://rpc.example:9944/ws\""), "{debug}");
+        for secret in ["alice", "hunter2", "tok123"] {
+            assert!(!debug.contains(secret), "{debug}");
+        }
+    }
+
+    /// A URL with no scheme parses with the user name as its scheme and no
+    /// host.
+    #[test]
+    fn debug_of_a_provider_shows_no_credential_of_a_node_url_with_no_host() {
+        let provider = MidnightProvider::new("alice:hunter2@rpc.example:9944");
+
+        let debug = format!("{provider:?}");
+
+        assert!(!debug.contains("alice"), "{debug}");
+        assert!(!debug.contains("hunter2"), "{debug}");
     }
 
     /// A mock node: a listener and the `ws://` URL that dials it.
