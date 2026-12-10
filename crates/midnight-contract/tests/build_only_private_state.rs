@@ -32,7 +32,8 @@ impl secret_counter::Witnesses for NextSecret {
 /// submits. A fee-less call that writes the store leaves a snapshot that no
 /// verdict settles, because the payer submits the call under another
 /// extrinsic hash. A call that returns no state, or the state from before the
-/// witnesses, loses the state that the witnesses computed.
+/// witnesses, loses the state that the witnesses computed. A `Debug` that
+/// prints the state writes a value that can be secret to the logs.
 #[tokio::test]
 async fn a_fee_less_call_returns_the_changed_private_state_and_records_no_snapshot() {
     let Some((node_url, indexer_url)) = common::devnet_urls() else {
@@ -74,6 +75,11 @@ async fn a_fee_less_call_returns_the_changed_private_state_and_records_no_snapsh
         call.next_private_state.as_deref(),
         Some(&b"1"[..]),
         "the call must return the state that its witness computed"
+    );
+    let debug = format!("{call:?}");
+    assert!(
+        debug.contains("next_private_state: Some(1 bytes)"),
+        "the Debug of a fee-less call must print the size of the state, not its bytes: {debug}"
     );
     assert!(
         store
