@@ -73,12 +73,6 @@ pub(crate) fn model_imports() -> TokenStream {
     }
 }
 
-/// Returns true if this type is the unit type, the result type of a circuit
-/// that returns nothing.
-pub(crate) fn is_void_type(ty: &Type) -> bool {
-    ty.is_unit()
-}
-
 /// Generate a token stream expression that converts `midnight_contract::runtime::Value`
 /// (in variable `__val`) to the target Rust type. Used for circuit return
 /// values and typed witness arguments.
@@ -102,14 +96,14 @@ pub(crate) fn value_to_type_conversion(ty: &Type, context: &str) -> TokenStream 
         // `AlignedValue`, and a vector or a tuple is a `Tuple`. So encode the
         // value at its type first.
         _ => {
+            let model_imports = model_imports();
             let rust_ty = type_to_tokens(ty);
             let ir_ty = super::emit_ir::type_ref(ty);
             let encode_msg = format!("{context}: {{}}");
             let convert_msg = format!("{context}: failed to convert value to {{}}: {{}}");
             quote! {
                 {
-                    #[allow(unused_imports)]
-                    use midnight_contract::compact_codegen::ir as __ir;
+                    #model_imports
                     midnight_contract::runtime::encode_typed(&__val, &#ir_ty)
                         .map_err(|__e| {
                             midnight_contract::runtime::InterpreterError::TypeError(

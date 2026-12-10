@@ -4,9 +4,7 @@ use quote::{format_ident, quote};
 use crate::ir::{Type, Witness};
 use crate::types::Circuit;
 
-use super::circuit_calls::{
-    is_void_type, type_to_value_conversion, typed_params, value_to_type_conversion,
-};
+use super::circuit_calls::{type_to_value_conversion, typed_params, value_to_type_conversion};
 use super::helpers::{make_ident, to_pascal_case};
 use super::ledger::{circuit_decode, circuit_setup};
 use super::types::type_to_tokens;
@@ -155,7 +153,7 @@ fn emit_witnesses(witnesses: &[Witness]) -> TokenStream {
                 )
             })?
         };
-        let ret_expr = if is_void_type(&w.result_type) {
+        let ret_expr = if w.result_type.is_unit() {
             quote! { { #call; midnight_contract::runtime::Value::Void } }
         } else {
             let ret_ty = type_to_tokens(&w.result_type);
