@@ -135,6 +135,20 @@ pub fn subscription_variable(sub: &serde_json::Value, name: &str) -> i64 {
 /// mid-body, or the head exceeds 64 KiB. The caller then stops without a
 /// response.
 pub async fn read_http_request(stream: &mut TcpStream) -> Option<String> {
+    read_request(stream).await.map(|(head, _)| head)
+}
+
+/// Read one HTTP request off the stream, as [`read_http_request`] does, and
+/// return its body as JSON, such as the query and the variables of a GraphQL
+/// query. Returns `None` where [`read_http_request`] does, and when the body
+/// is not JSON.
+pub async fn read_json_body(stream: &mut TcpStream) -> Option<serde_json::Value> {
+    let (_, body) = read_request(stream).await?;
+    serde_json::from_slice(&body).ok()
+}
+
+/// The head and the body of one HTTP request; see [`read_http_request`].
+async fn read_request(stream: &mut TcpStream) -> Option<(String, Vec<u8>)> {
     let mut buf = Vec::new();
     let mut tmp = [0u8; 1024];
     let header_end = loop {
@@ -171,7 +185,9 @@ pub async fn read_http_request(stream: &mut TcpStream) -> Option<String> {
         }
         buf.extend_from_slice(&tmp[..n]);
     }
-    Some(head)
+    let mut body = buf.split_off(header_end);
+    body.truncate(content_length);
+    Some((head, body))
 }
 
 /// Write one JSON response with `status`, such as `"200 OK"`, and close the
