@@ -1523,21 +1523,23 @@ impl<P> Contract<P> {
         P: AsMidnightProvider,
         P::Wallet: MidnightWallet,
     {
-        let transaction = crate::call::call_transaction(
+        // Boxed; see the frame-size note on `MidnightProvider::fund_prove_sign`.
+        let transaction = Box::pin(crate::ledger::call::call_transaction(
+            self.provider.as_midnight_provider(),
             circuit,
             args,
             &ran.exec_result,
-            &ran.state,
+            &ran.state.contract_state,
+            ran.state.time,
             circuit_name,
             ran.address,
-            self.provider.as_midnight_provider(),
             ran.zk_config,
             &ran.verifier_key,
             coin_encryption_keys,
             shielded,
             ttl,
             pay_fees,
-        )
+        ))
         .await?;
         Ok((
             BuiltCall {
