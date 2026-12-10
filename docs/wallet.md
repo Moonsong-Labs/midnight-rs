@@ -172,7 +172,7 @@ Dust sync from genesis can take 30+ minutes on a mainnet-sized history. When `wi
 
 The SDK reads the data of a chain that runs ledger 9. On a chain that forked from ledger 8 to ledger 9, such as mainnet, the zswap stream starts with the ledger 8 events from before the fork. A sync or a rescan from event zero reads them, so the wallet keeps the shielded coins that it received before the fork. The Dust replay skips the ledger 8 Dust events, because the fork emptied the chain's Dust state (see [`dust-and-fees.md`](dust-and-fees.md#dust-after-the-fork-to-ledger-9)). A chain that runs ledger 8 fails the sync with `WalletError::UnknownLedger`, which names the tag of the data.
 
-The wallet keeps `indexer_url` for its later resyncs. The provider is the sync's source: its node reports the network and pins the wallet to the chain. The source can be anything that implements `SyncSource`, the trait in `midnight-types` that adds the node's network to the two-query `ChainView`.
+The wallet keeps `indexer_url` for its later resyncs: a URL, or an `IndexerEndpoint` with a credential such as the Blockfrost `project_id` header. The provider is the sync's source: its node reports the network and pins the wallet to the chain. The source can be anything that implements `SyncSource`, the trait in `midnight-types` that adds the node's network to the two-query `ChainView`.
 
 Before the replay, the sync asks the node which network it runs. Without `.with_network(..)`, the wallet takes that network. The sync then fails with `WalletError::NetworkUnknown` when the node cannot answer, reports no network, or reports an id that the parse of a `Network` refuses (see [Address derivation](#address-derivation)).
 
