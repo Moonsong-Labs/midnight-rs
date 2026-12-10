@@ -131,7 +131,7 @@ let swap = merge_transactions(&[a_half.into_bytes(), b_half.into_bytes()])?;
 sponsor.send_transaction(TransactionRequest::sponsor(swap)).await?;
 ```
 
-Because each half carries only a guaranteed Zswap offer and no intent, two halves merge without the segment-1 collision above, and the sponsor's fee intent rides its own segment. The two halves must carry exactly mirrored `(token, amount)` pairs or the merge won't balance; the builder can't enforce the counterparty's side. See [`examples/shielded-swap`](../examples/shielded-swap) for the end-to-end flow.
+Because each half carries only a guaranteed Zswap offer and no intent, two halves merge with no segment collision, and the sponsor's fee intent rides its own segment. The two halves must carry exactly mirrored `(token, amount)` pairs or the merge won't balance; the builder can't enforce the counterparty's side. See [`examples/shielded-swap`](../examples/shielded-swap) for the end-to-end flow.
 
 ### Spending your own coin in a call, and coin discovery
 
