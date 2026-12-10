@@ -1,6 +1,6 @@
 # How this SDK relates to midnight-js
 
-[`midnight-js`](https://github.com/midnightntwrk/midnight-js) is the TypeScript reference implementation maintained by the Midnight Foundation. This document maps its abstractions onto ours, explains the deliberate differences, and notes the parts of Midnight that midnight-js exposes but this SDK does not (yet).
+[`midnight-js`](https://github.com/midnightntwrk/midnight-js) is the TypeScript reference implementation maintained by the Midnight Foundation. This document compares this SDK with midnight-js 6.0.0, and with the wallet SDK and the DApp connector API where it names them. It maps their abstractions onto ours, explains the deliberate differences, and lists the parts of Midnight that the JavaScript tooling exposes and this SDK does not (see [Open gaps](#open-gaps)).
 
 Read this if you are coming from midnight-js, or if you want to know which Midnight mechanics actually exist on the chain — independent of any particular SDK.
 
@@ -9,30 +9,54 @@ Read this if you are coming from midnight-js, or if you want to know which Midni
 **midnight-js** is built as a set of small, pluggable provider interfaces. Each concern is a separate package and a separate interface, and a "real" application wires them together:
 
 ```ts
-ContractProviders = {
-  publicDataProvider:   PublicDataProvider     // indexer + node RPC reads
-  privateStateProvider: PrivateStateProvider   // local persistent per-contract state + signing keys
-  walletProvider:       WalletProvider         // balances txs, holds spending keys
-  midnightProvider:     MidnightProvider       // submits txs (NOTHING else)
-  proofProvider:        ProofProvider          // proves unproven txs
-  zkConfigProvider:     ZkConfigProvider       // fetches prover/verifier/zkir per circuit
-  logger?:              LoggerProvider
+// `ContractProviders` of a ledger 9 contract is `MidnightProviders`:
+MidnightProviders = {
+  privateStateProvider:    PrivateStateProvider    // local persistent per-contract state + signing keys
+  publicDataProvider:      PublicDataProvider      // indexer reads
+  zkConfigProvider:        ZKConfigProvider        // fetches prover/verifier/zkir per circuit
+  proofProvider:           ProofProvider           // proves unproven txs
+  walletProvider:          WalletProvider          // balances txs, holds spending keys
+  midnightProvider:        MidnightProvider        // submits txs (NOTHING else)
+  config:                  MidnightConfig          // network id, and the TTL of every tx
+  contractModuleProvider?: ContractModuleProvider  // compiled modules of cross-contract callees
+  loggerProvider?:         LoggerProvider
 }
 ```
 
-**midnight-rs** bundles most of these into one [`MidnightProvider`](../crates/midnight-provider/src/provider.rs). The name is the same as a midnight-js interface but the scope is much wider: our `MidnightProvider<W>` owns the node WebSocket connection, a `Prover`, an optional private-state store, and the submission path, and it holds the wallet `W` that it gets. It calls the wallet only through the `MidnightWallet` trait, which funds and signs. The wallet keeps the indexer endpoint that it synced from, with its credential header, where midnight-js puts the Blockfrost `project_id` in the URL. `Contract::latest_events` and `Contract::indexer_events_at` take an indexer URL.
+**midnight-rs** bundles most of these into one [`MidnightProvider`](../crates/midnight-provider/src/provider.rs). The name is the same as a midnight-js interface but the scope is much wider: our `MidnightProvider<W>` holds the node WebSocket connection, a `Prover`, an optional private-state store, and the submission path, and it holds the wallet `W` that it gets. It calls the wallet only through the `MidnightWallet` trait, which funds and signs. The wallet keeps the indexer endpoint that it synced from (see [Endpoints](#endpoints)).
 
 | midnight-js abstraction       | midnight-rs equivalent                                                                              |
 | ----------------------------- | --------------------------------------------------------------------------------------------------- |
 | `MidnightProvider.submitTx`   | `MidnightProvider::send_tx_envelope`, or `send_transaction` for a `TransactionRequest`              |
-| `PublicDataProvider`          | The `NodeApi` trait, which `MidnightProvider` implements: `get_contract_state` and the block reads |
+| `PublicDataProvider`          | The `NodeApi` trait, which `MidnightProvider` implements: `get_contract_state` and the block reads. The contract event reads of `Contract` use the indexer (see [Contract events](#contract-events)) |
 | `WalletProvider`              | The `MidnightWallet` trait, which `Wallet` implements (`fund_transaction` funds, `sign_transaction` signs), plus `merge_transactions` / `TransactionRequest::sponsor` (see "Combining and balancing transactions") |
 | `ProofProvider`               | `Prover`, set with `with_prover`: `Prover::local()` by default, or `Prover::remote(url)` |
-| `ZkConfigProvider`            | The `ZkConfigProvider` trait, set with `with_zk_config`, where a path gives the default `FsZkConfigProvider` |
+| `ZKConfigProvider`            | The `ZkConfigProvider` trait, set with `with_zk_config`, where a path gives the default `FsZkConfigProvider` |
+| `MidnightConfig`              | None. The node gives the network, and each transaction takes its own TTL (see [The TTL of a transaction](#the-ttl-of-a-transaction)) |
+| `ContractModuleProvider`      | None. The interpreter refuses a cross-contract call (see [Open gaps](#open-gaps)) |
 | `PrivateStateProvider`        | `midnight-private-state` crate (`FsPrivateStateProvider`); threaded through witnesses via `WitnessContext` — see below |
 | `LoggerProvider`              | The `tracing` crate facade — implicit, not a provider                                               |
 
-Neither shape is right or wrong. The TS split lets you swap a remote prover, a browser-wallet-based balancer, or an HTTP-fed `ZkConfigProvider` without touching the rest. Our bundled shape is shorter to set up and statically typed end-to-end at the cost of less swappability. The proof backend (`with_prover`) and the zk artifact source (`with_zk_config`) are pluggable.
+Neither shape is right or wrong. The TS split lets you swap a remote prover, a browser-wallet-based balancer, or an HTTP-fed `ZKConfigProvider` without touching the rest. Our bundled shape is shorter to set up and statically typed end-to-end at the cost of less swappability. The proof backend (`with_prover`) and the zk artifact source (`with_zk_config`) are pluggable.
+
+### Endpoints
+
+midnight-js names the public endpoints with `networks.preview()`, `networks.preprod(token)` and `networks.mainnet(token)`. Blockfrost serves the indexer and the node RPC of preprod and mainnet, and midnight-js puts the Blockfrost `project_id` in the query of each URL. midnight-rs has no presets, so the caller gives each URL:
+
+- The wallet sync takes an [`IndexerEndpoint`](../crates/midnight-indexer-client/src/endpoint.rs) or a URL string. `IndexerEndpoint::new("https://midnight-preprod.blockfrost.io/api/v0").with_credential("project_id", token)?` sends the token in a request header. The indexer client refuses a URL with a query, because it writes the URL into logs and error messages. It follows no redirect, so the header never goes to another host. The wallet keeps the endpoint for its later resyncs.
+- `MidnightProvider::new` takes the node URL as it is, so a Blockfrost node URL keeps its `?project_id=` query. The provider writes the URL into its logs and its `Debug` with no query and no user name or password.
+- `Contract::latest_events` and `Contract::indexer_events_at` take an indexer URL with no credential, so they do not reach Blockfrost.
+
+### Remote proving
+
+`Prover::remote(url)` follows the request rules of midnight-js's `httpClientProofProvider`. Each `/check` or `/prove` request has a deadline of 300 s, retries included. The client retries a full queue (429), a 5xx answer or a transport failure up to three times. It waits for the server's `Retry-After`, or for an exponential backoff. It follows no redirect, because the request body holds the witness values. Like midnight-js, it logs a warning for an `http://` URL to a host other than loopback.
+
+The differences:
+
+- midnight-js retries only 429, 500 and 503. midnight-rs retries every 5xx.
+- midnight-rs keeps at most 10 requests at one server, the default job queue of a ledger 9 proof server, as the wallet SDK does. midnight-js sets no such limit.
+- midnight-js takes a timeout and request headers, such as an API key. `Prover::remote` takes a URL only.
+- midnight-rs keeps the user name, the password and the query of the URL out of its logs, its errors and its `Debug`.
 
 ## Transaction lifecycle
 
@@ -44,7 +68,7 @@ The two SDKs agree on what *needs* to happen to land a transaction; they slice t
 proofProvider.proveTx(unproven)        → proven           (ZK proofs)
 walletProvider.balanceTx(proven)       → finalized        (Dust fees, binding randomness)
 midnightProvider.submitTx(finalized)   → txId
-publicDataProvider.watchForTxData(id)  → FinalizedTxData  (waits indefinitely)
+publicDataProvider.watchForTxData(id)  → FinalizedTxRead  (no bound unless maxWaitMs sets one)
 ```
 
 Each step is a separate provider, so you can plug in a remote prover, a browser wallet, etc.
@@ -73,9 +97,13 @@ What you *can* do is stop before submission and get the signed transaction back:
 
 The one-shot paths (`provider.send_transaction(request).await` and `Contract::deploy(...).send().await`) collapse the fill, the proof and the submit into one call. The wait is a call on the pending handle that they return.
 
+### The TTL of a transaction
+
+midnight-js applies `config.ttlSeconds` of the provider set to every transaction that it builds, and passes it to `walletProvider.balanceTx`. By default, midnight-rs gives a transaction the chain's `global_ttl`, the longest TTL that the chain accepts. A `TransactionRequest`, a generated call builder, a `DeployBuilder` and a `ContractMaintenance` each take a shorter TTL with `with_ttl`. A shorter TTL bounds how long a transaction that never confirms can still land, and so how long the wallet holds its inputs. A reservation of a build that pays with Dust can end before the TTL, when its Dust leaves the chain's grace period (see [Pending reservations](wallet.md#pending-reservations)).
+
 ## Combining and balancing transactions (multi-party)
 
-Several parties can contribute to one transaction (atomic swaps, or "one wallet pays the fees for another's transaction"). midnight-js expresses this with two wallet-SDK primitives; we now mirror both, with one gap.
+Several parties can contribute to one transaction (atomic swaps, or "one wallet pays the fees for another's transaction"). midnight-js expresses this with two wallet-SDK primitives. midnight-rs mirrors both, with one gap.
 
 ### Merging proven transactions
 
@@ -99,8 +127,8 @@ One subtlety that shapes both SDKs: a bare proven *offer* cannot be merged, only
 
 **midnight-rs:** the same work is split across two calls, matching the two roles:
 
-- [`TransactionRequest::without_fee`](../crates/midnight-types/src/request.rs), the Party-1 side. A request with the fee turned off fills a proven, token-balanced transaction that pays no Dust. Dust is the general fee token, so `without_fee` is not shielded-specific: it applies to a shielded or an unshielded transfer, and a generated contract-call builder has its own `.without_fee()`. The result is a `TxEnvelope` that a send refuses (it is not valid alone); hand its bytes (`into_bytes`) to the payer. A contract call's `.without_fee()` refuses a call whose witnesses change the private state, with `ContractError::UnrecordedPrivateState`, because it records no snapshot. midnight-js returns the next private state from a build-only call (`createUnprovenCallTx` gives `private.nextPrivateState`), and midnight-rs refuses for now.
-- [`TransactionRequest::sponsor(bytes)`](../crates/midnight-types/src/request.rs), the Party-2 (payer) side. Takes the other party's proven, fee-less transaction and pays its Dust fees from *this* wallet. `send_transaction` sends the completed transaction, and hands the Dust back when the node never gets it or rejects it. The fill draws Dust for the fee estimate and prices each round with a mock proof, until the Dust covers the (growing) fee. It then proves the fee intent once and merges it in. It is the same balancing loop a transfer runs, but against a finished external transaction and leaving its proofs untouched.
+- [`TransactionRequest::without_fee`](../crates/midnight-types/src/request.rs), the Party-1 side. A request with the fee turned off fills a proven, token-balanced transaction that pays no Dust. Dust is the general fee token, so `without_fee` is not shielded-specific: it applies to a shielded or an unshielded transfer, and a generated contract-call builder has its own `.without_fee()`. The result is a `TxEnvelope` that a send refuses (it is not valid alone); hand its bytes (`into_bytes`) to the payer. A contract call's `.without_fee()` refuses a call whose witnesses change the private state, with `ContractError::UnrecordedPrivateState`, because it records no snapshot. midnight-js returns the next private state from a build-only call (`createUnprovenCallTx` gives `private.nextPrivateState`). midnight-rs has no build-only stage for a call (see [Open gaps](#open-gaps)).
+- [`TransactionRequest::sponsor(bytes)`](../crates/midnight-types/src/request.rs), the Party-2 (payer) side. Takes the other party's proven, fee-less transaction and pays its Dust fees from *this* wallet. `send_transaction` sends the completed transaction, and hands the Dust back when the node never gets it, when the node rejects it, or when the chain applies no part of it. The fill draws Dust for the fee estimate and prices each round with a mock proof, until the Dust covers the (growing) fee. It then proves the fee intent once and merges it in. It is the same balancing loop a transfer runs, but against a finished external transaction and leaving its proofs untouched.
 
 ```rust,ignore
 // Party 1 (owns the coin, pays nothing): a fee-less transaction.
@@ -112,11 +140,11 @@ let partial = alice
 bob.send_transaction(TransactionRequest::sponsor(partial)).await?;
 ```
 
-**The remaining gap.** midnight-js's `balanceTx` also covers a **token deficit** from the balancing wallet: the balancer can supply its *own* tokens, not just fees, in a *single* unbalanced transaction. Our `TransactionRequest::sponsor` is **fee-only**: a leftover shielded-token deficit is rejected with a clear error. This matters only for the asymmetric shape where one wallet both provides the missing tokens and pays the fees for another's transaction; the native two-party swap (next section) no longer needs it, because the two mirrored halves cancel their tokens on merge and only the Dust fee is left to cover. Supplying the balancer's own coins for the asymmetric case is the tracked follow-up.
+**The remaining gap.** midnight-js's `balanceTx` also covers a **token deficit** from the balancing wallet: the balancer can supply its *own* tokens, not just fees, in a *single* unbalanced transaction. Our `TransactionRequest::sponsor` is **fee-only**: it pays the Dust fee, and the fill refuses a deficit of any token. This matters only for the asymmetric shape where one wallet both provides the missing tokens and pays the fees for another's transaction. The native two-party swap (next section) does not need it, because the two mirrored halves cancel their tokens on merge and only the Dust fee is left to cover. The refusal also guards the payer against bytes that ask it to pay tokens. So a sponsor that covers tokens first needs a way for the payer to state the terms that it agreed to.
 
 ### Native two-party token swaps
 
-**midnight-js:** the wallet-SDK's `initSwap` builds one side of a cross-token swap: a proven, fee-less transaction that gives one token and takes another, net unbalanced. Two mirrored halves merge into a balanced swap a sponsor funds and submits.
+**midnight-js:** the wallet-SDK's `initSwap` builds one side of a cross-token swap: a proven, fee-less transaction that gives one token and takes another, net unbalanced. Its legs can be shielded or unshielded. Two mirrored halves merge into a balanced swap a sponsor funds and submits.
 
 **midnight-rs:** [`TransactionRequest::shielded_swap(give, give_amount, receive, receive_amount)`](../crates/midnight-types/src/request.rs) is the equivalent. Each party fills its half: a fee-less Zswap offer that spends `give_amount` of `give` and creates an output for `receive_amount` of `receive` payable to itself, with give-side change returned. The half is net unbalanced (`+give`, `-receive`) and so inherently fee-less. The two halves are exact mirrors, so merging them cancels both tokens into a balanced, fee-less transaction whose only shortfall is Dust, which `TransactionRequest::sponsor` covers:
 
@@ -131,7 +159,7 @@ let swap = merge_transactions(&[a_half.into_bytes(), b_half.into_bytes()])?;
 sponsor.send_transaction(TransactionRequest::sponsor(swap)).await?;
 ```
 
-Because each half carries only a guaranteed Zswap offer and no intent, two halves merge without the segment-1 collision above, and the sponsor's fee intent rides its own segment. The two halves must carry exactly mirrored `(token, amount)` pairs or the merge won't balance; the builder can't enforce the counterparty's side. See [`examples/shielded-swap`](../examples/shielded-swap) for the end-to-end flow.
+Because each half carries only a guaranteed Zswap offer and no intent, two halves merge without the segment-1 collision above, and the sponsor's fee intent rides its own segment. The two halves must carry exactly mirrored `(token, amount)` pairs or the merge won't balance; the builder can't enforce the counterparty's side. A half gives and takes shielded tokens only. See [`examples/shielded-swap`](../examples/shielded-swap) for the end-to-end flow.
 
 ### Spending your own coin in a call, and coin discovery
 
@@ -155,6 +183,7 @@ Practical consequences for SDK callers:
 - `pending.get_receipt().await` returning successfully means the extrinsic carrying the transaction is in a finalized block, and the chain applied the transaction there. A transaction that landed but did not apply fails the wait with `ProviderError::NotApplied`.
 - A contract call can land on-chain and still do nothing useful. A contract call's `get_receipt` reports that as `ContractError::TransactionFailed`, and on the `send_transaction` path `get_receipt` reports it as `ProviderError::NotApplied`. An `Ok` from either means the call applied.
 - For multi-step intents (e.g. shielded offer + contract call), one segment can succeed while another fails. The chain records this as `PartialSuccess`.
+- Before the wait returns `NotApplied`, it hands back to the wallet the inputs that the transaction did not spend. After a `Failure` that `System::ExtrinsicFailed` confirms, all inputs go back. After a `PartialSuccess`, each reserved unshielded UTXO that the `Midnight::UnshieldedTokens` event of the transaction does not list as spent goes back. That event names no shielded coin and no Dust, so the shielded coins of a failed segment stay reserved until the reservation expires. The wallet SDK reads the failed segments from the indexer instead, and frees their inputs.
 
 `get_receipt` returns [`TransactionReceipt`](../crates/midnight-provider/src/submit.rs), which carries the block hash, the extrinsic hash and the Midnight transaction hash. The chain's verdict comes from the events the pallet emits for the transaction, read off the block the SDK is already waiting on, so separating "the extrinsic is in a block" from "the transaction applied" needs no indexer and no second call. Only a transaction that the chain applied (`TxApplied`) reaches the caller as `Ok`. For a partial success and a failure, the wait fails with `ProviderError::NotApplied`, so `?` stops on a transaction that did not apply:
 
@@ -181,11 +210,11 @@ match pending.get_receipt().await {
 
 What the events do not carry is which segment failed. Every transaction the SDK builds holds one fallible segment that can fail, so `PartialSuccess` is unambiguous there. A call, or a deploy with a shielded offer, pays its Dust fee in an intent of its own, at segment `0xFEED` or at the first free segment above it. A NIGHT transfer, a Dust registration, a deploy without a shielded offer or a maintenance update carries its Dust fee in its intent at segment 1. That intent also holds the unshielded payment, the registration or the contract action. A shielded transfer has no other intent, so its segment-1 intent holds the Dust actions alone. The ledger applies all Dust spends and registrations in the guaranteed phase, before any fallible segment, so they cannot fail with the fallible part. A merged multi-party transaction (`merge_transactions`, two `shielded_swap` halves) holds several fallible segments, and the SDK does not report which of them failed.
 
-When `get_receipt` fails with no verdict, the error is `ProviderError::Submission` carrying a typed [`SubmitError`](../crates/midnight-provider/src/submit.rs) instead of a string to parse. The variants encode the retry semantics: `Invalid` is a definitive node rejection (safe to rebuild and resubmit), `Dropped` and `NodeError` are not (the tx may still be re-included; resubmitting the same inputs risks a double spend), and `WatchStream` means the watch subscription itself broke while the tx's fate stayed unknown.
+When `get_receipt` fails with no verdict, the error is `ProviderError::Submission` carrying a typed [`SubmitError`](../crates/midnight-provider/src/submit.rs) instead of a string to parse. The variants encode the retry semantics: `Invalid` is a definitive node rejection (safe to rebuild and resubmit), `Dropped` and `NodeError` are not (the tx may still be re-included; resubmitting the same inputs risks a double spend), `WatchStream` means the watch subscription itself broke while the tx's fate stayed unknown, and `VerdictFetch` means the tx is in a block but its outcome events could not be read.
 
 ## Contract events
 
-A Compact circuit emits an event (MIP-0002) with `emit`. midnight-js returns the events of a call as `CallResultPublic.logEvents`, in emission order across the whole call tree. Each `LogEvent` carries the address of the contract that emitted it, and `ContractLog.decodeAll` decodes them.
+A Compact circuit emits an event (MIP-0002) with `emit`. midnight-js returns the events of a call as `Ledger9CallResultPublic.logEvents`, in emission order across the whole call tree. Each `Ledger9LogEvent` carries the address of the contract that emitted it, and `Ledger9ContractLog.decodeAll` (compact-js `ContractLog.decodeAll`) decodes them.
 
 midnight-rs returns the events in the `events` field of `CallOutcome` (from `PendingCall::get_receipt`) and of `Simulated` (from `.simulate()`). The interpreter puts them on `ExecutionResult::events`. Each item is the upstream `VersionedLogItem`, re-exported with its `LogEventType` from `midnight_contract::runtime`. It holds a version, an event type and the event data as a raw `StateValue`. `Misc::decode_event`, from the same module, decodes a `Misc` event into its `name` and `payload`. A custom Compact event is a `Misc`.
 
@@ -214,7 +243,7 @@ Each read gives `ContractEvent` records. `Misc::decode_event` decodes a `Misc` e
 
 The differences:
 
-- The read reaches preview, the devnets and a self-hosted indexer of the 4.4 line. It does not reach Blockfrost, or an indexer of the 4.3 line, which has no `contractEvents`. The indexer marks `contractEvents` `@beta`.
+- The read reaches preview, the devnets and a self-hosted indexer of the 4.4 line. It takes no credential, so it does not reach Blockfrost. It does not reach an indexer of the 4.3 line, which has no `contractEvents`. The indexer marks `contractEvents` `@beta`.
 - The indexer leaves out a transaction that Council, TechnicalCommittee, FederatedAuthority or the Scheduler dispatches. The events of such a transaction are missing, with no error.
 - The indexer runs each finalized transaction on its own copy of the ledger. The node does not check that run, and midnight-rs has no second source for the events.
 - The SDK decodes each `ContractEvent` from `raw`, the ledger event that the indexer stores, and not from the fields that the indexer decodes. It checks that the ledger event is a `ContractLog` of the contract, from the transaction of its row, in the range of the read.
@@ -235,17 +264,16 @@ A Compact circuit compiles to three files per circuit name `<C>`:
 | `keys/<C>.verifier`  | Verifier key — embedded in `ContractState.operations` on deploy. The node uses it to verify proofs. | `ContractState` (on-chain) + node verifier |
 | `zkir/<C>.bzkir`     | Zero-knowledge intermediate representation — the circuit's arithmetic layout | Prover                                  |
 
-**midnight-js** abstracts all three behind a `ZkConfigProvider` trait. Implementations include:
+**midnight-js** abstracts all three behind the `ZKConfigProvider` abstract class. Implementations include:
 
-- `node-zk-config-provider` — reads from filesystem (server-side Node)
-- `fetch-zk-config-provider` — fetches over HTTP (browser, embedded clients)
-- `dapp-connector-proof-provider` — proxies to a browser wallet's KeyMaterialProvider
+- `node-zk-config-provider`: reads from the file system (server-side Node).
+- `fetch-zk-config-provider`: fetches over HTTP (browser, embedded clients).
 
-This lets a browser app or a no-filesystem environment ship the same SDK as a server-side app.
+Both check the size and the SHA-256 of each file against the integrity manifest that compactc writes. `ZKConfigProvider.asKeyMaterialProvider` hands the artifacts to a browser wallet that proves through the DApp connector (`dapp-connector-proof-provider`). This lets a browser app or a no-filesystem environment ship the same SDK as a server-side app.
 
-**midnight-rs** abstracts them behind its own `ZkConfigProvider` trait, which `with_zk_config` takes. A path gives the default `FsZkConfigProvider`, which reads the `keys/` and `zkir/` subdirectories of that path. To serve the artifacts from an embedded bundle, memory or a remote service, implement the trait and pass an `Arc` of it.
+**midnight-rs** abstracts them behind its own `ZkConfigProvider` trait, which `with_zk_config` takes. A path gives the default `FsZkConfigProvider`, which reads the `keys/` and `zkir/` subdirectories of that path. To serve the artifacts from an embedded bundle, memory or a remote service, implement the trait and pass an `Arc` of it. `FsZkConfigProvider` does not read the integrity manifest.
 
-Before a call runs its circuit, midnight-rs compares the circuit's local verifier key with the key in the contract state. It refuses a difference with `ContractError::VerifierKeyMismatch`, before any proof. midnight-js checks every circuit when `findDeployedContract` connects. For a ledger 9 artifact, a failed check throws `ContractTypeError`. `submitCallTx` refuses a missing operation or an operation with no verifier key before the proof. It does not compare the keys.
+Before a call runs its circuit, midnight-rs compares the circuit's local verifier key with the key in the contract state. It refuses a difference with `ContractError::VerifierKeyMismatch`, before any proof. midnight-js checks every circuit when `findDeployedContract` connects, or only the circuits that its `circuitIds` option names. A failed check throws `ContractTypeError`. A ledger 9 call refuses a missing operation, or an operation with no verifier key (`BlankVerifierKeySlotError`), before the proof. It does not compare the keys.
 
 ## Contract maintenance / governance
 
@@ -257,7 +285,7 @@ The chain supports three governance operations on a deployed contract:
 
 midnight-js: see `packages/contracts/src/governance/` (`submit-insert-vk-tx.ts`, `submit-remove-vk-tx.ts`, `submit-replace-authority-tx.ts`).
 
-midnight-rs: exposed via `Contract::maintenance()` on a contract handle, which returns a `ContractMaintenance` builder. Chain `insert_verifier_key`, `remove_verifier_key`, and `replace_authority` (applied in order, atomically, in one signed update), then `prepare()` for a `PreparedMaintenance`. Signing is caller-controlled: read `data_to_sign()`, attach signatures with `sign(committee_index, key)` / `add_signature(...)`, then call `send()`, which submits the update and returns a `PendingTx`. No step gives the proven bytes without a submit. The initial authority is set at deploy via `DeployBuilder::with_maintenance_authority`, and `Contract::maintenance_authority()` reads the current committee. The SDK never stores a key. See [`contract-maintenance-governance.md`](./contract-maintenance-governance.md).
+midnight-rs: exposed via `Contract::maintenance()` on a contract handle, which returns a `ContractMaintenance` builder. Chain `insert_verifier_key`, `remove_verifier_key`, and `replace_authority` (applied in order, atomically, in one signed update), then `prepare()` for a `PreparedMaintenance`. `with_ttl` gives the update a shorter TTL. `prepare()` checks the verifier-key steps in order against the contract state: it refuses an insert for a circuit that has a key, and a removal for a circuit with no key. Signing is caller-controlled: read `data_to_sign()`, attach signatures with `sign(committee_index, key)` / `add_signature(...)`, then call `send()`, which submits the update and returns a `PendingTx`. No step gives the proven bytes without a submit. The initial authority is set at deploy via `DeployBuilder::with_maintenance_authority`, and `Contract::maintenance_authority()` reads the current committee. The SDK never stores a key. See [`contract-maintenance-governance.md`](./contract-maintenance-governance.md).
 
 ## Per-contract private state
 
@@ -265,7 +293,11 @@ Some contracts use witnesses that are themselves stateful (counters, secret bala
 
 midnight-rs: the `midnight-private-state` crate has a `PrivateStateProvider` trait plus a filesystem default (`FsPrivateStateProvider`) that stores opaque per-contract private-state blobs and signing keys, with password-encrypted (Argon2id + AES-256-GCM) export/import. Unlike midnight-js, it stores the private state in plaintext at rest, and only the export is encrypted. Attach it with `MidnightProvider::with_private_state(...)`. See [`private-state.md`](./private-state.md).
 
-Private state is also **threaded** through witness execution, matching midnight-js. `WitnessProvider::call_witness(ctx, name, args)` takes a `&mut WitnessContext` carrying the mutable private state (the analogue of midnight-js's `(ctx, ...args) => [newPS, result]`). When a `PrivateStateProvider` is attached, a circuit call loads the contract's state before execution and threads it through the witnesses. It records the state after the call as a `Pending` snapshot before the submit. It then settles the snapshot by the chain's verdict (see [`private-state.md`](./private-state.md)). So stateful-witness contracts work across calls without the caller managing storage. Private state is keyed by contract address: a Compact contract has exactly one private-state type shared by all its witnesses, so there is one blob per contract (the caller packs every private variable into it), rather than midnight-js's separate per-app `privateStateId`.
+Each change to a journal holds an exclusive lock on `<root>/journal.lock`, so several stores and several processes can share one root (see [the filesystem default](./private-state.md#filesystem-default-fsprivatestateprovider)). The midnight-js LevelDB store runs the operations on one database in call order within a process, and LevelDB refuses a second Node process.
+
+Private state is also **threaded** through witness execution, matching midnight-js. `WitnessProvider::call_witness(ctx, name, args)` takes a `&mut WitnessContext` carrying the mutable private state (the analogue of midnight-js's `(ctx, ...args) => [newPS, result]`). When a `PrivateStateProvider` is attached, a circuit call loads the contract's state before execution and threads it through the witnesses. It records the state after the call as a `Pending` snapshot before the submit. It then settles the snapshot by the chain's verdict (see [`private-state.md`](./private-state.md)). So stateful-witness contracts work across calls without the caller managing storage. midnight-js writes the next private state only after the chain applies the whole call. After any other verdict it keeps the old state, and puts the computed one on `TxFailedError`. midnight-rs drops the snapshot of a call that did not apply, also after a partial success.
+
+Private state is keyed by contract address: a Compact contract has exactly one private-state type shared by all its witnesses, so there is one blob per contract (the caller packs every private variable into it), rather than midnight-js's separate per-app `privateStateId`. A program that holds two private states for one contract uses two stores (see [Two private states on one contract](./private-state.md#two-private-states-on-one-contract)). `findDeployedContract` can store an `initialPrivateState` when it connects. `Contract::at` takes no private state, and the `Witnesses` value carries that data instead (see [Starting a joined contract from off-chain data](./private-state.md#starting-a-joined-contract-from-off-chain-data)).
 
 ## Deploy and the constructor
 
@@ -280,25 +312,87 @@ Both SDKs run the contract's Compact constructor locally when they deploy, and d
 
 The differences:
 
-- midnight-js stores the private state with `privateStateProvider.set` after the deploy finalizes, and only when the caller gives a `privateStateId`. Without one, it stores nothing, also when the constructor's witnesses leave a private state. midnight-rs records the private state as a `Pending` snapshot before the submit, as for a call. It refuses a private state to record when no store is attached.
+- midnight-js stores the private state with `privateStateProvider.set` after the deploy finalizes, and only when the caller gives a `privateStateId`. It refuses an `initialPrivateState` without a `privateStateId`, and the reverse, with `IncompleteDeployContractPrivateStateConfig`. Without either, it stores nothing, also when the constructor's witnesses leave a private state. midnight-rs records the private state as a `Pending` snapshot before the submit, as for a call. It refuses a private state to record when no store is attached.
 - midnight-js drops the ledger effects of the constructor, and puts its Zswap outputs into the guaranteed offer of the deploy (`zswapStateToOffer`). midnight-rs refuses a constructor with a ledger effect, a Zswap input or a Zswap output, with `ContractError::Construction`, before any proof.
 - compact-js gives the contract a maintenance authority with one key from a sampled signing key. midnight-rs keeps the empty committee unless the caller sets one with `with_maintenance_authority`.
 
-## Feature gaps
+## Open gaps
 
-These are real Midnight chain features that midnight-js exposes and this SDK does not (yet). Listed roughly in order of how often they come up.
+This section lists what a program can do with the JavaScript tooling and cannot do with midnight-rs. It then lists the differences that midnight-rs keeps on purpose. Each gap names what it waits on:
 
-### Wallet observability
+- **An open design decision.** The maintainers have not chosen the shape or the scope.
+- **An upstream change.** A release of the compiler, the ledger or midnight-node must come first.
+- **A consumer.** midnight-rs adds a public item only when a program other than its own tests needs it.
+- **Implementation work only.** Nothing blocks it.
 
-midnight-js's `PublicDataProvider` exposes RxJS `Observable` streams backed by indexer subscriptions, such as `contractStateObservable` and `unshieldedBalancesObservable`. It also has promises that wait for one record, such as `watchForContractState` and `watchForTxData`. midnight-rs has no contract-state or contract-balance stream. `WalletBuilder::sync_with_progress` reports the progress of the sync that builds a wallet as `SyncProgress` events. After that sync, `Wallet::sync_in_background` returns a `BackgroundSync`. Its `wait_until` waits until a condition on the balance holds. Its `last_error` gives the error of the last pass. For a transaction that this SDK submits, `PendingTx::get_receipt` takes the place of `watchForTxData`.
+### What the JavaScript tooling has that midnight-rs lacks
 
-### Cross-contract calls
+#### Contracts
 
-midnight-js runs a circuit that calls another contract: `CrossContractConfig` and the `contractModuleProvider` resolve each callee to its compiled module. midnight-rs generates bindings for such a circuit, but the interpreter refuses the call with `InterpreterError::Unsupported`.
+- **Artifacts of compactc 0.37.** midnight-js 6.0.0 runs the JavaScript that compactc 0.37 writes, on compact-runtime 0.22. midnight-rs reads the analyzed IR that only a [fork of the compiler](../README.md#compile-a-contract) writes, at 0.36.1, and `contract!` refuses an artifact of another compiler line. compact-runtime 0.22 also refuses the code of compactc 0.36. *Waits on:* an upstream change (a release compiler that writes the analyzed IR), or an open design decision to move the fork to 0.37.
+- **Cross-contract calls.** midnight-js runs a circuit that calls another contract: `Ledger9CrossContractConfig` and the `contractModuleProvider` resolve each callee to its compiled module. midnight-rs generates bindings for such a circuit, but the interpreter refuses the call with `InterpreterError::Unsupported`. *Waits on:* an open design decision.
+- **Some ledger and data types.** midnight-js runs any contract that the compiler accepts. `contract!` refuses a ledger `Map` whose values are Counters, Sets, Lists or Merkle trees, and a `Uint` wider than 128 bits. *Waits on:* implementation work only.
+- **One generic struct at two types.** `contract!` refuses a contract that uses one generic struct at two types, such as `Pair<Field>` and `Pair<Bytes<32>>`, because the analyzed IR names a struct without its type arguments. *Waits on:* implementation work in the compiler fork, which must write the type arguments.
+- **Merkle tree paths for witnesses.** The JavaScript ledger accessor of a Merkle tree finds the path of a leaf with `findPathForLeaf`. A midnight-rs witness that returns a `MerkleTreePath` builds the path itself. *Waits on:* implementation work only.
+- **Typed standard events.** `ContractLog.decodeAll` decodes the standard events and `Misc`. midnight-rs decodes `Misc` only (see [Contract events](#contract-events)). *Waits on:* a consumer that reads a standard event.
+- **Witnesses that read the ledger.** A midnight-js witness gets the ledger state and the address of the contract beside the private state. A midnight-rs witness gets the private state, and its `Witnesses` value can carry other data. *Waits on:* an open design decision.
+- **Shielded coins that a contract holds.** midnight-js builds a call that spends a coin that the contract holds, such as a vault or an escrow, against the Zswap state of the contract. A midnight-rs call spends only the coins of the wallet. *Waits on:* an open design decision.
+
+#### Transactions
+
+- **Calls and deploys that are built but not proven.** midnight-js `createUnprovenCallTx` and `createUnprovenDeployTx` return the unproven transaction with its private state and its new coins, and store nothing. The wallet SDK gives the fee of a transaction before the submit, and proves an unproven transaction that the caller holds. midnight-rs proves inside `fill`, and gives no fee quote. A call's `.without_fee()` gives proven bytes, but refuses a call that changes the private state. *Waits on:* an open design decision on a build-only stage for calls and deploys.
+- **Several calls in one transaction.** midnight-js puts each call at a random segment, so calls built apart can merge, and `withContractScopedTransaction` sends several calls of one contract as one transaction. midnight-rs puts every call at segment 1, so two calls cannot merge (see [Merging proven transactions](#merging-proven-transactions)). *Waits on:* implementation work, and the build-only stage for a call that changes the private state.
+- **Several recipients in one transfer.** The wallet SDK's `transferTransaction` pays a list of shielded and unshielded outputs. A `TransactionRequest` pays one recipient. *Waits on:* an open design decision on the shape of the request.
+- **Token deficits of a foreign transaction, and swaps with unshielded legs.** `balanceTx` covers the token deficits of a transaction that another party built, and `initSwap` takes unshielded legs. `TransactionRequest::sponsor` pays the Dust fee only, and `shielded_swap` takes shielded tokens only (see [the remaining gap](#balancing-someone-elses-transaction-one-party-pays-the-fees)). *Waits on:* an open design decision on how a payer states the terms that it agreed to.
+- **A ledger check of a call before its proof.** midnight-js 6.0.0 checks with the ledger that a call transaction is well formed before the proof. midnight-rs builds the outputs of a call from the claims of the local run, and does not run that check. *Waits on:* a consumer.
+- **The verdict of a transaction that the process does not track.** midnight-js `watchForTxData` finds any transaction on the indexer. midnight-rs gets a verdict only through the `PendingTx` of the send. After a restart or a dropped handle, the SDK cannot tell whether the transaction landed. *Waits on:* a consumer of the node read of block bodies and events that it needs.
+- **A relay with no wallet.** midnight-js submits a finished transaction through `MidnightProvider.submitTx`, and the wallet SDK through `submitTransaction`. midnight-rs relays finished bytes with `TransactionRequest::sponsor`, which needs a provider with a synced wallet. *Waits on:* a consumer.
+- **Moving or ending Dust generation.** The wallet SDK deregisters NIGHT from Dust generation, and can register a UTXO that already generates Dust. midnight-rs registers only a tNIGHT UTXO that generates no Dust. When every tNIGHT UTXO of the wallet generates Dust, for its own key or for another key, a registration fails. So the wallet cannot move the generation to another key, or end it. *Waits on:* a consumer.
+- **Dust from the largest outputs first.** The wallet SDK pays a Dust fee from the largest Dust outputs first. midnight-rs takes the order of the midnight-node helpers that it links. *Waits on:* an upstream change, a ledger 9 release of the helpers with that order.
+- **Ledger 9.1.0.2.** midnight-js 6.0.0 builds with the client crates of ledger 9.1.0.2. midnight-rs links ledger 9.1.0.1 through the helpers of midnight-node `node-2.1.101`. The 9.1.0.2 crates size the guaranteed part of a call against its real time to dismiss. They also decode a `Map` trie with a short Extension chain, which the 9.1.0.1 crates refuse. *Waits on:* an upstream change (a final node release that pins ledger 9.1.0.2), or an open design decision to take the pre-release tag that pins it.
+
+#### Wallet
+
+- **Streams of chain data.** midnight-js `PublicDataProvider` gives RxJS streams, such as `contractStateObservable` and `unshieldedBalancesObservable`, and waits for one record, such as `watchForContractState`. midnight-rs reads contract state at a block, and has no stream of contract state or contract balance. For the wallet, `WalletBuilder::sync_with_progress` reports the progress of the first sync as `SyncProgress` events. `Wallet::sync_in_background` then returns a `BackgroundSync`. Its `wait_until` waits until a condition on the balance holds, and its `last_error` gives the error of the last pass. *Waits on:* a consumer.
+- **Transaction history.** The wallet SDK keeps one entry for each transaction, with its status, fees and coins, and the DApp connector pages it with `getTxHistory`. The midnight-rs wallet keeps no history. *Waits on:* a consumer.
+- **Balance details.** The DApp connector's `getDustBalance` gives the Dust cap with the balance, and the wallet SDK shows the coins of unconfirmed transactions. `DustBalance` has no cap, and a midnight-rs balance shows the change of a sent transaction only after a sync sees the transaction. *Waits on:* a consumer.
+- **The wallet state as bytes.** The wallet SDK serializes the state of each wallet as a versioned snapshot, and the app stores it where it likes. midnight-rs keeps the wallet state in a directory. *Waits on:* an open design decision.
+- **Other keys and signers.** The wallet SDK derives keys at any account and address index, can use the ECDSA unshielded key, and signs the unshielded parts of a transaction through a callback, such as an MPC or HSM signer. A midnight-rs wallet uses the default account and index and the Schnorr key, and keeps its keys in process. *Waits on:* an open design decision, and an upstream change in midnight-node for another account or index.
+- **An indexer check against the node.** The wallet SDK compares the latest block of the indexer with the finalized block of the node. It does not report "synced" while the indexer lags or follows another chain. The midnight-rs wallet trusts the indexer that it syncs from (see [Indexer trust model](./wallet.md#indexer-trust-model)). *Waits on:* an open design decision.
+- **Dust sync with no full replay.** The wallet SDK has an opt-in Dust sync that reads only the Dust data of the wallet from the indexer. The midnight-rs wallet replays every Dust event of the chain, in batches. *Waits on:* an open design decision, because the indexer marks some of the queries that it needs `@beta`, and the node serves no Dust tree.
+- **A Dust estimate for a registration.** The wallet SDK estimates the fee of a registration, and waits until the NIGHT has generated enough Dust to pay it. midnight-rs fails a registration that the Dust cannot pay with `WalletError::InsufficientDust`, and gives no estimate. *Waits on:* an open design decision.
+- **Terms and Conditions.** The wallet SDK reads the URL and the SHA-256 hash of the Terms and Conditions of the network, which a wallet app shows to its user. midnight-rs has no such read. *Waits on:* a consumer, such as a wallet app.
+- **Network presets.** midnight-js names the public endpoints with `networks.preview()`, `networks.preprod(token)` and `networks.mainnet(token)`. midnight-rs takes each URL from the caller (see [Endpoints](#endpoints)). *Waits on:* a consumer.
+
+#### Private state
+
+- **Encryption at rest.** The midnight-js LevelDB store encrypts each private state and signing key with a key from a password. `FsPrivateStateProvider` writes them in plaintext, to files that only the owner can read on Unix, and encrypts only the export. *Waits on:* an open design decision that also covers the wallet store, which keeps the Dust secret key in plaintext.
+- **The private state of a call that applied in part.** midnight-js puts the state that a failed call computed on `TxFailedError`. midnight-rs drops it, also after a partial success, which applies the guaranteed part of the call. *Waits on:* an open design decision, made with the build-only stage of a call.
+- **A store with bounded growth.** The midnight-js store keeps one value per private-state id. The midnight-rs journal adds a file for each call that changes the private state, and keeps every confirmed one. *Waits on:* an open design decision, because a prune must keep the import of an older export working.
+
+#### Proving and artifacts
+
+- **Proof server options.** midnight-js takes a timeout and request headers, such as an API key, for its proof server. `Prover::remote` takes a URL only (see [Remote proving](#remote-proving)). *Waits on:* a consumer.
+- **A custom proof backend.** midnight-js takes any `ProofProvider`. midnight-rs proves in process or on a proof server, and `Prover::custom` exists only with the `test-util` feature. *Waits on:* a consumer.
+- **ZK artifacts over HTTP, and their manifest.** midnight-js fetches artifacts over HTTP, and checks each file against the integrity manifest that compactc writes (see [ZK artifacts](#zk-artifacts)). midnight-rs reads the file system, or a `ZkConfigProvider` that the caller writes, and checks no manifest. *Waits on:* a consumer for an HTTP provider, and implementation work only for the manifest check.
+
+### Deliberate differences
+
+- **Ledger 8 eras.** midnight-js 6.0.0 reads the ledger era of the network for each operation, runs contracts of the ledger 8 toolchain, and has test kits for the fork from ledger 8 to ledger 9. midnight-rs builds and reads ledger 9 transactions only, because every public network runs ledger 9. The wallet still reads the shielded coins that it received before the fork (see [Sync](./wallet.md#sync)).
+- **Indexer-backed reads.** midnight-js reads contract state, blocks, transactions, deploy records and the protocol version from the indexer. midnight-rs reads contract state, blocks and the verdicts of its own transactions from the node. It uses the indexer only for the wallet sync and for contract events, which the node does not publish. It adds no other read that only the indexer serves, such as the deploy record of a contract address.
+- **A wait with a timeout parameter.** midnight-js bounds a wait with `WatchOptions.maxWaitMs`. midnight-rs sets no deadline on a wait. The caller wraps the wait in `tokio::time::timeout`, and reads the hashes of the transaction before the wait. `DeployBuilder::with_deploy_timeout` bounds only the wait of `into_contract` when no `get_receipt` ran before it.
+- **A TTL per transaction.** midnight-js takes one `ttlSeconds` for a provider set. midnight-rs takes a TTL for each transaction, with the chain's `global_ttl` as the default (see [The TTL of a transaction](#the-ttl-of-a-transaction)).
+- **Typed errors.** midnight-js gives each error a code from a table. midnight-rs gives typed error enums, which a caller matches by variant.
+- **The DApp connector and the browser.** The DApp connector API, browser storage, the choice of a crypto backend and an injected WebSocket serve a JavaScript program in a browser. A Rust program has no use for them.
+- **One Dust registration for each NIGHT UTXO.** The wallet SDK registers a set of NIGHT UTXOs in one transaction. midnight-rs registers one tNIGHT UTXO per transaction, the one that carries the most Dust to claim. A registration of several UTXOs puts the others in the fallible offer, and the outputs there start their Dust generation again from zero.
+- **Shielded sync through the indexer.** The indexer can scan for the shielded coins of a wallet in a session that holds the viewing key. midnight-rs replays every Zswap event in the process, as the JS wallet does, and never sends the viewing key to the indexer.
+- **Release by drop.** midnight-js providers release their connections with `dispose`. A midnight-rs node connection closes when the provider and every `PreparedTx` and `PendingTx` from it drop.
+- **No command line tool, faucet client or test kit.** compact-js has a command line tool for contract operations, and the JS test kits start a devnet stack for each test file and request tokens from a faucet. midnight-rs is a library, and its devnet stack (`make dev-up`) is the test setup (see the [Quick start](../README.md#quick-start)).
+- **Private state per contract.** midnight-js keys a private state by a `privateStateId` that the app chooses. midnight-rs keys it by the contract address (see [Per-contract private state](#per-contract-private-state)).
 
 ## When to use which SDK
 
 - **midnight-js** — browser dApps, Node.js services, anywhere you want to plug a browser wallet, swap a remote prover, or fetch keys over HTTP. The provider split makes this natural.
 - **midnight-rs** — Rust services and CLIs, embedded / signing-server use cases, anywhere a typed `?`-everywhere experience matters more than runtime swappability.
 
-The two SDKs target the same chain and read outputs of the same compiler run (via our [forked Compact compiler](../README.md#compile-a-contract)), so the same contract can be deployed from one and called from the other. The exception is a circuit that calls another contract, which midnight-rs refuses (see "Cross-contract calls" above).
+The two SDKs target the same chain, but they do not read the same compiler output. midnight-js 6.0.0 runs the output of compactc 0.37, and midnight-rs reads the analyzed IR of a [forked Compact compiler](../README.md#compile-a-contract) at 0.36.1. The two compilers can give other verifier keys to some circuits of one source. Where the keys differ, the verifier-key check of each SDK refuses a call to a contract that the other SDK deployed. midnight-rs also refuses a circuit that calls another contract (see [Open gaps](#open-gaps)).
