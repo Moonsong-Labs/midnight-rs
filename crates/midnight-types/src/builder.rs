@@ -308,8 +308,9 @@ impl PreparedTransfer {
     /// proof.
     ///
     /// The ledger checks it as midnight-js checks a call: on a blank ledger
-    /// with the network and the parameters of the build context, at
-    /// [`Self::reserved_at`]. With no proof, signature or fee yet, the check
+    /// with the network and the parameters of the build context. It checks
+    /// at [`Self::reserved_at`], the chain time that the TTLs of the
+    /// transaction count from. With no proof, signature or fee yet, the check
     /// reads the TTLs, the normal form of the offers and the intents, the
     /// claims of each transcript against the offers, and the order of the
     /// calls.
@@ -2111,11 +2112,27 @@ mod tests {
     /// A call whose transcript claims a coin that no offer carries is refused
     /// with the ledger's reason. The same call without the claim passes. A
     /// check at the block time or at the wall clock would refuse its TTL,
-    /// and a check that verifies proofs or the fee would refuse a call on
-    /// the blank ledger, which holds no contract and no Dust.
+    /// and so would a check on the initial parameters in place of the
+    /// context's, which have a longer `global_ttl`. A check that verifies
+    /// proofs or the fee would refuse a call on the blank ledger, which holds
+    /// no contract and no Dust.
     #[test]
     fn the_ledger_refuses_a_call_that_claims_a_coin_no_offer_carries() {
-        let context = context_at(1_000, 2_000);
+        let parameters = LedgerParameters {
+            global_ttl: midnight_helpers::Duration::from_secs(7_200),
+            ..midnight_helpers::INITIAL_PARAMETERS
+        };
+        let context = execution_context(
+            Network::Undeployed,
+            parameters,
+            Some(BlockContext {
+                tblock: Timestamp::from_secs(1_000),
+                tblock_err: 30,
+                parent_block_hash: Default::default(),
+                last_block_time: Timestamp::from_secs(2_000),
+            }),
+        )
+        .expect("a build context");
         let prepared = |receives| prepared_on(&context, unproven_call(&context, receives));
 
         prepared(None)
