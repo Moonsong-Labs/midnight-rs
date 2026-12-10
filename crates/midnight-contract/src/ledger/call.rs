@@ -768,7 +768,11 @@ mod tests {
 
         let segments = [segment_of_call([1u8; 32]), segment_of_call([2u8; 32])];
         assert_ne!(segments[0], segments[1], "two calls of one wallet collide");
-        for segment in segments {
+
+        // Enough draws that a range up to `u16::MAX` reaches a fee segment.
+        let mut rng = <rand::rngs::StdRng as rand::SeedableRng>::seed_from_u64(0);
+        for _ in 0..10_000 {
+            let segment = SegmentOffers::new(&mut rng).segment;
             assert!(
                 segment > super::super::deploy::INTENT_SEGMENT
                     && segment < midnight_types::build::DUST_FEE_SEGMENT,
