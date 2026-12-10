@@ -84,7 +84,6 @@ pub struct Simulated<T, L> {
 /// The `without_fee` method of a generated call builder returns it. The SDK
 /// records no private-state snapshot for it, because the SDK does not see the
 /// verdict of a transaction that another party submits.
-#[derive(Debug)]
 pub struct FeeLessCall {
     /// The transaction. A send refuses it. Hand its bytes
     /// ([`TxEnvelope::into_bytes`]) to the payer, who completes them with
@@ -101,6 +100,21 @@ pub struct FeeLessCall {
     /// Until then, the next call on the contract starts from the state before
     /// this call.
     pub next_private_state: Option<Vec<u8>>,
+}
+
+impl std::fmt::Debug for FeeLessCall {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut call = f.debug_struct("FeeLessCall");
+        call.field("tx", &self.tx);
+        match &self.next_private_state {
+            Some(state) => call.field(
+                "next_private_state",
+                &format_args!("Some({} bytes)", state.len()),
+            ),
+            None => call.field("next_private_state", &format_args!("None")),
+        };
+        call.finish()
+    }
 }
 
 /// A circuit call that ran locally, before the build of its transaction
