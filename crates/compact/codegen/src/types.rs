@@ -187,10 +187,6 @@ impl Circuit {
         self.def.pure
     }
 
-    pub fn proof(&self) -> bool {
-        self.def.proof
-    }
-
     pub fn arguments(&self) -> &[crate::ir::Argument] {
         &self.def.arguments
     }
