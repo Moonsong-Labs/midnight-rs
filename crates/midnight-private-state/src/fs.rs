@@ -1694,6 +1694,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn import_conflict_writes_nothing() {
+        let (_dir, dst) = provider();
+        dst.append_pending("0200aa", ext(1), None, b"old")
+            .await
+            .unwrap();
+        // The new entry comes first, so an import that writes before it meets
+        // the conflict leaves that entry behind.
+        let payload = vec![
+            ExportEntry {
+                address: "0200bb".into(),
+                snapshot: pending(2, None, b"new"),
+            },
+            ExportEntry {
+                address: "0200aa".into(),
+                snapshot: pending(1, None, b"other"),
+            },
+        ];
+        let exp = envelope(FORMAT_STATES, &payload);
+
+        let err = dst
+            .import_private_states(&exp, &ImportOptions::new(PW))
+            .await
+            .unwrap_err();
+        let label = format!("0200aa / {}", hex::encode(ext(1)));
+        assert!(
+            matches!(err, PrivateStateError::ImportConflict(ref l) if *l == label),
+            "expected ImportConflict({label}), got {err:?}"
+        );
+        assert!(dst.head("0200bb").await.unwrap().is_none());
+        let snaps = dst.snapshots("0200aa").await.unwrap();
+        assert_eq!(snaps.len(), 1);
+        assert_eq!(snaps[0].data, b"old");
+    }
+
+    #[tokio::test]
     async fn import_overwrite_refuses_to_downgrade_confirmed_to_pending() {
         // Destination has X Confirmed with a recorded block. An older
         // backup tries to overwrite with X Pending. The destination's
