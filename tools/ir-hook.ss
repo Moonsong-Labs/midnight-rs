@@ -76,7 +76,6 @@
        [(VM+) `(+ ,(vm-value->sexp (field v 'x)) ,(vm-value->sexp (field v 'y)))]
        [(VMvalue->int) `(value->int ,(vm-value->sexp (field v 'x)))]
        [(VMnull) `(null ,(Type (field v 'x)))]
-       [(VMmax-sizeof) `(max-sizeof ,(Type (field v 'x)))]
        [(VMleaf-hash) `(leaf-hash ,(vm-value->sexp (field v 'x)))]
        [(VMcoin-commit)
         `(coin-commit ,(vm-value->sexp (field v 'coin))
@@ -120,13 +119,15 @@
 (define (path-value pe)
   (if (record? pe) (Expr (field pe 'expr)) (make-align pe 1)))
 
-(define (expand-ops src path-elt* adt-formal* adt-arg* var-name* expr* result-type vm-code)
+(define (expand-ops src path-elt* adt-formal* adt-arg* popeq-name* popeq-type* var-name* expr*
+                    result-type vm-code)
   (instructions->sexp
     (expand-vm-code src
       (map path-value path-elt*)
       #f
       (cons (cons 'result_type result-type)
-        (append (map cons adt-formal* adt-arg*)
+        (append (map cons popeq-name* popeq-type*)
+                (map cons adt-formal* adt-arg*)
                 (map (lambda (vn ex) (cons (id-sym vn) (Expr ex))) var-name* expr*)))
       (field vm-code 'code))))
 
@@ -282,6 +283,7 @@
           ,(Type (field adt-op 'type))
           (instructions ,@(expand-ops (field expr 'src) path-elt*
                                       (field adt-op 'adt-formal*) (field adt-op 'adt-arg*)
+                                      (field adt-op 'popeq-name*) (field adt-op 'popeq-type*)
                                       (field adt-op 'var-name*) expr*
                                       (field adt-op 'type) (field adt-op 'vm-code)))
           ,@(map E expr*)))]

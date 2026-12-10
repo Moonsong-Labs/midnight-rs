@@ -112,7 +112,7 @@ Run these commands from the root of your crate. They compile the counter contrac
 
 ```bash
 curl -O https://raw.githubusercontent.com/Moonsong-Labs/midnight-rs/main/devnet/contracts/counter/counter.compact
-docker run --rm -v "$PWD:/src" -w /src ghcr.io/romarq/compactc:536ef6dd63f15f9103ea70aa4c5ed19432c80c0c \
+docker run --rm -v "$PWD:/src" -w /src ghcr.io/romarq/compactc:75dab6a690c7939cdfd519bf6e1a2eb4c62e016c \
   "compactc --analyzed-ir counter.compact compiled/counter"
 ```
 

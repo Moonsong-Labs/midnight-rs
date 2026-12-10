@@ -28,7 +28,7 @@ CARGO ?= cargo
 #    crates/midnight-contract/tests/fixtures/README.md.
 # 6. Pin midnight-zkir-v3 in Cargo.toml to the version of the zkir-v3 input
 #    in the fork's flake.nix.
-COMPACT_REV    := 536ef6dd63f15f9103ea70aa4c5ed19432c80c0c
+COMPACT_REV    := 75dab6a690c7939cdfd519bf6e1a2eb4c62e016c
 COMPACTC_IMAGE := ghcr.io/romarq/compactc:$(COMPACT_REV)
 # The cache of public parameters that key generation reads and fills, in the
 # fall-back order of the SDK prover, so the two share one cache. Set
