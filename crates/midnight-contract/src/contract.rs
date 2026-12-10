@@ -98,7 +98,8 @@ pub struct FeeLessCall {
     /// the extrinsic hash of the payer's receipt, then
     /// [`PrivateStateProvider::confirm`] it with the receipt's block hash.
     /// Until then, the next call on the contract starts from the state before
-    /// this call.
+    /// this call. Record it before another call on the contract changes the
+    /// journal head, because the witnesses started from that head.
     pub next_private_state: Option<Vec<u8>>,
 }
 

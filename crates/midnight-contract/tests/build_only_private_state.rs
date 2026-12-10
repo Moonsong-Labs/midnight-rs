@@ -29,9 +29,10 @@ impl secret_counter::Witnesses for NextSecret {
 }
 
 /// The SDK does not see the verdict of a transaction that another party
-/// submits. A fee-less call that writes the store leaves a snapshot of a call
-/// that can never reach the chain, and one that returns no state, or the state
-/// from before the witnesses, loses the state that the witnesses computed.
+/// submits. A fee-less call that writes the store leaves a snapshot that no
+/// verdict settles, because the payer submits the call under another
+/// extrinsic hash. A call that returns no state, or the state from before the
+/// witnesses, loses the state that the witnesses computed.
 #[tokio::test]
 async fn a_fee_less_call_returns_the_changed_private_state_and_records_no_snapshot() {
     let Some((node_url, indexer_url)) = common::devnet_urls() else {

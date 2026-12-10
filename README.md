@@ -109,7 +109,7 @@ let swap = merge_transactions(&[a_half.into_bytes(), b_half.into_bytes()])?;
 sponsor.send_transaction(TransactionRequest::sponsor(swap)).await?.get_receipt().await?;
 ```
 
-A party with no Dust fills a transfer with `TransactionRequest::without_fee`, or a contract call with the call builder's `.without_fee()`, and hands the bytes of the result to the sponsor. [`examples/shielded-swap`](examples/shielded-swap) and [`examples/combine-and-sponsor`](examples/combine-and-sponsor) run both flows on the devnet.
+A party with no Dust fills a transfer with `TransactionRequest::without_fee`, or a contract call with the call builder's `.without_fee()`, and hands the bytes of the transaction (`TxEnvelope::into_bytes`, the `tx` of a call's `FeeLessCall`) to the sponsor. [`examples/shielded-swap`](examples/shielded-swap) and [`examples/combine-and-sponsor`](examples/combine-and-sponsor) run both flows on the devnet.
 
 ## Compile a contract
 

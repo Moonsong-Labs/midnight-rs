@@ -130,7 +130,7 @@ store.append_pending(contract.address(), receipt.extrinsic_hash.0, parent, &next
 store.confirm(contract.address(), receipt.extrinsic_hash.0, None, receipt.block_hash.0).await?;
 ```
 
-Until the caller records it, the next call on the contract starts from the state before the fee-less call. [`examples/combine-and-sponsor`](../examples/combine-and-sponsor) shows the flow.
+Until the caller records it, the next call on the contract starts from the state before the fee-less call. Record it before another call on the contract changes the journal head, because the witnesses started from that head. [`examples/combine-and-sponsor`](../examples/combine-and-sponsor) shows the flow.
 
 The generated witness adapter writes the buffer only when the `serde_json` encoding of the state changes, and an empty buffer counts as the encoding of `Default`. So a call whose witnesses only read the state records no snapshot. A `PrivateState` with a `HashMap` can encode in another key order with no change of value, which reads as a change. Prefer an ordered map, such as a `BTreeMap`.
 
