@@ -62,6 +62,8 @@ struct MockState {
     /// When set, the block query answers with a GraphQL error. The client
     /// does not retry that error, so a resync fails at once.
     fail_block: AtomicBool,
+    /// When set, the mock serves the block of chain B; see `SwappableChain`.
+    replaced: AtomicBool,
 }
 
 async fn spawn_mock() -> (String, Arc<MockState>) {
@@ -137,6 +139,9 @@ async fn drain(ws: &mut ServerWs) {
     while next_json(ws).await.is_some() {}
 }
 
+/// The height of the only block that the mock serves.
+const MOCK_HEIGHT: u64 = 5;
+
 /// Serve one GraphQL HTTP request. Every query in the exercised paths is
 /// `get_block(None)`, so the response is the same post-genesis block carrying
 /// valid ledger parameters, or a GraphQL error when `fail_block` is set.
@@ -147,20 +152,23 @@ async fn handle_http(mut stream: TcpStream, state: &MockState) {
     let body = if state.fail_block.load(Ordering::SeqCst) {
         json!({ "errors": [{ "message": "the mock refuses the block query" }] }).to_string()
     } else {
-        block_response()
+        block_response(chain_block(
+            state.replaced.load(Ordering::SeqCst),
+            MOCK_HEIGHT,
+        ))
     };
     write_json_response(&mut stream, "200 OK", &body).await;
 }
 
-/// The block, with the parameters of ledger 9.
-fn block_response() -> String {
+/// The block with `hash`, with the parameters of ledger 9.
+fn block_response(hash: BlockHash) -> String {
     let mut params = Vec::new();
     tagged_serialize(&INITIAL_PARAMETERS, &mut params).unwrap();
     json!({
         "data": {
             "block": {
-                "hash": "00".repeat(32),
-                "height": 5,
+                "hash": hex::encode(hash.as_bytes()),
+                "height": MOCK_HEIGHT,
                 "protocolVersion": 1,
                 "timestamp": 1_000_000_i64,
                 "author": null,
@@ -337,45 +345,49 @@ async fn dropping_sync_handle_aborts_sync_and_closes_subscriptions() {
     .await;
 }
 
-/// A chain that can be replaced under the wallet, on command.
+/// The block of chain A at `height`, or of chain B once it `replaced` A.
+/// Chain A's hashes start with `0xaa` and chain B's with `0xbb`, and each
+/// ends with the height.
+fn chain_block(replaced: bool, height: u64) -> BlockHash {
+    let mut hash = BlockHash::from_low_u64_be(height);
+    hash.0[0] = if replaced { 0xbb } else { 0xaa };
+    hash
+}
+
+/// The node of a chain that can be replaced under the wallet and the mock
+/// indexer, on command.
 ///
-/// Chain A's hashes start with `0xaa` and end with the height, and it is 100
-/// blocks tall. Chain B replaced it, its hashes start with `0xbb`, and it is
-/// taller.
+/// Chain A is 100 blocks tall. Chain B replaced it, and it is taller. The
+/// mock indexer serves the block of the same chain, as an indexer of a reset
+/// devnet does.
 struct SwappableChain {
-    replaced: AtomicBool,
+    state: Arc<MockState>,
 }
 
 impl SwappableChain {
-    fn new() -> Self {
+    fn new(state: &Arc<MockState>) -> Self {
         Self {
-            replaced: AtomicBool::new(false),
+            state: Arc::clone(state),
         }
     }
 
     fn replace(&self) {
-        self.replaced.store(true, Ordering::SeqCst);
+        self.state.replaced.store(true, Ordering::SeqCst);
+    }
+
+    fn replaced(&self) -> bool {
+        self.state.replaced.load(Ordering::SeqCst)
     }
 }
 
 #[async_trait::async_trait]
 impl midnight_wallet::chain_pin::ChainView for SwappableChain {
     async fn block_hashes_at(&self, height: u64) -> Option<Vec<BlockHash>> {
-        let mut hash = BlockHash::from_low_u64_be(height);
-        hash.0[0] = if self.replaced.load(Ordering::SeqCst) {
-            0xbb
-        } else {
-            0xaa
-        };
-        Some(vec![hash])
+        Some(vec![chain_block(self.replaced(), height)])
     }
 
     async fn finalized_height(&self) -> Option<u64> {
-        Some(if self.replaced.load(Ordering::SeqCst) {
-            200
-        } else {
-            100
-        })
+        Some(if self.replaced() { 200 } else { 100 })
     }
 }
 
@@ -403,7 +415,7 @@ impl midnight_wallet::chain_pin::SyncSource for SwappableChain {
 #[tokio::test]
 async fn a_chain_replaced_during_a_resync_is_caught_by_the_next_one() {
     let (url, state) = spawn_mock().await;
-    let chain = SwappableChain::new();
+    let chain = SwappableChain::new(&state);
 
     let wallet = builder()
         .sync(&chain, &url)
@@ -527,10 +539,10 @@ impl midnight_wallet::chain_pin::ChainView for PanickingChain {
 /// A wait that does not see the task end waits for a pass that never comes.
 #[tokio::test]
 async fn a_panicked_pass_ends_the_sync_and_last_error_names_it() {
-    let (url, _state) = spawn_mock().await;
+    let (url, state) = spawn_mock().await;
     // A pinned wallet: each resync asks the chain for a fresh pin first.
     let wallet = builder()
-        .sync(&SwappableChain::new(), &url)
+        .sync(&SwappableChain::new(&state), &url)
         .await
         .expect("initial sync against the mock indexer");
     let wallet = Arc::new(wallet);

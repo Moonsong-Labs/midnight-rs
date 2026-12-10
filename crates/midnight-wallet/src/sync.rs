@@ -12,6 +12,7 @@ use tokio::task::JoinHandle;
 use tracing::warn;
 
 use crate::keys::RoleKeys;
+use crate::liveness::check_indexer;
 use crate::storage::{load_chain_pin, snapshot_path, wallet_storage_id};
 use crate::{Seed, Wallet};
 
@@ -323,12 +324,20 @@ impl WalletBuilder {
     /// guard holds for the wallet's whole life, and it works for an
     /// in-memory wallet too.
     ///
+    /// Before the replay, the sync also compares the indexer's latest block
+    /// with the node's finalized head, at the lower of the two heights.
+    /// Different blocks there fail the sync with
+    /// [`WalletError::IndexerChainMismatch`], before the sync writes any
+    /// state. An indexer that trails the finalized head logs a warning and
+    /// does not fail the sync. A node that cannot answer skips this check.
+    /// Each [`Wallet::sync`] runs the check again after its replay.
+    ///
     /// # Errors
     ///
     /// - [`WalletError::NetworkUnknown`] when the wallet has no network, and
     ///   the node reports none.
-    /// - [`WalletError::NetworkMismatch`] and [`WalletError::ChainMismatch`]
-    ///   as above.
+    /// - [`WalletError::NetworkMismatch`], [`WalletError::ChainMismatch`] and
+    ///   [`WalletError::IndexerChainMismatch`] as above.
     /// - [`WalletError::Indexer`], not retryable, when the indexer URL has a
     ///   query.
     /// - The [`WalletError`] of a replay that fails.
@@ -337,7 +346,9 @@ impl WalletBuilder {
         source: &dyn SyncSource,
         indexer: impl Into<IndexerEndpoint>,
     ) -> Result<Wallet, WalletError> {
-        Wallet::synced(self.prepare(source, indexer.into()).await?, None).await
+        let plan = self.prepare(source, indexer.into()).await?;
+        check_indexer(&plan.indexer, source).await?;
+        Wallet::synced(plan, None).await
     }
 
     /// Run the sync in a background task and stream progress events.
@@ -345,8 +356,9 @@ impl WalletBuilder {
     /// Returns `(receiver, handle)`. The [`SyncProgressReceiver`] emits
     /// [`SyncProgress`] events as each subscription replays. The [`SyncHandle`]
     /// resolves to the synced [`Wallet`] when all three subscriptions finish.
-    /// The network check and the chain pin work run before anything spawns,
-    /// which is why this is `async` and can refuse as [`Self::sync`] does.
+    /// The network check, the chain pin work and the indexer check run before
+    /// anything spawns, which is why this is `async` and can refuse as
+    /// [`Self::sync`] does.
     ///
     /// **Cancellation:** the spawned task lives exactly as long as both
     /// returned ends do. Dropping the progress receiver mid-sync cancels the
@@ -360,18 +372,19 @@ impl WalletBuilder {
     ///
     /// # Errors
     ///
-    /// The errors of the network check and the chain pin check of
-    /// [`Self::sync`], before anything spawns. After the spawn, the
+    /// The errors of the network check, the chain pin check and the indexer
+    /// check of [`Self::sync`], and [`WalletError::Indexer`] when the indexer
+    /// URL has a query, before anything spawns. After the spawn, the
     /// [`SyncHandle`] resolves to [`WalletError::SyncCancelled`] when the
     /// caller drops the receiver, to [`WalletError::SyncTaskJoin`] when the
-    /// task panics or is aborted, to [`WalletError::Indexer`] when the
-    /// indexer URL has a query, and to the error of a replay that fails.
+    /// task panics or is aborted, and to the error of a replay that fails.
     pub async fn sync_with_progress(
         self,
         source: &dyn SyncSource,
         indexer: impl Into<IndexerEndpoint>,
     ) -> Result<(SyncProgressReceiver, SyncHandle), WalletError> {
         let plan = self.prepare(source, indexer.into()).await?;
+        check_indexer(&plan.indexer, source).await?;
         let (tx, rx) = mpsc::channel(64);
         let handle = tokio::spawn(async move {
             // A clone of the progress sender watches for receiver drop; the
