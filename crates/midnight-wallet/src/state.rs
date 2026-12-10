@@ -18,24 +18,31 @@ use tracing::{info, warn};
 use super::pending::{PendingBook, PendingFile, PendingReservations, lock, within_ttl};
 use crate::chain_pin::ChainPin;
 use crate::generation::Generation;
+use crate::keys::RoleKeys;
 use crate::replay::{
-    EncodedEvent, LedgerStream, UnshieldedReplay, id_range, replay_ledger_events,
-    replay_unshielded_events,
+    EncodedEvent, LedgerStream, UnshieldedReplay, id_range, latest_block, progress_cancelled,
+    replay_ledger_events, replay_unshielded_events, require_ledger_9, send_progress,
 };
+use crate::snapshot::LoadedState;
 use crate::storage::wallet_storage_id;
-use crate::wallet::ChainSync;
+use crate::sync::SyncPlan;
 use crate::{Network, SyncProgress, WalletError};
 
-/// A Midnight wallet: identity (keys, addresses) and synced ledger state.
+/// The synced ledger state of one wallet, which a [`Wallet`](crate::Wallet)
+/// holds behind its lock.
 ///
 /// Maintains three streams of state from the indexer:
 /// - `zswapLedgerEvents` → shielded coin tracking + Merkle tree
 /// - `dustLedgerEvents` → dust/fee UTXO tracking
 /// - `unshieldedTransactions` → unshielded UTXO balance
 ///
-/// The state of the SDK's `Wallet`. Transaction building uses it directly (no
-/// full-chain replay).
-pub struct Wallet {
+/// The wallet syncs with a chain that runs ledger 9. A sync from the first
+/// event also reads the shielded events that the chain made before its hard
+/// fork to ledger 9, so the wallet keeps the coins it received before the
+/// fork.
+///
+/// Transaction building uses it directly (no full-chain replay).
+pub struct WalletState {
     secret_keys: SecretKeys,
     /// The ledger 8 Zswap keys, which a rescan from the first event reads the
     /// events before the hard fork with.
@@ -72,14 +79,14 @@ pub struct Wallet {
     block_context: Option<BlockContext>,
 
     /// In-flight reservations: spends built locally but not yet observed
-    /// as confirmed on-chain. Applied at [`Wallet::funding`] time to
+    /// as confirmed on-chain. Applied at [`Self::funding`] time to
     /// prevent local double-builds, cleared when corresponding events arrive
     /// or when the TTL window elapses. Never written to the confirmed-state
     /// files; persisted separately via `pending.json`.
     pending: Arc<Mutex<PendingBook>>,
 
-    /// Where this wallet persists its state, when [`Wallet::sync_inner`] was
-    /// given a storage directory. Retained so [`Wallet::commit_resync`] can
+    /// Where this wallet persists its state, when [`Self::sync_inner`] was
+    /// given a storage directory. Retained so [`Self::commit_resync`] can
     /// re-save the moved cursors without the caller re-supplying the path.
     storage_dir: Option<PathBuf>,
 
@@ -98,7 +105,7 @@ pub struct Wallet {
 }
 
 // ---------------------------------------------------------------------------
-// Wallet implementation
+// WalletState implementation
 // ---------------------------------------------------------------------------
 
 /// Number of dust events between checkpoint saves during initial sync.
@@ -279,8 +286,22 @@ fn validate_ledger_parameters(p: &LedgerParameters) -> Result<(), WalletError> {
     Ok(())
 }
 
-/// The wallet's half of [`crate::wallet::ResyncPlan`].
+/// Snapshot of everything a resync's replay phase consumes, taken from a
+/// `&WalletState` by [`WalletState::resync_plan`], with the indexer the
+/// wallet synced from.
+///
+/// Exists so callers that share a wallet across tasks (notably
+/// [`Wallet`](crate::Wallet)) can run the slow replay I/O while
+/// reads and builds still reach the wallet: snapshot under a brief read lock,
+/// [`ResyncPlan::run`] the replays with no read or write lock held, then apply
+/// the validated result under a brief write lock via
+/// [`WalletState::commit_resync`].
+///
+/// The fields are clones of the wallet's cursors and replay state; taking a
+/// plan does not mutate or lock anything beyond the `&self` borrow.
+#[must_use = "run the plan with ResyncPlan::run, then apply it with WalletState::commit_resync"]
 pub struct ResyncPlan {
+    indexer: IndexerEndpoint,
     secret_keys: SecretKeys,
     unshielded_address: String,
     dust_wallet: DustWallet<DefaultDB>,
@@ -293,9 +314,23 @@ pub struct ResyncPlan {
 }
 
 impl ResyncPlan {
-    /// The replay phase of [`crate::wallet::ResyncPlan::run`].
-    pub async fn run(self, indexer: &IndexerEndpoint) -> Result<ResyncCommit, WalletError> {
+    /// Run the resync's replay phase: resume the three indexer subscriptions
+    /// from the snapshotted cursors and fetch the latest block (chain time +
+    /// ledger parameters), all without touching the wallet.
+    ///
+    /// Returns the validated [`ResyncCommit`] to apply with
+    /// [`WalletState::commit_resync`]. On any replay or fetch error nothing was
+    /// committed anywhere, so the wallet the plan was taken from is
+    /// untouched.
+    ///
+    /// Callers that release the wallet lock between plan and commit must
+    /// serialize resyncs themselves (two concurrent runs would replay from
+    /// the same cursors and race their commits).
+    /// [`Wallet`](crate::Wallet) holds a mutex across plan → run → commit
+    /// for this.
+    pub async fn run(self) -> Result<ResyncCommit, WalletError> {
         let ResyncPlan {
+            indexer,
             secret_keys,
             unshielded_address,
             dust_wallet,
@@ -342,7 +377,7 @@ impl ResyncPlan {
                 true,
                 None,
             ),
-            crate::replay::latest_block(indexer),
+            crate::replay::latest_block(&indexer),
         );
 
         // Await every result before returning. If any task failed, no commit
@@ -388,14 +423,14 @@ impl ResyncPlan {
 }
 
 /// Validated results of a resync's replay tasks and latest-block fetch,
-/// ready to be committed into a [`crate::wallet::WalletState`] via
-/// [`crate::wallet::WalletState::commit_resync`].
+/// ready to be committed into a [`WalletState`] via
+/// [`WalletState::commit_resync`].
 ///
 /// Produced only by [`ResyncPlan::run`]; the fields are private so a commit
 /// can't be forged from un-validated data. Grouping the commit inputs also
 /// makes the commit-and-persist sequence unit-testable without a live
 /// indexer.
-#[must_use = "apply with Wallet::commit_resync, or the completed replay is discarded"]
+#[must_use = "apply with WalletState::commit_resync, or the completed replay is discarded"]
 pub struct ResyncCommit {
     dust_wallet: DustWallet<DefaultDB>,
     dust_event_id: i64,
@@ -411,19 +446,49 @@ pub struct ResyncCommit {
     parameters: LedgerParameters,
 }
 
-/// The wallet's half of [`crate::wallet::ShieldedRescanPlan`]: who the
-/// rescan is for, and the coins it claims on the way.
+/// Snapshot of what a shielded rescan's replay consumes, taken from a
+/// `&WalletState` by [`WalletState::shielded_rescan_plan`], with the
+/// indexer the wallet synced from: who the rescan is for, and the coins it
+/// claims on the way.
+///
+/// A rescan replays `zswapLedgerEvents` from its first event against a state
+/// that starts empty and carries the wallet's registered coins (see
+/// [`WalletState::watch_for_coins`]). Starting over is the point: a replay that
+/// meets an output it cannot claim collapses that Merkle leaf, and a resync
+/// resumes from the cursor rather than revisiting it, so a registration made
+/// after the fact is only honoured by a replay that starts at zero.
+///
+/// The plan / run / commit split mirrors [`ResyncPlan`], and for the same
+/// reason: a caller that shares the wallet across tasks snapshots under a
+/// brief read lock, runs the replay with no read or write lock held, and
+/// applies the result under a brief write lock.
+#[must_use = "run the plan with ShieldedRescanPlan::run, then apply it with WalletState::commit_shielded_rescan"]
 pub struct ShieldedRescanPlan {
+    indexer: IndexerEndpoint,
     secret_keys: SecretKeys,
     pre_fork_keys: ledger_8::SecretKeys,
     coins: Vec<crate::CoinInfo>,
 }
 
 impl ShieldedRescanPlan {
-    /// The replay of [`crate::wallet::ShieldedRescanPlan::run`], from the
-    /// first event of the stream.
-    pub async fn run(self, indexer: &IndexerEndpoint) -> Result<ShieldedRescanCommit, WalletError> {
-        let sub_client = SubscriptionClient::new(indexer.clone());
+    /// Run the rescan's replay phase: replay the whole shielded event stream
+    /// from its first event, without touching the wallet.
+    ///
+    /// Returns the [`ShieldedRescanCommit`] to apply with
+    /// [`WalletState::commit_shielded_rescan`]. On a replay error nothing was
+    /// committed anywhere, so the wallet the plan was taken from is
+    /// untouched.
+    ///
+    /// Callers that release the wallet lock between plan and commit must
+    /// serialize this against resyncs (a resync committing its own cursor and
+    /// state in the middle would overwrite the rebuilt state).
+    /// [`Wallet`](crate::Wallet) holds a mutex across plan → run → commit
+    /// for this.
+    ///
+    /// The replay reads the events before the chain's hard fork to ledger 9
+    /// in ledger 8, and carries the state across the fork.
+    pub async fn run(self) -> Result<ShieldedRescanCommit, WalletError> {
+        let sub_client = SubscriptionClient::new(self.indexer);
         let replay = replay_zswap_from_genesis(
             &sub_client,
             &self.secret_keys,
@@ -440,30 +505,29 @@ impl ShieldedRescanPlan {
 }
 
 /// Validated result of a shielded rescan's replay, ready to be committed into
-/// a [`crate::wallet::WalletState`] via
-/// [`crate::wallet::WalletState::commit_shielded_rescan`].
+/// a [`WalletState`] via [`WalletState::commit_shielded_rescan`].
 ///
 /// Produced only by [`ShieldedRescanPlan::run`]; the fields are private so a
 /// commit can't be forged from un-replayed state.
-#[must_use = "apply with Wallet::commit_shielded_rescan, or the completed replay is discarded"]
+#[must_use = "apply with WalletState::commit_shielded_rescan, or the completed replay is discarded"]
 pub struct ShieldedRescanCommit {
     zswap_state: ZswapLocalState<DefaultDB>,
     zswap_event_id: i64,
 }
 
 /// What a sync replayed before its Dust replay.
-pub(crate) struct SyncStart {
-    pub zswap_state: ZswapLocalState<DefaultDB>,
-    pub zswap_event_id: i64,
-    pub unshielded_utxos: Vec<TrackedUtxo>,
-    pub last_tx_id: i64,
-    pub last_block_height: i64,
-    pub spent_unshielded: Vec<SpentUtxoKey>,
-    pub dust: DustStart,
+struct SyncStart {
+    zswap_state: ZswapLocalState<DefaultDB>,
+    zswap_event_id: i64,
+    unshielded_utxos: Vec<TrackedUtxo>,
+    last_tx_id: i64,
+    last_block_height: i64,
+    spent_unshielded: Vec<SpentUtxoKey>,
+    dust: DustStart,
 }
 
 /// Where a sync's Dust replay starts.
-pub(crate) enum DustStart {
+enum DustStart {
     /// From a snapshot's Dust state, at the event after the last it applied.
     Resume {
         wallet: Box<DustWallet<DefaultDB>>,
@@ -473,8 +537,119 @@ pub(crate) enum DustStart {
     Fresh,
 }
 
-impl Wallet {
-    /// See [`crate::wallet::WalletState::snapshot_dir`].
+/// Who a sync is for, and where it keeps what it learns.
+struct ChainSync<'a> {
+    indexer: &'a IndexerEndpoint,
+    keys: &'a RoleKeys,
+    address: &'a str,
+    network: &'a Network,
+    /// Where the sync writes its state as it goes: Dust checkpoints, the
+    /// pending reservations it loads, and the synced state.
+    storage_dir: Option<&'a Path>,
+    /// The pin this sync persists, so a later resume can ask whether it is
+    /// still on this chain.
+    chain_pin: Option<ChainPin>,
+}
+
+/// Sync on a chain whose latest block is `block`, from `snapshot` or from
+/// genesis. Replay the shielded and unshielded streams, then finish with the
+/// Dust stream.
+async fn sync_on_chain(
+    sync: ChainSync<'_>,
+    block: &midnight_indexer_client::Block,
+    snapshot: Option<LoadedState>,
+    progress: Option<mpsc::Sender<SyncProgress>>,
+) -> Result<WalletState, WalletError> {
+    // Where each stream starts. When resuming, start from the next event
+    // after the last one applied; the subscription is inclusive, so the
+    // last one itself would be delivered again.
+    let (zswap_resume, dust, utxos, start_tx_id, height) = match snapshot {
+        Some(s) => (
+            Some((s.zswap_state, s.zswap_event_id + 1)),
+            DustStart::Resume {
+                wallet: Box::new(s.dust_wallet),
+                next_id: s.dust_event_id + 1,
+            },
+            s.unshielded_utxos,
+            s.last_tx_id.map(|id| id + 1).unwrap_or(0),
+            s.last_block_height,
+        ),
+        None => (None, DustStart::Fresh, Vec::new(), 0, 0),
+    };
+    let resuming = zswap_resume.is_some();
+
+    let sub_client = SubscriptionClient::new(sync.indexer.clone());
+    info!(
+        start_zswap_id = zswap_resume.as_ref().map_or(0, |(_, id)| *id),
+        start_tx_id, "starting subscriptions"
+    );
+    let zswap = async {
+        match zswap_resume {
+            Some((state, next_id)) => {
+                replay_zswap_events(
+                    &sub_client,
+                    &sync.keys.zswap,
+                    state,
+                    next_id,
+                    true,
+                    progress.clone(),
+                )
+                .await
+            }
+            None => {
+                replay_zswap_from_genesis(
+                    &sub_client,
+                    &sync.keys.zswap,
+                    &sync.keys.zswap_pre_fork,
+                    &[],
+                    progress.clone(),
+                )
+                .await
+            }
+        }
+    };
+    let (zswap, unshielded) = tokio::join!(
+        zswap,
+        replay_unshielded_events(
+            &sub_client,
+            sync.address,
+            utxos,
+            start_tx_id,
+            height,
+            resuming,
+            progress.clone(),
+        ),
+    );
+    let zswap = zswap?;
+    let UnshieldedReplay {
+        utxos: unshielded_utxos,
+        last_tx_id,
+        last_block_height,
+        spent: spent_unshielded,
+    } = unshielded?;
+
+    WalletState::finish_sync(
+        sync,
+        block,
+        SyncStart {
+            zswap_state: zswap.state,
+            zswap_event_id: zswap.last_id,
+            unshielded_utxos,
+            last_tx_id,
+            last_block_height,
+            spent_unshielded,
+            dust,
+        },
+        progress,
+    )
+    .await
+}
+
+impl WalletState {
+    /// Where this wallet's snapshot lives, when it persists one.
+    ///
+    /// An error that tells a reader to remove the snapshot has to name it, so
+    /// this is the path that goes in the message.
     pub fn snapshot_dir(&self) -> Option<std::path::PathBuf> {
         let dir = self.storage_dir.as_deref()?;
         Some(crate::storage::snapshot_path(
@@ -484,20 +659,76 @@ impl Wallet {
         ))
     }
 
-    /// See [`crate::wallet::WalletState::chain_pin`].
+    /// The finalized block this wallet is pinned to, held in memory.
+    ///
+    /// A resume checks the pin on disk; a wallet that stays attached has to
+    /// check this one, because its cursors go just as stale when the chain is
+    /// replaced underneath it.
     pub fn chain_pin(&self) -> Option<&ChainPin> {
         self.chain_pin.as_ref()
     }
 
-    /// The indexer this wallet synced from, and the only one its cursors
-    /// mean anything against.
-    pub fn indexer(&self) -> &IndexerEndpoint {
-        &self.indexer
-    }
-
-    /// See [`crate::wallet::WalletState::set_chain_pin`].
+    /// Move the pin to the block a fresh check saw, so it stays inside an
+    /// archive's retention window rather than ageing out of it.
     pub fn set_chain_pin(&mut self, pin: ChainPin) {
         self.chain_pin = Some(pin);
+    }
+
+    /// The sync that [`crate::WalletBuilder::sync`] and
+    /// [`crate::WalletBuilder::sync_with_progress`] run.
+    ///
+    /// Refuses a chain that does not run ledger 9, resumes from a snapshot
+    /// under `storage_dir` when there is one, and replays the three event
+    /// streams. Checkpoints Dust progress to disk periodically, so an
+    /// interrupted sync resumes where it left off.
+    pub(crate) async fn sync_inner(
+        plan: SyncPlan,
+        progress: Option<mpsc::Sender<SyncProgress>>,
+    ) -> Result<Self, WalletError> {
+        let sync = ChainSync {
+            indexer: &plan.indexer,
+            keys: &plan.keys,
+            address: &plan.address,
+            network: &plan.network,
+            storage_dir: plan.storage_dir.as_deref(),
+            chain_pin: plan.chain_pin,
+        };
+        let block = latest_block(sync.indexer).await?;
+        require_ledger_9(&block)?;
+
+        info!("loading cached state from disk");
+        let snapshot = match sync.storage_dir {
+            Some(dir) => {
+                crate::snapshot::load(dir, sync.network.as_str(), &wallet_storage_id(sync.address))?
+            }
+            None => None,
+        };
+        let sync = match &snapshot {
+            Some(snapshot) => {
+                info!(
+                    zswap_event_id = snapshot.zswap_event_id,
+                    dust_event_id = snapshot.dust_event_id,
+                    "resuming from cached state"
+                );
+                let alive = send_progress(
+                    &progress,
+                    SyncProgress::Resuming {
+                        zswap_event_id: snapshot.zswap_event_id,
+                        dust_event_id: snapshot.dust_event_id,
+                    },
+                );
+                if !alive {
+                    return Err(progress_cancelled("resume"));
+                }
+                // Keep the snapshot's own pin when this sync has no fresher
+                // one. A node that could not answer must not cost the wallet
+                // the mark that lets the next resume check itself.
+                let chain_pin = sync.chain_pin.or_else(|| snapshot.chain_pin.clone());
+                ChainSync { chain_pin, ..sync }
+            }
+            None => sync,
+        };
+        sync_on_chain(sync, &block, snapshot, progress).await
     }
 
     /// Finish a sync: replay the Dust stream from the cursor `start` carries,
@@ -505,7 +736,7 @@ impl Wallet {
     ///
     /// The sync has replayed the shielded and unshielded streams already.
     /// `block` is the chain's latest block.
-    pub(crate) async fn finish_sync(
+    async fn finish_sync(
         sync: ChainSync<'_>,
         block: &midnight_indexer_client::Block,
         start: SyncStart,
@@ -655,7 +886,7 @@ impl Wallet {
     /// - event replay (a sync or a resync) observes the corresponding
     ///   confirmed spends and clears them,
     /// - or the chain time passes `expires_at` (evicted at
-    ///   [`Wallet::funding`] time).
+    ///   [`Self::funding`] time).
     ///
     /// `shielded_spends` (Zswap coin nullifiers pinned by a contract call) are
     /// cleared by TTL only: once the spend confirms, resync drops the coin from
@@ -927,6 +1158,7 @@ impl Wallet {
     /// for the intended plan → run → commit flow.
     pub fn resync_plan(&self) -> ResyncPlan {
         ResyncPlan {
+            indexer: self.indexer.clone(),
             secret_keys: self.secret_keys.clone(),
             unshielded_address: self.unshielded_address.clone(),
             dust_wallet: self.dust_wallet.clone(),
@@ -939,7 +1171,36 @@ impl Wallet {
         }
     }
 
-    /// See [`crate::wallet::WalletState::commit_resync`].
+    /// Apply validated resync results to `self`, and persist when they change
+    /// durable state. A commit also persists when the last save failed.
+    /// Separate from [`ResyncPlan::run`], which performs the I/O and
+    /// validation, so this sequence is unit-testable without an indexer and
+    /// so lock-sharing callers can scope their write lock to this call alone.
+    ///
+    /// Commit-time semantics, relevant when the wallet was mutated between
+    /// [`Self::resync_plan`] and this call (callers must still prevent
+    /// *concurrent resyncs*; see [`ResyncPlan::run`]):
+    ///
+    /// - Replay-derived state (`dust_wallet`, `zswap_state`,
+    ///   `unshielded_utxos`) and the sync cursors are overwritten. With
+    ///   resyncs serialized, the only state an overwrite could clobber is a
+    ///   coin registration (see below): transfer builds record their
+    ///   in-flight spends in the separate pending set and never touch
+    ///   confirmed state.
+    /// - Coin registrations ([`Self::watch_for_coins`]) live in
+    ///   `zswap_state`. The replay starts from the plan's registrations, so
+    ///   the commit keeps each one that the replay did not consume. A replay
+    ///   consumes a registration when it claims the coin. The overwrite drops
+    ///   a registration made after the plan snapshot. So callers must not
+    ///   change a registration between plan and commit, as
+    ///   [`Wallet`](crate::Wallet) makes sure with its sync lock.
+    /// - The pending reservation set is **merged, not overwritten**:
+    ///   `clear_confirmed` drops exactly the entries whose spends this
+    ///   replay observed on-chain, evaluated against the pending set as it
+    ///   is *now*. Reservations added after the plan snapshot survive (their
+    ///   spends cannot have been observed by a replay that started earlier).
+    /// - `parameters` and `block_context` are refreshed from the chain view
+    ///   the replay fetched.
     pub fn commit_resync(&mut self, commit: ResyncCommit) -> Result<(), WalletError> {
         let ResyncCommit {
             dust_wallet,
@@ -1018,9 +1279,12 @@ impl Wallet {
     // Coins the wallet owns but cannot discover
     // -------------------------------------------------------------------------
 
-    /// See [`crate::Wallet::watch_for_coins`]. It persists once for all of
-    /// `coins`.
+    /// Register coins this wallet owns but cannot discover, and persist the
+    /// registrations once. A replay that meets the matching output claims
+    /// the coin. See [`Wallet::watch_for_coins`](crate::Wallet::watch_for_coins)
+    /// for why only a replay from the first event honours a registration.
     ///
+    /// The in-memory registration stands even when the save fails.
     /// Registering nothing writes nothing, unless the last save failed.
     pub fn watch_for_coins(
         &mut self,
@@ -1084,6 +1348,7 @@ impl Wallet {
     /// [`ShieldedRescanPlan`] for the intended plan → run → commit flow.
     pub fn shielded_rescan_plan(&self) -> ShieldedRescanPlan {
         ShieldedRescanPlan {
+            indexer: self.indexer.clone(),
             secret_keys: self.secret_keys.clone(),
             pre_fork_keys: self.pre_fork_keys.clone(),
             coins: self
@@ -1094,7 +1359,17 @@ impl Wallet {
         }
     }
 
-    /// See [`crate::wallet::WalletState::commit_shielded_rescan`].
+    /// Apply a completed shielded rescan to `self` and persist it when a
+    /// storage directory is configured.
+    ///
+    /// The rebuilt shielded state and its cursor replace what the wallet
+    /// holds. The plan seeds the replay with every registration, so the
+    /// commit keeps each one that the replay did not consume, and callers
+    /// must not change a registration between plan and commit, as for
+    /// [`Self::commit_resync`]. Callers must keep resyncs from interleaving
+    /// (see [`ShieldedRescanPlan::run`]). Everything else a resync writes
+    /// (dust, unshielded, parameters, block context, pending reservations) is
+    /// left alone here.
     pub fn commit_shielded_rescan(
         &mut self,
         commit: ShieldedRescanCommit,
@@ -1327,6 +1602,20 @@ pub(crate) mod test_support {
     use super::*;
     use crate::Seed;
 
+    pub(crate) fn test_seed() -> Seed {
+        Seed::from_bytes(&[0x22; 32]).unwrap()
+    }
+
+    /// A coin the wallet owns and can rebuild, but whose output carries
+    /// nothing it can decrypt.
+    pub(crate) fn unreachable_coin(byte: u8, value: u128) -> crate::CoinInfo {
+        crate::CoinInfo {
+            nonce: midnight_types::Nonce(midnight_types::HashOutput([byte; 32])),
+            type_: midnight_types::ShieldedTokenType(midnight_types::HashOutput([3u8; 32])),
+            value,
+        }
+    }
+
     /// An event with an all-zero source, for tests that read only its content.
     pub(super) fn zero_source_event(content: EventDetails<DefaultDB>) -> Event<DefaultDB> {
         Event {
@@ -1376,9 +1665,10 @@ mod tests {
     use midnight_types::build::{ReservedInput, SpentInputs};
 
     use super::super::pending::test_support::{dust, ukey};
-    use super::test_support::{ciphertextless_output, zero_source_event};
+    use super::test_support::{
+        ciphertextless_output, test_seed, unreachable_coin, zero_source_event,
+    };
     use super::*;
-    use crate::wallet::test_support::{test_seed, unreachable_coin};
 
     /// The anchor sets the `ctime` that the node checks, so a wrong one fails
     /// no sync. Only the node rejects the transaction later.
@@ -1456,11 +1746,11 @@ mod tests {
     }
 
     /// Minimal offline wallet for unit tests: fresh state, no sync.
-    fn test_wallet(storage_dir: Option<PathBuf>) -> Wallet {
+    fn test_wallet(storage_dir: Option<PathBuf>) -> WalletState {
         let keys = crate::keys::RoleKeys::derive(&test_seed());
         let mut dust_wallet = keys.dust.clone();
         dust_wallet.dust_local_state = Some(Sp::new(DustLocalState::new(INITIAL_PARAMETERS.dust)));
-        Wallet {
+        WalletState {
             secret_keys: keys.zswap.clone(),
             pre_fork_keys: keys.zswap_pre_fork.clone(),
             night_key: keys.unshielded.verifying_key(),
@@ -1600,7 +1890,11 @@ mod tests {
     /// One shielded coin in the wallet's Zswap state, keyed by `nullifier`. The
     /// key is what selection and the reservation filter compare against, so it
     /// need not be a cryptographically-derived nullifier for this test.
-    fn insert_shielded_coin(wallet: &mut Wallet, nullifier_byte: u8, value: u128) -> Nullifier {
+    fn insert_shielded_coin(
+        wallet: &mut WalletState,
+        nullifier_byte: u8,
+        value: u128,
+    ) -> Nullifier {
         let nullifier = Nullifier(HashOutput([nullifier_byte; 32]));
         let coin = QualifiedInfo {
             nonce: Nonce(HashOutput([nullifier_byte; 32])),
@@ -1731,7 +2025,7 @@ mod tests {
     }
 
     /// The commitment `coin`'s output carries when `wallet` owns it.
-    fn commitment_of(wallet: &Wallet, coin: &crate::CoinInfo) -> Commitment {
+    fn commitment_of(wallet: &WalletState, coin: &crate::CoinInfo) -> Commitment {
         coin.into_ledger()
             .commitment(&Recipient::User(wallet.secret_keys.coin_public_key()))
     }
@@ -1828,7 +2122,7 @@ mod tests {
 
     /// A `ResyncCommit` carrying exactly the wallet's current durable state:
     /// the shape of a resync that found nothing new on chain.
-    fn noop_commit(wallet: &Wallet) -> ResyncCommit {
+    fn noop_commit(wallet: &WalletState) -> ResyncCommit {
         ResyncCommit {
             dust_wallet: wallet.dust_wallet.clone(),
             dust_event_id: wallet.dust_event_id,
@@ -1848,7 +2142,7 @@ mod tests {
     /// A wallet that has saved once, as generation 1, to the returned
     /// directory. Its tx cursor is `Some`, so that [`noop_commit`] mirrors
     /// it: with no cursor, every commit counts as a cursor move.
-    fn saved_wallet() -> (tempfile::TempDir, Wallet) {
+    fn saved_wallet() -> (tempfile::TempDir, WalletState) {
         let dir = tempfile::TempDir::new().unwrap();
         let mut wallet = test_wallet(Some(dir.path().to_path_buf()));
         wallet.last_tx_id = Some(3);
@@ -2098,12 +2392,9 @@ mod tests {
 
         use super::*;
 
-        async fn rescan(wallet: &mut Wallet, url: &str) {
-            let commit = wallet
-                .shielded_rescan_plan()
-                .run(&url.into())
-                .await
-                .unwrap();
+        async fn rescan(wallet: &mut WalletState, url: &str) {
+            wallet.indexer = url.into();
+            let commit = wallet.shielded_rescan_plan().run().await.unwrap();
             wallet.commit_shielded_rescan(commit).unwrap();
         }
 
@@ -2273,5 +2564,173 @@ mod tests {
                 "must subscribe at the applied cursor, not past it"
             );
         }
+    }
+
+    /// Mock-WebSocket-server tests for a replay of a chain that crossed the
+    /// hard fork to ledger 9.
+    mod fork_ws {
+        use midnight_helpers::Tagged;
+        use midnight_indexer_client::testutil::{
+            accept_subscriber, bind, ledger_event, next_json, send_next, subscription_variable,
+        };
+
+        use super::*;
+
+        /// A chain that crossed the fork serves ledger 8 events, then ledger 9
+        /// ones, in one stream. A replay that stopped at the boundary, or lost the
+        /// state it built before it, would lose the coins of one half. The second
+        /// coin is claimed by a registration made before the fork, which the
+        /// crossing must carry.
+        #[tokio::test]
+        async fn a_zswap_replay_crosses_the_fork_with_the_coins_of_both_halves() {
+            let (listener, url) = bind().await;
+            let events = [
+                (
+                    1,
+                    crate::pre_fork::test_support::ciphertextless_output(
+                        &test_seed(),
+                        &unreachable_coin(1, 42),
+                        0,
+                    ),
+                ),
+                (
+                    2,
+                    ciphertextless_output(&test_seed(), &unreachable_coin(2, 42), 1),
+                ),
+            ];
+            let server = tokio::spawn(async move {
+                // One subscription for the reader of the events before the fork,
+                // and one for the ledger 9 replay after it.
+                for _ in 0..2 {
+                    let (mut ws, sub) = accept_subscriber(&listener).await;
+                    let from = subscription_variable(&sub, "id");
+                    for (id, raw) in events.iter().filter(|(id, _)| *id >= from) {
+                        let message = ledger_event("zswapLedgerEvents", *id, raw, 2);
+                        send_next(&mut ws, &sub, message).await;
+                    }
+                    while next_json(&mut ws).await.is_some() {}
+                }
+            });
+
+            let keys = RoleKeys::derive(&test_seed());
+            let replayed = replay_zswap_from_genesis(
+                &SubscriptionClient::new(&url),
+                &keys.zswap,
+                &keys.zswap_pre_fork,
+                &[unreachable_coin(1, 42), unreachable_coin(2, 42)],
+                None,
+            )
+            .await
+            .expect("the replay crosses the fork");
+            server.await.unwrap();
+
+            assert_eq!(replayed.last_id, 2);
+            assert_eq!(
+                replayed.state.coins.iter().count(),
+                2,
+                "a coin from each half"
+            );
+            assert_eq!(
+                replayed.state.pending_outputs.iter().count(),
+                0,
+                "both registrations are claimed"
+            );
+        }
+
+        /// The fork emptied the chain's Dust state, and the indexer still serves
+        /// the Dust events from before it. A ledger 9 replay that decoded them
+        /// would fail, and one that applied them would hold Dust that no longer
+        /// exists.
+        #[tokio::test]
+        async fn a_ledger_9_dust_replay_skips_ledger_8_events_undecoded() {
+            let (listener, url) = bind().await;
+            // Only the tag says ledger 8; the body would not decode.
+            let raw = hex::encode(format!(
+                "midnight:{}:garbage",
+                ledger_8::Event::<DefaultDB>::tag()
+            ));
+            let server = tokio::spawn(async move {
+                let (mut ws, sub) = accept_subscriber(&listener).await;
+                for id in 1..=3 {
+                    let message = ledger_event("dustLedgerEvents", id, &raw, 3);
+                    send_next(&mut ws, &sub, message).await;
+                }
+                while next_json(&mut ws).await.is_some() {}
+            });
+
+            let wallet = midnight_helpers::DustWallet::default(
+                midnight_types::convert::IntoLedger::into_ledger(&test_seed()),
+                Some(&midnight_helpers::INITIAL_PARAMETERS),
+            );
+            let replay = replay_dust_events(
+                &SubscriptionClient::new(&url),
+                wallet,
+                0,
+                false,
+                None::<fn(&midnight_helpers::DustWallet<DefaultDB>, i64)>,
+                None,
+            )
+            .await
+            .expect("a ledger 9 replay skips ledger 8 events");
+            server.await.unwrap();
+
+            assert_eq!(
+                replay.last_id, 3,
+                "the skipped events still move the cursor"
+            );
+            assert!(replay.spend_nullifiers.is_empty());
+        }
+    }
+
+    /// The state files of a ledger 8 snapshot carry the same tags as those of
+    /// ledger 9, so only its metadata tells them apart. The pin read and the
+    /// load both refuse it, and the error names the directory to delete. The
+    /// ledger 9 snapshots on disk hold `"V9"`, and they must keep loading.
+    #[test]
+    fn a_ledger_8_snapshot_is_refused_with_the_directory_to_delete() {
+        let base = tempfile::TempDir::new().unwrap();
+        let address = "mn_addr_undeployed1wallet";
+        let network = Network::Undeployed.as_str();
+        let wallet_id = wallet_storage_id(address);
+        let dir = crate::storage::snapshot_path(base.path(), network, &wallet_id);
+        std::fs::create_dir_all(&dir).unwrap();
+        let metadata = |ledger_version: &str| {
+            format!(
+                r#"{{
+                    "generation": 1,
+                    {ledger_version}
+                    "zswap_event_id": 1,
+                    "dust_event_id": 1,
+                    "last_block_height": 0,
+                    "last_tx_id": null,
+                    "unshielded_utxos": []
+                }}"#
+            )
+        };
+
+        // A snapshot from before the SDK named the generation carries no
+        // field, and one from after carries `"V8"`.
+        for ledger_version in ["", r#""ledger_version": "V8","#] {
+            std::fs::write(dir.join("metadata.json"), metadata(ledger_version)).unwrap();
+            let pin_read = crate::storage::load_chain_pin(base.path(), network, &wallet_id)
+                .expect_err("a ledger 8 snapshot must not give its pin");
+            let load = crate::snapshot::load(base.path(), network, &wallet_id)
+                .err()
+                .expect("a ledger 8 snapshot must not load");
+            for err in [pin_read, load] {
+                assert!(
+                    matches!(&err, WalletError::Ledger8Snapshot { path } if *path == dir.display().to_string()),
+                    "{ledger_version:?}: {err}"
+                );
+            }
+        }
+
+        std::fs::write(
+            dir.join("metadata.json"),
+            metadata(r#""ledger_version": "V9","#),
+        )
+        .unwrap();
+        crate::storage::load_chain_pin(base.path(), network, &wallet_id)
+            .expect("a ledger 9 snapshot loads");
     }
 }

@@ -239,7 +239,7 @@ impl PendingReservations {
     /// before the chain time of its build. So after that expiry, a later build
     /// carries a later stamp when its context is as new as the wallet's chain
     /// view.
-    /// [`crate::state::Wallet::funding`] re-anchors the context of a funded build
+    /// [`crate::state::WalletState::funding`] re-anchors the context of a funded build
     /// on that view.
     ///
     /// Release each reservation once. Two builds at one chain time share a
