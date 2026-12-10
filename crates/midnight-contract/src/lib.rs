@@ -26,8 +26,8 @@ pub use midnight_types::{BlockHash, ExtrinsicHash, MidnightWallet};
 pub use call::ShieldedInputs;
 pub use constructor::Constructor;
 pub use contract::{
-    AsMidnightProvider, CallOutcome, ConnectBuilder, Contract, DeployBuilder, PendingCall,
-    PendingDeploy, Simulated,
+    AsMidnightProvider, CallOutcome, ConnectBuilder, Contract, DeployBuilder, FeeLessCall,
+    PendingCall, PendingDeploy, Simulated,
 };
 pub use error::{ContractError, KeyMismatch};
 // The events that a contract emitted, from the indexer.

@@ -116,6 +116,7 @@ midnight-core                    meta-crate; re-exports the public API
 | `TransactionRequest` | types | What to build: `shielded`, `unshielded`, `shielded_swap`, `register_dust`, `register_dust_to` or `sponsor`, adjusted with `without_fee`, `with_ttl` and `with_coin_selection`. `send_transaction` and `fill` take it. Not `Clone`. |
 | `PendingTx` / `TransactionReceipt` | provider | Watch handle over `submit_and_watch`; `get_receipt` waits for finality. It returns the `TransactionReceipt` only when the chain applied the transaction; a landed transaction that did not apply fails with `ProviderError::NotApplied`, and other failures carry a typed `SubmitError`. |
 | `PendingCall<T>` | contract | A submitted circuit call and its decoded result. `get_receipt()` waits with no SDK deadline and settles the private-state snapshot by the verdict. A drop leaves the snapshot `Pending`. |
+| `FeeLessCall` | contract | A circuit call with no Dust fee, from a call builder's `.without_fee()`: the transaction for the payer (`tx`), and the private state after the call's witnesses (`next_private_state`), for the caller to record after the payer's verdict. |
 | `Constructor` | contract | A contract's constructor as an `ir::Circuit`, the declarations it calls and the state it starts from. The generated `Contract::deploy` sets it, and the deploy runs it before any proof. |
 | `PendingDeploy<P>` | contract | Same as `PendingTx` for deploys, plus `into_contract()`. A wait fails with `TransactionFailed` when the deploy did not apply. `into_contract()` waits for the best block itself when no `get_receipt` ran, then reads the contract from the node at the block that applied the deploy. One deadline bounds the wait and the read. `get_receipt` settles the deploy's private-state snapshot as a call's wait does, and the best-block wait of `into_contract` leaves it `Pending`. |
 | `Prover` | provider | Where the provider proves: `Prover::local()` (the default) or `Prover::remote(url)`, an HTTP proof server (`/check` + `/prove`). Set with `with_prover`. `Prover::custom` takes any `midnight_helpers::ProofProvider` behind the `test-util` feature. |
@@ -162,7 +163,7 @@ Each build that the wallet funds runs one pipeline. The provider fills the trans
 
 Each node read of the provider, its connect included, ends within 10 s (60 s for a contract state read), and a read with no answer returns `ProviderError::Rpc`.
 
-A transfer request made `without_fee`, and a generated contract call's `.without_fee()`, give a fee-less `TxEnvelope`. That is the multi-party flow: the contributors fill fee-less and hand over their bytes (`TxEnvelope::into_bytes`), and one payer merges them with `merge_transactions` and sends the result with `TransactionRequest::sponsor`, which pays the fee. A `shielded_swap` half is always fee-less, because an unbalanced half cannot fund itself. `send_transaction` refuses a fee-less request before its fill, and `send_tx_envelope` and `prepare` refuse a fee-less envelope, because the node refuses them. See [`docs/wallet.md`](wallet.md). A contract call's `.without_fee()` records no private state, so it fails with `ContractError::UnrecordedPrivateState` when the call's witnesses change it. The refusal comes after the local run and before the fill reserves an input or makes a proof.
+A transfer request made `without_fee` gives a fee-less `TxEnvelope`, and a generated contract call's `.without_fee()` gives a `FeeLessCall` that holds one. That is the multi-party flow: the contributors fill fee-less and hand over their bytes (`TxEnvelope::into_bytes`), and one payer merges them with `merge_transactions` and sends the result with `TransactionRequest::sponsor`, which pays the fee. A `shielded_swap` half is always fee-less, because an unbalanced half cannot fund itself. `send_transaction` refuses a fee-less request before its fill, and `send_tx_envelope` and `prepare` refuse a fee-less envelope, because the node refuses them. See [`docs/wallet.md`](wallet.md). A contract call's `.without_fee()` records no private state. It returns the state after the call's witnesses in `FeeLessCall::next_private_state`, and the caller records it after the payer's verdict (see [`docs/private-state.md`](private-state.md#threading-through-a-circuit-call)).
 
 `with_network` takes a `Network` (via `impl Into<Network>`). Parse a name with `.parse::<Network>()?`, which refuses a name that is not safe in an address or in the storage path. See [`docs/wallet.md`](wallet.md#address-derivation) for the rule.
 
@@ -371,6 +372,7 @@ PendingCall::get_receipt → PendingTx::get_receipt         // no SDK deadline
 settle the result of the wait:
   ├─ Ok: confirm the snapshot, if the call recorded one
   └─ NotApplied (PartialSuccess or Failure): mark_failed that snapshot, then TransactionFailed
+                                              with the snapshot's state in next_private_state
   ↓
 CallOutcome<T> → caller
 ```

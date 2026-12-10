@@ -60,6 +60,7 @@ async fn a_call_with_a_short_ttl_lands() {
         .without_fee()
         .await
         .expect("build the call")
+        .tx
         .into_bytes();
     let after = chain_now(&provider).await;
 

@@ -2,7 +2,7 @@
 
 Some Compact contracts use **witnesses** that are themselves stateful: a counter the caller keeps secret, an unspent-note set, a running commitment opening. The witness value the circuit consumes on call _N+1_ depends on what happened on call _N_. That "between calls" data is the contract's **private state**: it never touches the chain, but it has to survive across calls and across process restarts.
 
-This document explains the private-state model on Midnight and how it's stored in this SDK as a per-transaction journal. `PendingCall::get_receipt` reconciles automatically against the chain's verdict: on a finalized `TxApplied` it confirms the snapshot, and on `PartialSuccess` / `Failure` it cascade-drops the snapshot via `mark_failed` so the next call's witness baseline is the last-known-good state. Manual `mark_failed` / `rollback_from` (which cascade through `depends_on`) remain available for a caller who learns out of band that a `Confirmed` snapshot should be reverted.
+This document explains the private-state model on Midnight and how it's stored in this SDK as a per-transaction journal. `PendingCall::get_receipt` reconciles automatically against the chain's verdict: on a finalized `TxApplied` it confirms the snapshot, and on `PartialSuccess` / `Failure` it cascade-drops the snapshot via `mark_failed` so the next call's witness baseline is the last-known-good state. A manual `mark_failed` (which cascades through `depends_on`) remains available for a caller who learns out of band that a `Confirmed` snapshot should be reverted.
 
 ## The model
 
@@ -58,7 +58,6 @@ pub trait PrivateStateProvider: Send + Sync {
 
     /// Drop a snapshot and every snapshot transitively depending on it.
     async fn mark_failed(&self, address: &str, extrinsic_hash: [u8; 32]) -> Result<(), PrivateStateError>;
-    async fn rollback_from(&self, address: &str, extrinsic_hash: [u8; 32]) -> Result<(), PrivateStateError>;
 
     /// Read the journal head, the next call's witness baseline.
     async fn head(&self, address: &str) -> Result<Option<Vec<u8>>, PrivateStateError>;
@@ -100,7 +99,7 @@ Every change to a journal, `forget` and `forget_all` included, holds an exclusiv
 
 On Unix, the store creates its directories with mode 0700 and its files with mode 0600, so no other local user can read the private state. An existing directory keeps its mode. Other platforms keep their default permissions.
 
-Snapshot filenames begin with a 020-padded nanosecond timestamp purely for human inspection (a directory listing reads in append-time order). The journal head is derived from the `dependsOn` graph: the head is the snapshot no other snapshot depends on. Filename order is not load-bearing, since an export/import round-trip rewrites timestamps. Snapshots carry the producing tx's `extrinsic_hash` plus a `dependsOn` link to the previous snapshot at that address; `mark_failed` / `rollback_from` walk that graph to cascade-drop dependents. Writes go to a `.tmp` sibling, which is synced to disk and `rename`d into place, and on Unix the directory is synced after the rename. So a crash or a power loss never leaves a half-written file.
+Snapshot filenames begin with a 020-padded nanosecond timestamp purely for human inspection (a directory listing reads in append-time order). The journal head is derived from the `dependsOn` graph: the head is the snapshot no other snapshot depends on. Filename order is not load-bearing, since an export/import round-trip rewrites timestamps. Snapshots carry the producing tx's `extrinsic_hash` plus a `dependsOn` link to the previous snapshot at that address; `mark_failed` walks that graph to cascade-drop dependents. Writes go to a `.tmp` sibling, which is synced to disk and `rename`d into place, and on Unix the directory is synced after the rename. So a crash or a power loss never leaves a half-written file.
 
 State is stored **plaintext at rest**. Encryption is applied on export, which is the secure-transport surface.
 
@@ -121,9 +120,17 @@ When a `PrivateStateProvider` is attached, a circuit call does the work around e
 5. **Wait.** `PendingCall::get_receipt` blocks until the chain has finalized the tx. The SDK sets no deadline on the wait, so the caller chooses one, for example with `tokio::time::timeout`. subxt can still end the watch (see the `PendingTx` docs). A `PendingCall` that the caller drops leaves the snapshot `Pending`, as after a `SubmissionWait`. A timeout drops it too. The recovery below is the same.
 
    Past finality the block can't be reorged out under honest-majority assumptions. The wait derives the verdict from the `Midnight` pallet's outcome events (`TxApplied` / `TxPartialSuccess`) or `System::ExtrinsicFailed`. It returns the `TransactionReceipt` for `TxApplied`, and fails with `ProviderError::NotApplied` for the other verdicts (step 6). On timeout or any other wait error the pending snapshot is **left on disk**: cancelling the wait does not retract the tx from the mempool (per `PendingTx` docs), so the tx may still land. Such a failed wait surfaces as `ContractError::SubmissionWait`, which carries the `transaction_hash` (the ledger's identity for the tx), the `extrinsic_hash` (the key of the snapshot) and the `SubmitError` of the failed wait as typed fields, so the caller can match its kind (`Invalid` means definitively rejected, safe to `mark_failed`; `Dropped` / `NodeError` / `WatchStream` mean the tx's fate is unknown; `VerdictFetch` means the tx is in a block but its outcome events couldn't be read, so only the verdict is unknown). A caller's own timeout drops the `PendingCall`, so it reads the hashes before the wait. Either way the tx can still land until its TTL passes. The SDK has no lookup of a tx by hash, so the caller finds the fate on the chain with the check that the `SubmissionWait` docs describe: a finalized block whose `Midnight::TxApplied` event names the `transaction_hash` applied the tx. The caller then calls `confirm` (it applied) or `mark_failed` (it did not) with the `extrinsic_hash`.
-6. **Settle.** `PendingCall::get_receipt` does the confirm or the `mark_failed` before it returns. `TxApplied`: promote the snapshot to `Confirmed` with the block hash (and `None` block_height; the model doesn't depend on the height for correctness). `NotApplied` (`PartialSuccess` or `Failure`): cascade-drop the Pending snapshot via `mark_failed` and return `ContractError::TransactionFailed(NotApplied)` so the caller knows the chain didn't advance. `NotApplied` is a typed enum, not a string, so callers match on the variant. Each variant wraps the `TransactionReceipt`.
+6. **Settle.** `PendingCall::get_receipt` does the confirm or the `mark_failed` before it returns. `TxApplied`: promote the snapshot to `Confirmed` with the block hash (and `None` block_height; the model doesn't depend on the height for correctness). `NotApplied` (`PartialSuccess` or `Failure`): cascade-drop the Pending snapshot via `mark_failed` and return `ContractError::TransactionFailed` so the caller knows the chain didn't advance. Its `not_applied` field is a typed `NotApplied` enum, not a string, so callers match on the variant. Each variant wraps the `TransactionReceipt`. Its `next_private_state` field holds the state of the dropped snapshot. A partial success applied the guaranteed part of the call, so that state can be the only record of a value that the witnesses gave to that part, such as a one-time secret.
 
-The fee-less call of a call builder, `.without_fee()`, records no snapshot. So after step 2 it refuses a call whose witnesses change the private state, with `ContractError::UnrecordedPrivateState`. The refusal comes before the fill, so the call reserves no input and makes no proof. A call that leaves the state as it was builds as usual. Submit a call that changes the state with `.send()`.
+The fee-less call of a call builder, `.without_fee()`, records no snapshot, because the SDK does not see the verdict of a transaction that another party submits. It returns a `FeeLessCall`: the transaction (`tx`), and the state after step 2 (`next_private_state`), which is `None` when the witnesses left the state as it was. The caller records the state after the payer's verdict. When the payer's transaction applied, append the state on the journal head, keyed by the extrinsic hash of the payer's receipt, then confirm it:
+
+```rust,ignore
+let parent = store.head_extrinsic(contract.address()).await?;
+store.append_pending(contract.address(), receipt.extrinsic_hash.0, parent, &next).await?;
+store.confirm(contract.address(), receipt.extrinsic_hash.0, None, receipt.block_hash.0).await?;
+```
+
+Until the caller records it, the next call on the contract starts from the state before the fee-less call. [`examples/combine-and-sponsor`](../examples/combine-and-sponsor) shows the flow.
 
 The generated witness adapter writes the buffer only when the `serde_json` encoding of the state changes, and an empty buffer counts as the encoding of `Default`. So a call whose witnesses only read the state records no snapshot. A `PrivateState` with a `HashMap` can encode in another key order with no change of value, which reads as a change. Prefer an ordered map, such as a `BTreeMap`.
 
@@ -171,7 +178,7 @@ impl my_contract::Witnesses for MyWitnesses {
 }
 ```
 
-The store holds no state for the contract until a `.send()` call runs a witness that changes the state. That call records the state as its snapshot. `.without_fee()` refuses a call that changes the state (see [Threading through a circuit call](#threading-through-a-circuit-call)).
+The store holds no state for the contract until a `.send()` call runs a witness that changes the state. That call records the state as its snapshot. A `.without_fee()` call records nothing: its caller records the state after the payer's verdict (see [Threading through a circuit call](#threading-through-a-circuit-call)).
 
 ### Two private states on one contract
 
@@ -185,13 +192,13 @@ The SDK reads the `Midnight` pallet's outcome events for the extrinsic and expos
 - `Midnight::TxPartialSuccess` ↔ `NotApplied::PartialSuccess`: guaranteed phase committed, at least one fallible segment failed.
 - No `Midnight` outcome event and `System::ExtrinsicFailed` ↔ `NotApplied::Failure`: the dispatch errored entirely.
 
-A contract call builds a tx with one fallible segment that can fail (one contract call per submission), so `PartialSuccess` unambiguously means the contract action did not apply. Its Dust fee intent is a second fallible segment, but that segment holds nothing that the fallible phase can refuse. The Pending snapshot is dropped via `mark_failed` and the call returns `ContractError::TransactionFailed(NotApplied)`, whose variant tells a partial success from a failure. Callers that learn out of band that a tx in `Confirmed` state should be reverted can still invoke `mark_failed` manually.
+A contract call builds a tx with one fallible segment that can fail (one contract call per submission), so `PartialSuccess` unambiguously means the contract action did not apply. Its Dust fee intent is a second fallible segment, but that segment holds nothing that the fallible phase can refuse. The Pending snapshot is dropped via `mark_failed` and the call returns `ContractError::TransactionFailed`. Its `not_applied` variant tells a partial success from a failure, and its `next_private_state` holds the state of the dropped snapshot. Callers that learn out of band that a tx in `Confirmed` state should be reverted can still invoke `mark_failed` manually.
 
 ## Recovery and rollback
 
 The journal model naturally supports two recovery flavors:
 
-- **User-initiated rollback.** `PrivateStateProvider::rollback_from(address, extrinsic_hash)` drops a snapshot and every snapshot that transitively depends on it. Use when an application discovers a tx didn't actually apply, or when reverting to a known-good point for debugging.
+- **User-initiated rollback.** `PrivateStateProvider::mark_failed(address, extrinsic_hash)` drops a snapshot and every snapshot that transitively depends on it. Use when an application discovers a tx didn't actually apply, or when reverting to a known-good point for debugging.
 - **Chain-driven recovery (lazy).** A future call into the contract should verify the most recent confirmed snapshots are still in the canonical chain: query the node for each snapshot's `block_hash`; if the node doesn't know it, the block was reorged out and that snapshot (plus its dependents) gets `mark_failed`ed. This automatic check is not yet wired into the call path; the trait surface supports it.
 
 ## Termination hazard

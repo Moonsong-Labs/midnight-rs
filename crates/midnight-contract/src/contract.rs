@@ -78,6 +78,31 @@ pub struct Simulated<T, L> {
     pub events: Vec<crate::runtime::VersionedLogItem<InMemoryDB>>,
 }
 
+/// A circuit call proven and signed with no Dust fee, for another wallet to
+/// pay.
+///
+/// The `without_fee` method of a generated call builder returns it. The SDK
+/// records no private-state snapshot for it, because the SDK does not see the
+/// verdict of a transaction that another party submits.
+#[derive(Debug)]
+pub struct FeeLessCall {
+    /// The transaction. A send refuses it. Hand its bytes
+    /// ([`TxEnvelope::into_bytes`]) to the payer, who completes them with
+    /// `TransactionRequest::sponsor`. A drop hands back the wallet inputs
+    /// that it reserved.
+    pub tx: TxEnvelope,
+    /// The private state after the call's witnesses, in the encoding of the
+    /// journal. `None` when the witnesses left it as it was.
+    ///
+    /// Record it when the payer's transaction applied: append it with
+    /// [`PrivateStateProvider::append_pending`] on the journal head, keyed by
+    /// the extrinsic hash of the payer's receipt, then
+    /// [`PrivateStateProvider::confirm`] it with the receipt's block hash.
+    /// Until then, the next call on the contract starts from the state before
+    /// this call.
+    pub next_private_state: Option<Vec<u8>>,
+}
+
 /// A circuit call that ran locally, before the build of its transaction
 /// reserves an input or makes a proof.
 struct RanCall {
@@ -121,6 +146,14 @@ impl PrivateStateChange {
     fn changed(&self) -> bool {
         self.after != self.baseline
     }
+}
+
+/// The `Pending` snapshot that a call or a deploy recorded, and the store that
+/// holds it.
+struct PendingSnapshot {
+    store: Arc<dyn PrivateStateProvider>,
+    /// The private state that the snapshot holds.
+    state: Vec<u8>,
 }
 
 /// Refuse to build a call for a contract with witnesses when no private-state
@@ -174,21 +207,25 @@ fn missing_zk_config() -> ContractError {
 /// [`TransactionReceipt`] when the chain applied it, and an error when it did
 /// not.
 ///
-/// `store` holds the call's pending snapshot under `extrinsic_hash`, or is
-/// `None` when the call recorded none. [`settle_snapshot`] settles it. A wait
-/// that fails with a
+/// `snapshot` is the call's pending snapshot under `extrinsic_hash`, or `None`
+/// when the call recorded none. [`settle_snapshot`] settles it. A call that
+/// the chain did not apply returns the snapshot's state on
+/// [`ContractError::TransactionFailed`]. A wait that fails with a
 /// [`SubmitError`](midnight_provider::SubmitError), the only other failure of
 /// [`PendingTx::get_receipt`], returns [`ContractError::SubmissionWait`] and
 /// keeps the snapshot for the caller to reconcile (see that variant).
 async fn settle_call(
-    store: Option<&dyn PrivateStateProvider>,
+    snapshot: Option<PendingSnapshot>,
     address: &str,
     extrinsic_hash: ExtrinsicHash,
     transaction_hash: TransactionHash,
     waited: Result<TransactionReceipt, ProviderError>,
 ) -> Result<TransactionReceipt, ContractError> {
-    if let Some(store) = store {
-        settle_snapshot(store, address, extrinsic_hash, waited.as_ref()).await?;
+    let snapshot_written = snapshot.is_some();
+    let mut next_private_state = None;
+    if let Some(PendingSnapshot { store, state }) = snapshot {
+        settle_snapshot(&*store, address, extrinsic_hash, waited.as_ref()).await?;
+        next_private_state = Some(state);
     }
     match waited {
         Ok(applied) => Ok(applied),
@@ -196,7 +233,11 @@ async fn settle_call(
             transaction_hash,
             extrinsic_hash,
             source,
-            snapshot_written: store.is_some(),
+            snapshot_written,
+        }),
+        Err(ProviderError::NotApplied(not_applied)) => Err(ContractError::TransactionFailed {
+            not_applied: *not_applied,
+            next_private_state,
         }),
         Err(other) => Err(other.into()),
     }
@@ -205,7 +246,7 @@ async fn settle_call(
 /// Record the `Pending` snapshot of a call or a deploy when its private state
 /// changed, then submit the transaction.
 ///
-/// Returns the submitted transaction, and `store` when it holds the snapshot.
+/// Returns the submitted transaction, and the snapshot when it recorded one.
 /// A failed record drops `prepared`, which hands its inputs back, before it
 /// returns.
 async fn record_and_submit(
@@ -213,7 +254,7 @@ async fn record_and_submit(
     prepared: PreparedTx,
     private_state: PrivateStateChange,
     store: Option<Arc<dyn PrivateStateProvider>>,
-) -> Result<(PendingTx, Option<Arc<dyn PrivateStateProvider>>), ContractError> {
+) -> Result<(PendingTx, Option<PendingSnapshot>), ContractError> {
     let extrinsic_hash = prepared.extrinsic_hash();
     let transaction_hash = prepared.transaction_hash();
     // Without a snapshot (no store, or the witnesses left the state
@@ -260,7 +301,13 @@ async fn record_and_submit(
         }
         Err(other) => return Err(other.into()),
     };
-    Ok((pending, store.filter(|_| pending_snapshot_written)))
+    let snapshot = store
+        .filter(|_| pending_snapshot_written)
+        .map(|store| PendingSnapshot {
+            store,
+            state: private_state.after,
+        });
+    Ok((pending, snapshot))
 }
 
 /// Settle the `Pending` snapshot under `extrinsic_hash` from the result of a
@@ -308,9 +355,8 @@ pub struct PendingCall<T> {
     value: T,
     events: Vec<crate::runtime::VersionedLogItem<InMemoryDB>>,
     address: String,
-    /// The store that holds the call's `Pending` snapshot, or `None` when the
-    /// call recorded none.
-    snapshot_store: Option<Arc<dyn PrivateStateProvider>>,
+    /// The call's `Pending` snapshot, or `None` when the call recorded none.
+    snapshot: Option<PendingSnapshot>,
 }
 
 impl<T> PendingCall<T> {
@@ -342,7 +388,8 @@ impl<T> PendingCall<T> {
     /// - [`ContractError::SubmissionWait`] when the wait fails with no verdict.
     ///   The snapshot stays `Pending`.
     /// - [`ContractError::TransactionFailed`] when the chain did not apply the
-    ///   call.
+    ///   call. Its `next_private_state` holds the state of the dropped
+    ///   snapshot.
     /// - [`ContractError::PrivateState`] when the store cannot confirm or drop
     ///   the snapshot.
     pub async fn get_receipt(self) -> Result<CallOutcome<T>, ContractError> {
@@ -351,19 +398,13 @@ impl<T> PendingCall<T> {
             value,
             events,
             address,
-            snapshot_store,
+            snapshot,
         } = self;
         let extrinsic_hash = pending.extrinsic_hash();
         let transaction_hash = pending.transaction_hash();
         let waited = pending.get_receipt().await;
-        let receipt = settle_call(
-            snapshot_store.as_deref(),
-            &address,
-            extrinsic_hash,
-            transaction_hash,
-            waited,
-        )
-        .await?;
+        let receipt =
+            settle_call(snapshot, &address, extrinsic_hash, transaction_hash, waited).await?;
         Ok(CallOutcome {
             value,
             extrinsic_hash,
@@ -380,7 +421,7 @@ impl<T: std::fmt::Debug> std::fmt::Debug for PendingCall<T> {
             .field("address", &self.address)
             .field("pending", &self.pending)
             .field("value", &self.value)
-            .field("snapshot_written", &self.snapshot_store.is_some())
+            .field("snapshot_written", &self.snapshot.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -750,7 +791,7 @@ where
             after: private_state,
             depends_on: None,
         };
-        let (pending, snapshot_store) =
+        let (pending, snapshot) =
             record_and_submit(&address, prepared, private_state, store).await?;
 
         Ok(PendingDeploy {
@@ -760,7 +801,7 @@ where
             provider: self.provider,
             deploy_timeout: self.deploy_timeout,
             declares_witnesses: self.declares_witnesses,
-            snapshot_store,
+            snapshot_store: snapshot.map(|snapshot| snapshot.store),
         })
     }
 }
@@ -1268,26 +1309,22 @@ impl<P> Contract<P> {
     /// Fill, fund, prove and sign a circuit call with no Dust fee, for another
     /// wallet to pay. Send nothing.
     ///
-    /// A send refuses the result. Read its bytes with
+    /// A send refuses the transaction. Read its bytes with
     /// [`TxEnvelope::into_bytes`] and hand them to the payer, who completes
     /// them with `TransactionRequest::sponsor`, alone or after a
     /// [`merge_transactions`](midnight_provider::merge_transactions) with
     /// other transactions.
     ///
-    /// A fee-less call records no private-state snapshot. So it refuses a
-    /// call whose witnesses change the private state, after the local run of
-    /// the circuit and before the build. A call that leaves the private state
-    /// as it was, or a contract with no witnesses, builds as usual. The build
+    /// The call records no private-state snapshot. When the witnesses change
+    /// the private state, [`FeeLessCall::next_private_state`] holds the new
+    /// state, for the caller to record after the payer's verdict. The build
     /// reserves the wallet inputs that the transaction spends, as
-    /// [`Self::send_call_with`] does. A drop of the result hands them back. Its
-    /// bytes keep them reserved until a sync sees the chain spend them, or
-    /// until their TTL passes.
+    /// [`Self::send_call_with`] does. A drop of the transaction hands them
+    /// back. Its bytes keep them reserved until a sync sees the chain spend
+    /// them, or until their TTL passes.
     ///
     /// # Errors
     ///
-    /// - [`ContractError::UnrecordedPrivateState`] when the witnesses change
-    ///   the private state. The call reserves no input and makes no proof.
-    ///   Submit the call with [`Self::send_call_with`].
     /// - [`ContractError::InvalidContractAddress`] when the handle's contract
     ///   address does not parse.
     /// - [`ContractError::Construction`] when the contract declares witnesses
@@ -1326,7 +1363,7 @@ impl<P> Contract<P> {
         coin_encryption_keys: &[crate::ShieldedRecipient],
         shielded: crate::call::ShieldedInputs,
         ttl: Option<Duration>,
-    ) -> Result<TxEnvelope, ContractError>
+    ) -> Result<FeeLessCall, ContractError>
     where
         P: AsMidnightProvider,
         P::Wallet: MidnightWallet,
@@ -1359,7 +1396,7 @@ impl<P> Contract<P> {
         coin_encryption_keys: &[crate::ShieldedRecipient],
         shielded: crate::call::ShieldedInputs,
         ttl: Option<Duration>,
-    ) -> Result<TxEnvelope, ContractError>
+    ) -> Result<FeeLessCall, ContractError>
     where
         P: AsMidnightProvider,
         P::Wallet: MidnightWallet,
@@ -1376,11 +1413,6 @@ impl<P> Contract<P> {
             store.as_deref(),
         ))
         .await?;
-        if ran.private_state.changed() {
-            return Err(ContractError::UnrecordedPrivateState {
-                address: self.address.clone(),
-            });
-        }
 
         let (built, _result) = Box::pin(self.build_call(
             ran,
@@ -1393,7 +1425,14 @@ impl<P> Contract<P> {
             false,
         ))
         .await?;
-        Ok(built.transaction)
+        let BuiltCall {
+            transaction,
+            private_state,
+        } = built;
+        Ok(FeeLessCall {
+            tx: transaction,
+            next_private_state: private_state.changed().then_some(private_state.after),
+        })
     }
 
     /// The head of the contract's private-state journal, which the witnesses
@@ -1653,7 +1692,7 @@ impl<P> Contract<P> {
             }
         };
 
-        let (pending, snapshot_store) = Box::pin(record_and_submit(
+        let (pending, snapshot) = Box::pin(record_and_submit(
             &self.address,
             prepared,
             private_state,
@@ -1665,7 +1704,7 @@ impl<P> Contract<P> {
             value,
             events,
             address: self.address.clone(),
-            snapshot_store,
+            snapshot,
         })
     }
 }
@@ -1676,16 +1715,19 @@ mod tests {
 
     const CALL_ADDRESS: &str = "0200aa";
     const LAST_GOOD: [u8; 32] = [9; 32];
+    /// The private state that the call's witnesses computed.
+    const CALL_STATE: &[u8] = b"after";
 
-    /// A call, and a store whose journal holds the call's pending snapshot on
-    /// top of the snapshot `LAST_GOOD`.
+    /// A call, a store whose journal holds the call's pending snapshot on top
+    /// of the snapshot `LAST_GOOD`, and that pending snapshot.
     async fn landed_call() -> (
         tempfile::TempDir,
-        midnight_provider::FsPrivateStateProvider,
+        Arc<midnight_provider::FsPrivateStateProvider>,
+        PendingSnapshot,
         TransactionReceipt,
     ) {
         let dir = tempfile::TempDir::new().unwrap();
-        let store = midnight_provider::FsPrivateStateProvider::new(dir.path());
+        let store = Arc::new(midnight_provider::FsPrivateStateProvider::new(dir.path()));
         let call = TransactionReceipt {
             block_hash: BlockHash::repeat_byte(1),
             extrinsic_hash: ExtrinsicHash::repeat_byte(2),
@@ -1700,19 +1742,23 @@ mod tests {
                 CALL_ADDRESS,
                 call.extrinsic_hash.0,
                 Some(LAST_GOOD),
-                b"after",
+                CALL_STATE,
             )
             .await
             .unwrap();
-        (dir, store, call)
+        let snapshot = PendingSnapshot {
+            store: store.clone(),
+            state: CALL_STATE.to_vec(),
+        };
+        (dir, store, snapshot, call)
     }
 
     #[tokio::test]
     async fn an_applied_call_confirms_its_snapshot_in_its_block() {
-        let (_dir, store, call) = landed_call().await;
+        let (_dir, store, snapshot, call) = landed_call().await;
 
         settle_call(
-            Some(&store),
+            Some(snapshot),
             CALL_ADDRESS,
             call.extrinsic_hash,
             call.transaction_hash,
@@ -1739,13 +1785,17 @@ mod tests {
     /// reports it as an error, so an arm that takes every wait error for an
     /// unknown fate keeps the orphan too. A `From<ProviderError>` that sends
     /// `NotApplied` to `ContractError::Provider` fails the variant check.
+    ///
+    /// A partial success applied the guaranteed part of the call, so the
+    /// error hands back the state that the witnesses computed. An arm that
+    /// sends `NotApplied` through `From<ProviderError>` loses that state.
     #[tokio::test]
     async fn a_call_that_did_not_apply_leaves_the_last_good_snapshot_as_head() {
-        let (_dir, store, call) = landed_call().await;
-        let waited = Err(midnight_provider::NotApplied::Failure(call).into());
+        let (_dir, store, snapshot, call) = landed_call().await;
+        let waited = Err(midnight_provider::NotApplied::PartialSuccess(call).into());
 
         let err = settle_call(
-            Some(&store),
+            Some(snapshot),
             CALL_ADDRESS,
             call.extrinsic_hash,
             call.transaction_hash,
@@ -1754,10 +1804,17 @@ mod tests {
         .await
         .expect_err("a call the chain did not apply must fail");
 
-        assert!(
-            matches!(err, ContractError::TransactionFailed(_)),
-            "got {err:?}"
-        );
+        match err {
+            ContractError::TransactionFailed {
+                not_applied: midnight_provider::NotApplied::PartialSuccess(_),
+                next_private_state,
+            } => assert_eq!(
+                next_private_state.as_deref(),
+                Some(CALL_STATE),
+                "the error must hand back the state that the call computed"
+            ),
+            other => panic!("expected TransactionFailed, got {other:?}"),
+        }
         assert_eq!(
             store.head_extrinsic(CALL_ADDRESS).await.unwrap(),
             Some(LAST_GOOD)
@@ -1769,7 +1826,7 @@ mod tests {
     /// still land. An arm that drops the snapshot on every wait error loses it.
     #[tokio::test]
     async fn a_call_of_unknown_fate_keeps_its_pending_snapshot() {
-        let (_dir, store, call) = landed_call().await;
+        let (_dir, store, snapshot, call) = landed_call().await;
         let waited = Err(ProviderError::Submission(
             midnight_provider::SubmitError::Dropped {
                 message: "pool full".into(),
@@ -1777,7 +1834,7 @@ mod tests {
         ));
 
         let err = settle_call(
-            Some(&store),
+            Some(snapshot),
             CALL_ADDRESS,
             call.extrinsic_hash,
             call.transaction_hash,

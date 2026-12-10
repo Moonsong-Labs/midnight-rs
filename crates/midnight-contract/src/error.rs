@@ -149,7 +149,7 @@ pub enum ContractError {
     },
 
     /// The transaction landed in a block, but the chain did not apply it.
-    /// The variant of the wrapped [`NotApplied`] tells the two cases apart:
+    /// The variant of `not_applied` tells the two cases apart:
     /// [`NotApplied::PartialSuccess`] (the guaranteed phase committed, at least
     /// one fallible segment failed) and [`NotApplied::Failure`] (the dispatch
     /// errored entirely, so no phase ran). Each variant holds the
@@ -163,8 +163,20 @@ pub enum ContractError {
     /// before it returns this error.
     ///
     /// [`SubmissionWait`]: ContractError::SubmissionWait
-    #[error(transparent)]
-    TransactionFailed(#[from] NotApplied),
+    #[error("{not_applied}")]
+    TransactionFailed {
+        /// The verdict of the chain.
+        not_applied: NotApplied,
+        /// The private state that the call's witnesses computed, from the
+        /// snapshot that `get_receipt` dropped. `None` for a deploy, and for
+        /// a call that recorded no snapshot.
+        ///
+        /// The journal head stays at the state before the call. A partial
+        /// success applied the guaranteed part of the call, so this state can
+        /// be the only record of a value that the witnesses gave to that
+        /// part, such as a one-time secret.
+        next_private_state: Option<Vec<u8>>,
+    },
 
     /// A deploy did not complete before the deploy deadline.
     ///
@@ -230,22 +242,6 @@ pub enum ContractError {
         extrinsic_hash: ExtrinsicHash,
         /// The private-state store error that prevented the snapshot.
         source: midnight_provider::PrivateStateError,
-    },
-
-    /// A fee-less call ran witnesses that change the contract's private
-    /// state, and a fee-less call has no way to record the new state.
-    ///
-    /// The generated `.without_fee()` gives this error after the local run of
-    /// the circuit. The call reserves no input, makes no proof, and writes no
-    /// private-state snapshot. Submit the call with `.send()`, which records
-    /// the new state.
-    #[error(
-        "the witnesses of this call change the private state of contract {address}, and a \
-         fee-less call does not record it: submit the call with `.send()`"
-    )]
-    UnrecordedPrivateState {
-        /// The address of the contract whose private state the call changes.
-        address: String,
     },
 
     /// The contract state holds no verifier key equal to the circuit's local
@@ -315,7 +311,10 @@ impl std::fmt::Display for KeyMismatch {
 impl From<ProviderError> for ContractError {
     fn from(error: ProviderError) -> Self {
         match error {
-            ProviderError::NotApplied(not_applied) => Self::TransactionFailed(*not_applied),
+            ProviderError::NotApplied(not_applied) => Self::TransactionFailed {
+                not_applied: *not_applied,
+                next_private_state: None,
+            },
             other => Self::Provider(other),
         }
     }

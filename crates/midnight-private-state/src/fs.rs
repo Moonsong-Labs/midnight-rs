@@ -21,8 +21,8 @@
 //! append-time order). The journal head is found by walking the `dependsOn`
 //! graph (the leaf snapshot is the one nothing else depends on), not by
 //! filename, so `head` stays correct after `import_private_states` rewrites
-//! filenames with new timestamps. `mark_failed` / `rollback_from` likewise
-//! walk the graph to cascade through dependents.
+//! filenames with new timestamps. `mark_failed` likewise walks the graph to
+//! cascade through dependents.
 //!
 //! Writes go to a `.tmp` sibling, which is synced to disk and `rename`d into
 //! place, and on Unix the directory is synced after the rename. So a crash or
@@ -394,7 +394,8 @@ impl PrivateStateProvider for FsPrivateStateProvider {
         address: &str,
         extrinsic_hash: [u8; 32],
     ) -> Result<(), PrivateStateError> {
-        self.rollback_from(address, extrinsic_hash).await?;
+        let _journal_guard = self.lock_address(address).await;
+        self.with_journal_lock(|| cascade_drop(self, address, &hex::encode(extrinsic_hash)))?;
         debug!(address, extrinsic_hash = %hex::encode(extrinsic_hash), "marked snapshot failed");
         Ok(())
     }
@@ -408,15 +409,6 @@ impl PrivateStateProvider for FsPrivateStateProvider {
                 .map(|(_, s)| s)
                 .collect(),
         ))
-    }
-
-    async fn rollback_from(
-        &self,
-        address: &str,
-        extrinsic_hash: [u8; 32],
-    ) -> Result<(), PrivateStateError> {
-        let _journal_guard = self.lock_address(address).await;
-        self.with_journal_lock(|| cascade_drop(self, address, &hex::encode(extrinsic_hash)))
     }
 
     /// Both fields come from a single `head_snapshot` call so a concurrent
@@ -484,7 +476,7 @@ impl PrivateStateProvider for FsPrivateStateProvider {
 ///     unreachable from any root; detected via topo-sort reachability).
 ///
 /// In every error case the caller can't safely pick a witness baseline.
-/// Resolve via `rollback_from` / `mark_failed` until the journal is
+/// Resolve via `mark_failed` until the journal is
 /// single-leafed and fully reachable again.
 fn find_leaf(snapshots: Vec<Snapshot>) -> Result<Option<Snapshot>, PrivateStateError> {
     if snapshots.is_empty() {
@@ -513,7 +505,7 @@ fn find_leaf(snapshots: Vec<Snapshot>) -> Result<Option<Snapshot>, PrivateStateE
         hashes.sort();
         return Err(PrivateStateError::InvalidFormat(format!(
             "malformed journal: {} leaves (branching); resolve via \
-             rollback_from / mark_failed. leaves=[{}]",
+             mark_failed. leaves=[{}]",
             hashes.len(),
             hashes.join(", ")
         )));
@@ -563,7 +555,7 @@ fn find_leaf(snapshots: Vec<Snapshot>) -> Result<Option<Snapshot>, PrivateStateE
         };
         return Err(PrivateStateError::InvalidFormat(format!(
             "malformed journal: {} unreachable snapshot(s); {reason}. \
-             Resolve via rollback_from / mark_failed. unreachable=[{}]",
+             Resolve via mark_failed. unreachable=[{}]",
             total - reachable.len(),
             orphans.join(", ")
         )));
