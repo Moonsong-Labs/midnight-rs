@@ -18,6 +18,7 @@ use midnight_helpers::{
     ShieldedTokenType, ShieldedWallet, Signature, SignatureVerifyingKey, Sp, SplittableRng,
     StandardTransactionInfo, StdRng, Timestamp, TokenType, Transaction, UnprovenIntent,
     UnshieldedOffer, UnshieldedTokenType, UserAddress, UtxoOutput, UtxoSpend, WalletState,
+    WellFormedStrictness,
 };
 
 use super::convert::{IntoLedger, IntoSdk};
@@ -301,6 +302,46 @@ impl PreparedTransfer {
                 reserved_at: self.reserved_at,
             })
             .collect()
+    }
+
+    /// Refuse the transaction when the ledger finds it malformed, before its
+    /// proof.
+    ///
+    /// The ledger checks it as midnight-js checks a call: on a blank ledger
+    /// with the network and the parameters of the build context, at
+    /// [`Self::reserved_at`]. With no proof, signature or fee yet, the check
+    /// reads the TTLs, the normal form of the offers and the intents, the
+    /// claims of each transcript against the offers, and the order of the
+    /// calls.
+    ///
+    /// # Errors
+    ///
+    /// [`WalletError::Transfer`] with the ledger's reason.
+    pub(crate) fn refuse_malformed(&self) -> Result<(), WalletError> {
+        let (network_id, parameters) = self
+            .tx_info
+            .context
+            .with_ledger_state(|ls| (ls.network_id.clone(), ls.parameters.clone()));
+        let blank = LedgerState {
+            parameters,
+            ..LedgerState::new(network_id)
+        };
+        // The proofs, the signatures and the Dust fee come later, and they
+        // change the size of the transaction.
+        let mut strictness = WellFormedStrictness::default();
+        strictness.enforce_balancing = false;
+        strictness.verify_native_proofs = false;
+        strictness.verify_contract_proofs = false;
+        strictness.verify_signatures = false;
+        strictness.enforce_limits = false;
+        self.tx
+            .well_formed(&blank, strictness, self.reserved_at)
+            .map(drop)
+            .map_err(|e| {
+                WalletError::Transfer(format!(
+                    "the ledger refuses the transaction before its proof: {e}"
+                ))
+            })
     }
 
     /// Prove the transaction and seal it. The slowest step in a build, and it
@@ -1993,6 +2034,104 @@ mod tests {
         };
         let prepared = prepare_no_validate(*tx_info, None, ttl).await.unwrap();
         assert_eq!(prepared.expires_at(), Timestamp::from_secs(2_300));
+    }
+
+    /// The node refuses a call that the ledger finds malformed, so a fill
+    /// that proved it first would pay for a proof that cannot land. An
+    /// intent at the guaranteed segment is malformed.
+    #[tokio::test]
+    async fn a_contract_part_that_the_ledger_refuses_is_never_proven() {
+        use crate::build::{ContractPart, fill};
+
+        let context = context_at(1_000, 2_000);
+        let prover = Arc::new(TtlRecorder::default());
+        let mut tx_info =
+            StandardTransactionInfo::new_from_context(context.clone(), prover.clone(), None);
+        tx_info.add_intent(
+            Segment::Guaranteed.into(),
+            Box::new(midnight_helpers::IntentInfo::<DefaultDB, BuildContext> {
+                guaranteed_unshielded_offer: None,
+                fallible_unshielded_offer: None,
+                actions: Vec::new(),
+            }),
+        );
+        let part = ContractPart::Covered {
+            tx_info: Box::new(tx_info),
+            pins: Vec::new(),
+        };
+
+        let refused = fill(
+            TransactionRequest::contract(part),
+            std::future::ready(Ok::<_, WalletError>(context)),
+            prover.clone(),
+        )
+        .await;
+        assert!(
+            matches!(refused, Err(WalletError::Transfer(_))),
+            "{refused:?}"
+        );
+        assert!(prover.0.lock().unwrap().is_empty());
+    }
+
+    /// An unproven call of one circuit, at the longest TTL of `context`.
+    /// Its transcript claims that the contract receives `receives`, a coin
+    /// that no offer of the transaction carries.
+    fn unproven_call(
+        context: &BuildContext,
+        receives: Option<midnight_helpers::coin_structure::coin::Commitment>,
+    ) -> UnprovenTx {
+        use midnight_helpers::SeedableRng;
+        let mut effects = midnight_helpers::ContractEffects::<DefaultDB>::default();
+        if let Some(coin) = receives {
+            effects.claimed_shielded_receives = effects.claimed_shielded_receives.insert(coin);
+        }
+        let call = midnight_helpers::ContractCallPrototype {
+            address: midnight_helpers::ContractAddress::default(),
+            entry_point: b"go".as_slice().into(),
+            op: midnight_helpers::ContractOperation::new(None, None),
+            guaranteed_public_transcript: Some(midnight_helpers::Transcript {
+                gas: midnight_helpers::RunningCost::default(),
+                effects,
+                program: Vec::new().into(),
+                version: None,
+            }),
+            fallible_public_transcript: None,
+            private_transcript_outputs: Vec::new(),
+            input: ().into(),
+            output: ().into(),
+            communication_commitment_rand: 0u8.into(),
+            key_location: midnight_helpers::KeyLocation(std::borrow::Cow::Borrowed("go")),
+        };
+        let intent: UnprovenIntent<DefaultDB> =
+            Intent::empty(&mut StdRng::seed_from_u64(7), longest_ttl(context))
+                .add_call::<ProofPreimage>(call);
+        Transaction::from_intents("undeployed", HashMapStorage::new().insert(1, intent))
+    }
+
+    /// A call whose transcript claims a coin that no offer carries is refused
+    /// with the ledger's reason. The same call without the claim passes. A
+    /// check at the block time or at the wall clock would refuse its TTL,
+    /// and a check that verifies proofs or the fee would refuse a call on
+    /// the blank ledger, which holds no contract and no Dust.
+    #[test]
+    fn the_ledger_refuses_a_call_that_claims_a_coin_no_offer_carries() {
+        let context = context_at(1_000, 2_000);
+        let prepared = |receives| prepared_on(&context, unproven_call(&context, receives));
+
+        prepared(None)
+            .refuse_malformed()
+            .expect("a well-formed call passes");
+        let coin = midnight_helpers::coin_structure::coin::Commitment(
+            midnight_helpers::HashOutput([1; 32]),
+        );
+        let refused = prepared(Some(coin)).refuse_malformed();
+        assert!(
+            matches!(
+                &refused,
+                Err(WalletError::Transfer(reason)) if reason.contains("claimed_shielded_receives")
+            ),
+            "{refused:?}"
+        );
     }
 
     /// A reservation must end when its transaction can no longer land, which
