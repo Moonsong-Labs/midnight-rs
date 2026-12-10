@@ -74,7 +74,6 @@ mod snapshot;
 mod state;
 mod storage;
 mod sync;
-mod wallet;
 
 // The vocabulary this crate's own signatures name, so a consumer of the
 // implementation needs no second dependency for it.
