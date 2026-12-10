@@ -7,7 +7,7 @@ use std::ops::Range;
 
 use midnight_typed_state::{Aligned, AlignedValue};
 
-use compact_codegen::ir::{Curve, Type, uint_byte_width};
+use compact_analyzed_ir::{Curve, Type, uint_byte_width};
 use num_bigint::BigUint;
 
 use crate::conversions::value_to_u128;

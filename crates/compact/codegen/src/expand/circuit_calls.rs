@@ -37,7 +37,7 @@ pub(crate) fn emit_circuit_ir_constants(info: &ContractInfo) -> TokenStream {
         let constructor_ctor = super::emit_ir::circuit(c);
         quote! {
             #[doc(hidden)]
-            pub fn __constructor() -> midnight_contract::compact_codegen::ir::Circuit {
+            pub fn __constructor() -> midnight_contract::ir::Circuit {
                 #model_imports
                 #constructor_ctor
             }
@@ -46,17 +46,17 @@ pub(crate) fn emit_circuit_ir_constants(info: &ContractInfo) -> TokenStream {
 
     quote! {
         #[doc(hidden)]
-        pub fn __helpers() -> ::std::vec::Vec<midnight_contract::compact_codegen::ir::Circuit> {
+        pub fn __helpers() -> ::std::vec::Vec<midnight_contract::ir::Circuit> {
             #model_imports
             #helpers_ctor
         }
         #[doc(hidden)]
-        pub fn __natives() -> ::std::vec::Vec<midnight_contract::compact_codegen::ir::Native> {
+        pub fn __natives() -> ::std::vec::Vec<midnight_contract::ir::Native> {
             #model_imports
             #natives_ctor
         }
         #[doc(hidden)]
-        pub fn __witnesses() -> ::std::vec::Vec<midnight_contract::compact_codegen::ir::Witness> {
+        pub fn __witnesses() -> ::std::vec::Vec<midnight_contract::ir::Witness> {
             #model_imports
             #witnesses_ctor
         }
@@ -69,7 +69,7 @@ pub(crate) fn emit_circuit_ir_constants(info: &ContractInfo) -> TokenStream {
 pub(crate) fn model_imports() -> TokenStream {
     quote! {
         #[allow(unused_imports)]
-        use midnight_contract::compact_codegen::ir as __ir;
+        use midnight_contract::ir as __ir;
     }
 }
 
@@ -109,7 +109,7 @@ pub(crate) fn value_to_type_conversion(ty: &Type, context: &str) -> TokenStream 
             quote! {
                 {
                     #[allow(unused_imports)]
-                    use midnight_contract::compact_codegen::ir as __ir;
+                    use midnight_contract::ir as __ir;
                     midnight_contract::runtime::encode_typed(&__val, &#ir_ty)
                         .map_err(|__e| {
                             midnight_contract::runtime::InterpreterError::TypeError(

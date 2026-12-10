@@ -19,7 +19,7 @@ pub mod zk_config;
 // Re-exports referenced by the bindgen `contract!` macro's generated code.
 // Hidden from rustdoc because they're not part of the user-facing API.
 #[doc(hidden)]
-pub use compact_codegen;
+pub use compact_analyzed_ir as ir;
 pub use midnight_types::{BlockHash, ExtrinsicHash, MidnightWallet};
 
 // Primary API: deploy / connect / call.

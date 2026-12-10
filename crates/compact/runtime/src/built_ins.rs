@@ -9,7 +9,7 @@ use crate::compact_types::encode_typed;
 use crate::conversions::{value_to_embedded_group, value_to_fr, value_to_hash_output};
 use crate::error::InterpreterError;
 use crate::value::Value;
-use compact_codegen::ir::{FieldType, Type};
+use compact_analyzed_ir::{FieldType, Type};
 
 /// Encode argument `i` for hashing or committing: at its declared parameter
 /// type, or with the type-free encoding when no type is declared.

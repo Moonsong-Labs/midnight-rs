@@ -238,6 +238,22 @@ impl Type {
             _ => None,
         }
     }
+
+    /// A description of the first ADT or type variable in this type.
+    ///
+    /// Neither is a value type, so no consumer can execute a value that holds
+    /// one. The search goes through vectors, aliases, tuples and struct
+    /// fields. The result is `None` when the type holds neither.
+    pub fn unsupported_part(&self) -> Option<String> {
+        match self {
+            Type::Adt { name, .. } => Some(format!("ADT type {name} in a value position")),
+            Type::TypeVar(v) => Some(format!("type variable {v}")),
+            Type::Vector { ty, .. } | Type::Alias { ty, .. } => ty.unsupported_part(),
+            Type::Tuple(types) => types.iter().find_map(Type::unsupported_part),
+            Type::Struct { fields, .. } => fields.iter().find_map(|(_, t)| t.unsupported_part()),
+            _ => None,
+        }
+    }
 }
 
 /// The byte width that the compiler gives a `Uint` whose largest value is

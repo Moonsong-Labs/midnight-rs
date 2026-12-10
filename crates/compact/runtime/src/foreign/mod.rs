@@ -12,7 +12,7 @@ use midnight_curves::pairing::group::ff::Field;
 use midnight_typed_state::{Aligned, AlignedValue, InvalidBuiltinDecode, ValueSlice};
 use midnight_zkir_v3::ir_instructions::from_bytes::from_bytes_offcircuit;
 
-use compact_codegen::ir::{Curve, FieldType};
+use compact_analyzed_ir::{Curve, FieldType};
 use midnight_base_crypto::fab::Alignment;
 
 use crate::error::InterpreterError;

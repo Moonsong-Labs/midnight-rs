@@ -26,7 +26,7 @@ midnight-serialize = { workspace = true }
 midnight-base-crypto = { workspace = true }
 midnight-helpers = { workspace = true }
 k256 = { workspace = true }
-compact-codegen = { workspace = true }
+compact-analyzed-ir = { workspace = true }
 compact-interpreter = { workspace = true }
 async-trait = { workspace = true }
 thiserror = { workspace = true }
@@ -42,6 +42,7 @@ rand = { workspace = true }
 midnight-provider = { workspace = true, features = ["test-util"] }
 # `test-util`: the mock indexer of the indexer read tests.
 midnight-indexer-client = { workspace = true, features = ["test-util"] }
+compact-codegen = { workspace = true }
 midnight-coin-structure = { workspace = true }
 midnight-transient-crypto = { workspace = true }
 # The devnet tests sync a real wallet with `midnight-wallet`; the library
