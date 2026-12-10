@@ -31,6 +31,19 @@ pub struct DustBalance {
     /// A wallet whose only Dust UTXO a pending build reserves reads 0 here and
     /// a positive [`Self::balance_speck`].
     pub spendable_speck: u128,
+    /// The Dust that the wallet's Dust UTXOs reach at full generation, in
+    /// SPECK.
+    ///
+    /// Each Dust UTXO fills up to the value of its backing tNIGHT times the
+    /// chain's `night_dust_ratio`. The cap counts only the UTXOs whose backing
+    /// tNIGHT has no `dtime`, that is, tNIGHT that is not spent and still
+    /// generates. Reserved UTXOs count. This is the `cap` of the DApp
+    /// connector's `getDustBalance`.
+    ///
+    /// The Dust of a spent tNIGHT decays but stays in
+    /// [`Self::balance_speck`] until it reaches zero. So after a wallet spends
+    /// tNIGHT, [`Self::balance_speck`] can be above the cap.
+    pub cap_speck: u128,
     /// Whether any tNIGHT this wallet holds generates dust. The dust goes to
     /// the Dust address that the registration named, which can be the address
     /// of another wallet.

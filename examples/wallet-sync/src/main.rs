@@ -116,6 +116,11 @@ async fn main() -> anyhow::Result<()> {
         balance.dust.balance_speck,
         balance.dust.balance_speck as f64 / SPECKS_PER_DUST as f64
     );
+    println!(
+        "Dust cap:        {} SPECK ({:.6} DUST)",
+        balance.dust.cap_speck,
+        balance.dust.cap_speck as f64 / SPECKS_PER_DUST as f64
+    );
 
     if env::var("REGISTER_DUST").is_ok() {
         println!("\n--- Dust Registration ---");
