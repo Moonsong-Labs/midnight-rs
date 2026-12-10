@@ -63,7 +63,7 @@ impl<W: MidnightWallet> MidnightProvider<W> {
     /// name.
     ///
     /// ```rust,no_run
-    /// # use midnight_provider::{MidnightProvider, TransactionRequest};
+    /// # use midnight_provider::{MidnightProvider, Payment, TransactionRequest};
     /// # use midnight_types::{ShieldedRecipient, ShieldedTokenType};
     /// # async fn f(
     /// #     provider: MidnightProvider<midnight_wallet::Wallet>,
@@ -71,8 +71,9 @@ impl<W: MidnightWallet> MidnightProvider<W> {
     /// #     bob: ShieldedRecipient,
     /// # ) -> anyhow::Result<()> {
     /// // The receipt fails when the chain does not apply the transfer.
+    /// let payment = Payment::Shielded { token, amount: 10, to: bob };
     /// let receipt = provider
-    ///     .send_transaction(TransactionRequest::shielded(token, 10, bob))
+    ///     .send_transaction(TransactionRequest::transfer([payment]))
     ///     .await?
     ///     .get_receipt()
     ///     .await?;
@@ -184,8 +185,9 @@ impl<W: MidnightWallet> MidnightProvider<W> {
 /// So at most one input may carry an intent at segment 1, and at most one
 /// may carry a part that its wallet added at `0xFEED`. Two calls draw the
 /// same segment about once in 65,000 merges. The proof fixes the segment, so
-/// the merge then fails: fill one of the calls again. A fee-less shielded
-/// transfer and a swap half carry no intent, so they always merge. The
+/// the merge then fails: fill one of the calls again. A fee-less transfer
+/// with no unshielded payment and a swap half carry no intent, so they always
+/// merge. The
 /// supported multi-party shape is "one party pays": the contributors fill
 /// [`without_fee`](TransactionRequest::without_fee), and one payer merges
 /// their bytes and sends the result with [`TransactionRequest::sponsor`],
@@ -195,9 +197,9 @@ impl<W: MidnightWallet> MidnightProvider<W> {
 /// in the order of their segments, not in the order of `txs`. Each call ran
 /// on the contract state from before the merge.
 ///
-/// A NIGHT transfer goes in the fallible unshielded offer (see
-/// [`TransactionRequest::unshielded`]). So it can fail while the guaranteed
-/// phase of the merged transaction applies.
+/// A transfer that pays NIGHT puts its unshielded payments in the fallible
+/// unshielded offer (see [`TransactionRequest::transfer`]). So they can fail
+/// while the guaranteed phase of the merged transaction applies.
 ///
 /// ```rust,no_run
 /// # use midnight_provider::{MidnightProvider, TransactionRequest, merge_transactions};

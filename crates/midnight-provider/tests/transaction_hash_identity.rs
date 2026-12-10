@@ -16,7 +16,7 @@ mod common;
 
 use std::time::Duration;
 
-use midnight_provider::{MidnightProvider, TransactionRequest};
+use midnight_provider::{MidnightProvider, Payment, TransactionRequest};
 use midnight_types::NIGHT;
 
 #[tokio::test]
@@ -32,7 +32,11 @@ async fn the_hash_the_sdk_computes_is_the_one_the_chain_uses() {
 
     // A self-transfer is the cheapest transaction that reaches a block.
     let pending = provider
-        .send_transaction(TransactionRequest::unshielded(NIGHT, 1, recipient))
+        .send_transaction(TransactionRequest::transfer([Payment::Unshielded {
+            token: NIGHT,
+            amount: 1,
+            to: recipient,
+        }]))
         .await
         .expect("submit self-transfer");
     let transaction_hash = pending.transaction_hash();

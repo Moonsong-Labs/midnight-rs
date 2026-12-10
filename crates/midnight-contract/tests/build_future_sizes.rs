@@ -19,7 +19,7 @@ use common::UnreachedWallet;
 use midnight_contract::interpreter::Program;
 use midnight_contract::runtime::NoWitnesses;
 use midnight_contract::{Contract, ShieldedInputs};
-use midnight_provider::{MidnightProvider, TransactionRequest};
+use midnight_provider::{MidnightProvider, Payment, TransactionRequest};
 use midnight_types::{HashOutput, ShieldedTokenType};
 use midnight_wallet::Seed;
 
@@ -142,11 +142,11 @@ fn the_base_contract_call_methods_return_small_futures() {
 fn provider_entry_points_return_small_futures() {
     let p = provider();
     let transfer = || {
-        TransactionRequest::shielded(
-            ShieldedTokenType(HashOutput([0u8; 32])),
-            1,
-            Seed::from_bytes(&[1; 32]).unwrap().shielded_recipient(),
-        )
+        TransactionRequest::transfer([Payment::Shielded {
+            token: ShieldedTokenType(HashOutput([0u8; 32])),
+            amount: 1,
+            to: Seed::from_bytes(&[1; 32]).unwrap().shielded_recipient(),
+        }])
     };
 
     assert_small("MidnightProvider::fill", p.fill(transfer()));

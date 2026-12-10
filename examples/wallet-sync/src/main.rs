@@ -5,7 +5,7 @@
 use std::env;
 
 use anyhow::Context;
-use midnight_core::provider::TransactionRequest;
+use midnight_core::provider::{Payment, TransactionRequest};
 use midnight_core::{
     MidnightProvider, NIGHT, Network, SPECKS_PER_DUST, Seed, SyncProgress, Wallet,
 };
@@ -140,11 +140,11 @@ async fn main() -> anyhow::Result<()> {
         println!("Recipient: {}", seed.unshielded_address(&network));
         println!("Building + submitting unshielded transfer (fees paid with real dust UTXOs)...");
         let pending = provider
-            .send_transaction(TransactionRequest::unshielded(
-                NIGHT,
+            .send_transaction(TransactionRequest::transfer([Payment::Unshielded {
+                token: NIGHT,
                 amount,
-                seed.unshielded_recipient(),
-            ))
+                to: seed.unshielded_recipient(),
+            }]))
             .await?;
         println!("Submitted! Tx hash: {:x}", pending.extrinsic_hash());
         pending.get_receipt().await?;
