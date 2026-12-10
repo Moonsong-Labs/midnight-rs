@@ -259,9 +259,6 @@ pub(crate) async fn call_transaction<W: MidnightWallet>(
         actions: vec![Box::new(call_action)],
     };
 
-    // 6. The provider proves the call with no fee, then the wallet covers it.
-    //    The cover prices and proves its part on the same context, after the
-    //    call.
     // Attach a Zswap output for every coin the circuit created via
     // `createZswapOutput` (shielded mints/sends). Each carries the circuit's
     // exact coin, and a discovery ciphertext when `build_shielded_offer_outputs`
@@ -336,6 +333,9 @@ pub(crate) async fn call_transaction<W: MidnightWallet>(
         )));
     }
 
+    // 6. The provider proves the call with no fee, then the wallet covers it.
+    //    The cover prices and proves its part on the same context, after the
+    //    call.
     add_call(&mut tx_info, intent_info, offers);
     // The wallet's part rides beside the call, which leaves the circuit proof
     // as it is. A transaction with no user circuit can take
@@ -394,7 +394,9 @@ impl SegmentOffers {
             transients: Vec::new(),
         };
         Self {
-            segment: rng.gen_range(2..midnight_types::build::DUST_FEE_SEGMENT),
+            segment: rng.gen_range(
+                super::deploy::INTENT_SEGMENT + 1..midnight_types::build::DUST_FEE_SEGMENT,
+            ),
             guaranteed: empty(),
             fallible: empty(),
         }
@@ -733,6 +735,7 @@ mod tests {
     #[test]
     fn each_call_takes_a_segment_of_its_own_for_its_intent_and_fallible_offer() {
         use midnight_helpers::FromContext;
+        use rand::rngs::mock::StepRng;
 
         let context = Arc::new(BuildContext::new_from_wallet_seeds("undeployed", &[]));
         let segment_of_call = |seed| {
@@ -769,16 +772,17 @@ mod tests {
         let segments = [segment_of_call([1u8; 32]), segment_of_call([2u8; 32])];
         assert_ne!(segments[0], segments[1], "two calls of one wallet collide");
 
-        // Enough draws that a range up to `u16::MAX` reaches a fee segment.
-        let mut rng = <rand::rngs::StdRng as rand::SeedableRng>::seed_from_u64(0);
-        for _ in 0..10_000 {
-            let segment = SegmentOffers::new(&mut rng).segment;
-            assert!(
-                segment > super::super::deploy::INTENT_SEGMENT
-                    && segment < midnight_types::build::DUST_FEE_SEGMENT,
-                "segment {segment} collides with a deploy, a transfer or a sponsor's fee"
-            );
-        }
+        // A constant `rng` gives the lowest and the highest segment of the draw.
+        let lowest = SegmentOffers::new(&mut StepRng::new(0, 0)).segment;
+        assert!(
+            lowest > super::super::deploy::INTENT_SEGMENT,
+            "segment {lowest} collides with a deploy or a transfer"
+        );
+        let highest = SegmentOffers::new(&mut StepRng::new(u64::MAX, 0)).segment;
+        assert!(
+            highest < midnight_types::build::DUST_FEE_SEGMENT,
+            "segment {highest} collides with a sponsor's fee"
+        );
     }
 
     fn a_wallet() -> midnight_helpers::ShieldedWallet<DefaultDB> {
