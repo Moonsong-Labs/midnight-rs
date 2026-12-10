@@ -184,11 +184,9 @@ pub struct PreparedTransfer {
 }
 
 impl PreparedTransfer {
-    /// Wrap an assembled, fee-balanced, unproven transaction.
-    ///
-    /// For the build paths that produce one; the spends they report are added
-    /// with the two setters below.
-    pub fn new(
+    /// Wrap an assembled, fee-balanced, unproven transaction. The caller
+    /// records the inputs that the transaction spends.
+    fn new(
         tx_info: StandardTransactionInfo<DefaultDB, BuildContext>,
         tx: UnprovenTx,
         dust_spends: Spends,
@@ -232,15 +230,6 @@ impl PreparedTransfer {
         }
     }
 
-    /// Record the unshielded UTXOs this build spends.
-    pub fn set_spent_unshielded_inputs(&mut self, inputs: Vec<SpentUtxoKey>) {
-        self.spent_unshielded_inputs = inputs;
-    }
-
-    /// Record the shielded coins this build spends, by nullifier.
-    pub fn set_spent_shielded_inputs(&mut self, inputs: Vec<Nullifier>) {
-        self.spent_shielded_inputs = inputs;
-    }
     /// The Dust spends that fund this build's fee.
     pub fn dust_spends(&self) -> &[DustSpend<ProofPreimageMarker, DefaultDB>] {
         &self.dust_spends
@@ -493,7 +482,7 @@ impl TransferBuilder {
     /// therefore consolidates it into one coin, and sending part of a coin
     /// splits it. The spent coins' nullifiers are in
     /// [`PreparedTransfer::spent_shielded_inputs`].
-    pub async fn prepare_shielded(
+    async fn prepare_shielded(
         self,
         token_type: ShieldedTokenType,
         amount: u128,
@@ -531,7 +520,7 @@ impl TransferBuilder {
     /// goes back to this wallet, mirroring [`Self::prepare_unshielded`]'s
     /// change handling in the shielded domain. The spent coins' nullifiers are
     /// in [`PreparedTransfer::spent_shielded_inputs`].
-    pub async fn prepare_shielded_swap(
+    async fn prepare_shielded_swap(
         self,
         give_token: ShieldedTokenType,
         give_amount: u128,
@@ -619,7 +608,7 @@ impl TransferBuilder {
             Fee::None
         };
         let mut prepared = prepare_with_ttl(tx_info, fee, ttl).await?;
-        prepared.set_spent_shielded_inputs(spent_shielded_inputs);
+        prepared.spent_shielded_inputs = spent_shielded_inputs;
         Ok(prepared)
     }
 
@@ -639,7 +628,7 @@ impl TransferBuilder {
     /// fee-unbalanced transaction for another wallet to sponsor
     /// (`TransactionRequest::without_fee`); see [`Self::prepare_shielded`] for
     /// the multi-party flow.
-    pub async fn prepare_unshielded(
+    async fn prepare_unshielded(
         self,
         token_type: UnshieldedTokenType,
         amount: u128,
@@ -694,7 +683,7 @@ impl TransferBuilder {
             Fee::None
         };
         let mut prepared = prepare_with_ttl(tx_info, fee, self.ttl).await?;
-        prepared.set_spent_unshielded_inputs(spent_unshielded_inputs);
+        prepared.spent_unshielded_inputs = spent_unshielded_inputs;
         Ok(prepared)
     }
 
@@ -739,7 +728,7 @@ impl TransferBuilder {
     ///
     /// The input and the registration each hold a placeholder signature,
     /// which the wallet replaces after the proof.
-    pub async fn prepare_register_dust(
+    async fn prepare_register_dust(
         self,
         target: Option<DustPublicKey>,
     ) -> Result<PreparedTransfer, WalletError> {
@@ -829,7 +818,7 @@ impl TransferBuilder {
         let spent_unshielded_inputs = vec![chosen.spent_key()];
         let mut prepared =
             prepare_with_ttl(tx_info, Fee::Registration(Box::new(registration)), self.ttl).await?;
-        prepared.set_spent_unshielded_inputs(spent_unshielded_inputs);
+        prepared.spent_unshielded_inputs = spent_unshielded_inputs;
         Ok(prepared)
     }
 }
@@ -1278,8 +1267,8 @@ pub fn balance_external(
             return Ok(None);
         };
         let mut prepared = PreparedTransfer::expiring(tx_info, part, spends, ttl);
-        prepared.set_spent_shielded_inputs(plan.inputs.iter().map(|(n, _)| *n).collect());
-        prepared.set_spent_unshielded_inputs(spent_utxos);
+        prepared.spent_shielded_inputs = plan.inputs.iter().map(|(n, _)| *n).collect();
+        prepared.spent_unshielded_inputs = spent_utxos;
         prepared.external = Some(external.clone());
         return Ok(Some(prepared));
     }
