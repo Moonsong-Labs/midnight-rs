@@ -350,23 +350,26 @@
     (set! expand-vm-code (cdr (assq 'expand-vm-code compiler)))
     (set! make-align (cdr (assq 'align compiler)))
     (set! unparse (caddr (assq 'analyzed stage*)))
-    (let* ([ir (cadr (assq 'analyzed stage*))]
-           [export-name* (field ir 'export-name*)]
-           [name* (field ir 'name*)]
-           ;; Collect the id records: id-uniq is assigned on first print, so
-           ;; printing one here would renumber the whole artifact.
-           [proof-id* (fold-left
-                        (lambda (acc en n)
-                          (if (memq en proof-circuit-name*) (cons n acc) acc))
-                        '() export-name* name*)]
-           [sexp `(analyzed-ir
-                    (compiler-version ,(cdr (assq 'compiler-version compiler)))
-                    (language-version ,(cdr (assq 'language-version compiler)))
-                    (runtime-version ,(cdr (assq 'runtime-version compiler)))
-                    (exports ,@(map (lambda (en n) `(,en . ,(id->sym n))) export-name* name*))
-                    (contract-types ,@(map Type (field ir 'contract-type*)))
-                    ,@(map (lambda (pelt) (Pelt pelt proof-id*)) (field ir 'pelt*)))])
-      (parameterize ([print-brackets #f])
+    ;; A block local is a gensym. id->sym formats ids while the datum is built,
+    ;; so the setting covers the build and the print, or a binder and its
+    ;; references get different names.
+    (parameterize ([print-gensym #f] [print-brackets #f])
+      (let* ([ir (cadr (assq 'analyzed stage*))]
+             [export-name* (field ir 'export-name*)]
+             [name* (field ir 'name*)]
+             ;; Collect the id records: id-uniq is assigned on first print, so
+             ;; printing one here would renumber the whole artifact.
+             [proof-id* (fold-left
+                          (lambda (acc en n)
+                            (if (memq en proof-circuit-name*) (cons n acc) acc))
+                          '() export-name* name*)]
+             [sexp `(analyzed-ir
+                      (compiler-version ,(cdr (assq 'compiler-version compiler)))
+                      (language-version ,(cdr (assq 'language-version compiler)))
+                      (runtime-version ,(cdr (assq 'runtime-version compiler)))
+                      (exports ,@(map (lambda (en n) `(,en . ,(id->sym n))) export-name* name*))
+                      (contract-types ,@(map Type (field ir 'contract-type*)))
+                      ,@(map (lambda (pelt) (Pelt pelt proof-id*)) (field ir 'pelt*)))])
         (call-with-output-file (string-append target-directory "/compiler/analyzed-ir.sexp")
           (lambda (op) (pretty-print sexp op))
           'replace)))))
