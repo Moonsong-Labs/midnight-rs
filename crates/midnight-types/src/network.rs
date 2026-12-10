@@ -88,9 +88,10 @@ impl FromStr for Network {
     ///
     /// `undeployed`, `preprod`, `testnet` and `mainnet` give their variants,
     /// and any other valid name gives [`Network::Other`]. A valid name has 1
-    /// to 68 characters, each a lowercase ASCII letter, a digit, `-` or `_`.
+    /// to 68 characters, each a lowercase ASCII letter, a digit or `-`.
     /// Such a name is safe in the HRP of an address, where upstream
-    /// derivation panics on an invalid HRP. It is also safe as a component of
+    /// derivation panics on an invalid HRP. A name has no `_`, because `_`
+    /// separates the segments of the HRP. It is also safe as a component of
     /// a wallet's storage path. The bound keeps the longest HRP,
     /// `mn_shield-addr_<name>`, within the bech32 limit of 83 characters.
     ///
@@ -104,9 +105,9 @@ impl FromStr for Network {
             "testnet" => Network::Testnet,
             "mainnet" => Network::Mainnet,
             _ if (1..=MAX_NAME_LEN).contains(&name.len())
-                && name.bytes().all(|b| {
-                    b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_'
-                }) =>
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') =>
             {
                 Network::Other(NetworkName(name.to_owned()))
             }
@@ -145,7 +146,7 @@ impl fmt::Display for NetworkName {
 #[derive(Debug, Clone, thiserror::Error)]
 #[error(
     "{0:?} is not a valid network name: use 1 to {max} characters, each a lowercase ASCII \
-     letter, a digit, `-` or `_`",
+     letter, a digit or `-`",
     max = MAX_NAME_LEN
 )]
 pub struct InvalidNetworkName(String);
@@ -171,23 +172,27 @@ mod tests {
     }
 
     /// A wallet puts its network name in the HRP of its addresses, where an
-    /// invalid HRP panics upstream derivation. It also puts the name in its
-    /// storage path, where a leading `/` or a `..` leaves the storage dir.
-    /// The longest valid name must still derive both addresses.
+    /// invalid HRP panics upstream derivation. The HRP separates its segments
+    /// with `_`, and JS reads the third segment as the network, so it reads an
+    /// address for `dev_1` as one for `dev`. A wallet also puts the name in its
+    /// storage path, where a leading `/` or a `..` leaves the storage dir. The
+    /// longest valid name must still derive both addresses.
     #[test]
     fn only_a_name_safe_in_an_address_and_a_path_parses() {
         let longest = "a".repeat(MAX_NAME_LEN);
         let seed = crate::hd::Seed::from_bytes(&[1; 32]).unwrap();
-        for name in ["preprod", "mainnet", "node-dev_01", longest.as_str()] {
+        for name in ["preprod", "mainnet", "node-dev-1", longest.as_str()] {
             let network: Network = name.parse().unwrap_or_else(|e| panic!("{e}"));
             assert_eq!(network.as_str(), name);
             seed.unshielded_address(&network);
             seed.shielded_address(&network);
         }
-        assert!(matches!("node-dev_01".parse(), Ok(Network::Other(_))));
+        assert!(matches!("node-dev-1".parse(), Ok(Network::Other(_))));
 
         let too_long = "a".repeat(MAX_NAME_LEN + 1);
-        for name in ["", "Preprod", "my net", "/abs", "..", "../x", &too_long] {
+        for name in [
+            "", "Preprod", "my net", "dev_1", "/abs", "..", "../x", &too_long,
+        ] {
             assert!(name.parse::<Network>().is_err(), "{name:?} must be refused");
         }
     }
