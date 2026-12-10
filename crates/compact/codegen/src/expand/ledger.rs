@@ -409,19 +409,30 @@ fn emit_deploy(
                 ///
                 /// The deploy records the resulting private state as the first snapshot
                 /// of the new contract, so it needs a private-state store on the
-                /// provider. A state that `serde_json` cannot encode fails the deploy
-                /// with `ContractError::Serialization`.
+                /// provider. A state that `serde_json` cannot encode, or whose encoding
+                /// does not decode, such as a NaN `f64`, fails the deploy with
+                /// `ContractError::Serialization`.
                 pub fn with_initial_private_state(self, state: W::PrivateState) -> Self {
-                    match serde_json::to_vec(&state) {
+                    let encoded = serde_json::to_vec(&state)
+                        .map_err(|e| ::std::format!("encode the initial private state: {e}"))
+                        .and_then(|bytes| {
+                            serde_json::from_slice::<W::PrivateState>(&bytes)
+                                .map(|_| bytes)
+                                .map_err(|e| {
+                                    ::std::format!(
+                                        "the initial private state does not read back from its \
+                                         serde_json encoding: {e}"
+                                    )
+                                })
+                        });
+                    match encoded {
                         ::core::result::Result::Ok(bytes) => Self {
                             inner: self.inner.with_initial_private_state(bytes),
                             ..self
                         },
-                        ::core::result::Result::Err(e) => Self {
+                        ::core::result::Result::Err(message) => Self {
                             error: self.error.or(::core::option::Option::Some(
-                                midnight_contract::ContractError::Serialization(::std::format!(
-                                    "encode the initial private state: {e}"
-                                )),
+                                midnight_contract::ContractError::Serialization(message),
                             )),
                             ..self
                         },
