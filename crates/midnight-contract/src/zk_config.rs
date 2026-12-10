@@ -72,8 +72,8 @@ pub(crate) fn validate_circuit_id(circuit: &str) -> Result<(), ZkConfigError> {
 /// [`list_circuits`](Self::list_circuits)) and the call/prove path (all three,
 /// via [`artifacts`](Self::artifacts)).
 ///
-/// The trait is synchronous for the ledger's `ExternalResolver`. It requires a
-/// `Send + Sync` future to load a key, and an `async fn` trait method (through
+/// The trait is synchronous because the ledger's `ExternalResolver` requires a
+/// `Send + Sync` future to load a key. An `async fn` trait method (through
 /// `async-trait`) does not give one. The deploy path and the call path run each
 /// lookup in `spawn_blocking`, so a blocking implementation never stalls the
 /// runtime.
