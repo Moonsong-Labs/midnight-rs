@@ -24,7 +24,11 @@ pub enum ContractError {
     ///
     /// Match the inner [`ProviderError`] to find the cause. When the proof of a
     /// deploy, a call or a maintenance update fails, the error is
-    /// `ProviderError::Wallet(WalletError::Proving(_))`. When a call or the
+    /// `ProviderError::Wallet(WalletError::Proving(_))`. When the ledger
+    /// refuses the transaction of a call, or of a deploy with a shielded
+    /// offer, the error comes before the proof. It is
+    /// `ProviderError::Wallet(WalletError::Transfer(_))`, and its message
+    /// names the ledger's reason. When a call or the
     /// shielded offer of a deploy names a shielded coin that another build
     /// holds, the error is
     /// `ProviderError::Wallet(WalletError::InputsReserved { .. })`. When it
