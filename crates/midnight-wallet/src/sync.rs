@@ -374,10 +374,11 @@ impl WalletBuilder {
     ///
     /// The errors of the network check, the chain pin check and the indexer
     /// check of [`Self::sync`], and [`WalletError::Indexer`] when the indexer
-    /// URL has a query, before anything spawns. After the spawn, the
-    /// [`SyncHandle`] resolves to [`WalletError::SyncCancelled`] when the
-    /// caller drops the receiver, to [`WalletError::SyncTaskJoin`] when the
-    /// task panics or is aborted, and to the error of a replay that fails.
+    /// URL has a query or the indexer does not answer, before anything
+    /// spawns. After the spawn, the [`SyncHandle`] resolves to
+    /// [`WalletError::SyncCancelled`] when the caller drops the receiver, to
+    /// [`WalletError::SyncTaskJoin`] when the task panics or is aborted, and
+    /// to the error of a replay that fails.
     pub async fn sync_with_progress(
         self,
         source: &dyn SyncSource,
