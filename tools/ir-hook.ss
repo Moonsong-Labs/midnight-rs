@@ -350,9 +350,8 @@
     (set! expand-vm-code (cdr (assq 'expand-vm-code compiler)))
     (set! make-align (cdr (assq 'align compiler)))
     (set! unparse (caddr (assq 'analyzed stage*)))
-    ;; A block local is a gensym. id->sym formats ids while the datum is built,
-    ;; so the setting covers the build and the print, or a binder and its
-    ;; references get different names.
+    ;; A block local is a gensym. Cover id->sym and the print alike, or a binder
+    ;; and its references get different names.
     (parameterize ([print-gensym #f] [print-brackets #f])
       (let* ([ir (cadr (assq 'analyzed stage*))]
              [export-name* (field ir 'export-name*)]
