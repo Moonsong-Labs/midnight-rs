@@ -1499,9 +1499,7 @@ mod tests {
         midnight_indexer_client::Block {
             hash: "00".repeat(32),
             height: 1,
-            protocol_version: None,
             timestamp: Some(1_000),
-            author: None,
             ledger_parameters,
         }
     }
