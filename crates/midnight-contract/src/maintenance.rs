@@ -1,13 +1,3 @@
-//! Contract maintenance / governance.
-//!
-//! A contract's on-chain `maintenance_authority` is a k-of-n committee that
-//! controls verifier-key rotation and authority replacement. This SDK does not
-//! hold any signing key: you set the committee (verifying keys) at deploy, and
-//! every maintenance op is signed externally — you get the bytes to sign, the
-//! committee members sign them with their own keys, and you submit the
-//! transaction with the collected signatures. See
-//! `docs/contract-maintenance-governance.md` for the protocol model.
-
 use midnight_helpers::TransactionSignature;
 use midnight_onchain_runtime::state::{ContractMaintenanceVerifyingKey, EntryPointBuf};
 use midnight_provider::PendingTx;
@@ -228,6 +218,16 @@ fn validate_vk_sequence(
 
 /// Builder for one maintenance transaction. Obtained via
 /// [`Contract::maintenance`](crate::Contract::maintenance).
+///
+/// A contract's on-chain maintenance authority is a k-of-n committee. It
+/// controls verifier-key rotation and authority replacement. You set the
+/// committee (its verifying keys) at deploy with
+/// [`DeployBuilder::with_maintenance_authority`](crate::DeployBuilder::with_maintenance_authority).
+/// The SDK keeps no signing key. The committee members sign the bytes of
+/// [`PreparedMaintenance::data_to_sign`] with their own keys, and
+/// [`PreparedMaintenance::send`] submits the update with the collected
+/// signatures. See `docs/contract-maintenance-governance.md` for the protocol
+/// model.
 ///
 /// Chain one or more operations — they are applied **in order, atomically** in a
 /// single signed update — then call [`Self::prepare`]. Common batch: rotate a

@@ -1,14 +1,3 @@
-//! Pluggable source of a contract's compiled ZK artifacts (prover key, verifier
-//! key, ZKIR), per circuit. The SDK consumes the bytes; where they come from —
-//! filesystem, embedded bundle, memory, a remote service — is the implementor's
-//! concern. This mirrors midnight-js's `ZKConfigProvider`.
-//!
-//! The trait is synchronous: the ledger's `ExternalResolver` requires a
-//! `Send + Sync` key-loading future, which an `async fn` trait method (via
-//! `async-trait`) does not produce. The deploy and the call path wrap
-//! provider lookups in `spawn_blocking`, so a blocking implementation never
-//! stalls the runtime.
-
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -74,11 +63,20 @@ pub(crate) fn validate_circuit_id(circuit: &str) -> Result<(), ZkConfigError> {
 
 /// Source of a contract's compiled ZK artifacts, per circuit id.
 ///
+/// The artifacts of a circuit are its prover key, its verifier key and its
+/// ZKIR. This trait matches midnight-js's `ZKConfigProvider`.
+///
 /// The default [`FsZkConfigProvider`] reads them from a compiled contract
 /// directory; implement this trait to serve them from anywhere (an embedded
 /// bundle, memory, a service). Used by the deploy path (verifier keys, via
 /// [`list_circuits`](Self::list_circuits)) and the call/prove path (all three,
 /// via [`artifacts`](Self::artifacts)).
+///
+/// The trait is synchronous for the ledger's `ExternalResolver`. It requires a
+/// `Send + Sync` future to load a key, and an `async fn` trait method (through
+/// `async-trait`) does not give one. The deploy path and the call path run each
+/// lookup in `spawn_blocking`, so a blocking implementation never stalls the
+/// runtime.
 pub trait ZkConfigProvider: Send + Sync {
     /// Prover key bytes for `circuit`; [`ZkConfigError::NotFound`] if absent.
     fn prover_key(&self, circuit: &str) -> Result<Vec<u8>, ZkConfigError>;

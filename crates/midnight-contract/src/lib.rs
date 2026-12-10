@@ -10,11 +10,11 @@ mod ledger;
 // aliased here so `midnight_contract::interpreter::*` paths keep resolving.
 pub use compact_interpreter as interpreter;
 pub mod local;
-pub mod maintenance;
+mod maintenance;
 mod offer;
 mod resolver;
 pub mod state;
-pub mod zk_config;
+mod zk_config;
 
 // Re-exports referenced by the bindgen `contract!` macro's generated code.
 // Hidden from rustdoc because they're not part of the user-facing API.
