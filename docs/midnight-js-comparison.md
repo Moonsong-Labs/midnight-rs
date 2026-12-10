@@ -54,9 +54,9 @@ midnight-js names the public endpoints with `networks.preview()`, `networks.prep
 The differences:
 
 - midnight-js retries only 429, 500 and 503. midnight-rs retries every 5xx.
-- midnight-rs keeps at most 10 requests at one server, the default job queue of a ledger 9 proof server, as the wallet SDK does. midnight-js sets no such limit.
+- midnight-rs keeps at most 10 requests of one `Prover` at its server, the default job queue of a ledger 9 proof server, as the wallet SDK does. midnight-js sets no such limit.
 - midnight-js takes a timeout and request headers, such as an API key. `Prover::remote` takes a URL only.
-- midnight-rs keeps the user name, the password and the query of the URL out of its logs, its errors and its `Debug`.
+- midnight-rs keeps the user name and the password of the URL out of its logs, its errors and its `Debug`. Its `Debug` and its log line for each proof also leave out the query.
 
 ## Transaction lifecycle
 
@@ -347,8 +347,8 @@ This section lists what a program can do with the JavaScript tooling and cannot 
 - **A ledger check of a call before its proof.** midnight-js 6.0.0 checks with the ledger that a call transaction is well formed before the proof. midnight-rs builds the outputs of a call from the claims of the local run, and does not run that check. *Waits on:* a consumer.
 - **The verdict of a transaction that the process does not track.** midnight-js `watchForTxData` finds any transaction on the indexer. midnight-rs gets a verdict only through the `PendingTx` of the send. After a restart or a dropped handle, the SDK cannot tell whether the transaction landed. *Waits on:* a consumer of the node read of block bodies and events that it needs.
 - **A relay with no wallet.** midnight-js submits a finished transaction through `MidnightProvider.submitTx`, and the wallet SDK through `submitTransaction`. midnight-rs relays finished bytes with `TransactionRequest::sponsor`, which needs a provider with a synced wallet. *Waits on:* a consumer.
-- **Moving or ending Dust generation.** The wallet SDK deregisters NIGHT from Dust generation, and can register a UTXO that already generates Dust. midnight-rs registers only a tNIGHT UTXO that generates no Dust. When every tNIGHT UTXO of the wallet generates Dust, for its own key or for another key, a registration fails. So the wallet cannot move the generation to another key, or end it. *Waits on:* a consumer.
-- **Dust from the largest outputs first.** The wallet SDK pays a Dust fee from the largest Dust outputs first. midnight-rs takes the order of the midnight-node helpers that it links. *Waits on:* an upstream change, a ledger 9 release of the helpers with that order.
+- **Moving or ending Dust generation.** The wallet SDK deregisters NIGHT from Dust generation, and can register a UTXO that already generates Dust. midnight-rs registers only a tNIGHT UTXO that generates no Dust. When every tNIGHT UTXO of the wallet generates Dust, for its own key or for another key, a registration fails. In that state the wallet cannot move the generation to another key. No request ends the generation. *Waits on:* a consumer.
+- **A second Dust selection, largest first.** When its coin order uses up the Dust before it covers the fee, the wallet SDK tries once more with the largest Dust outputs first. midnight-rs takes the order of the midnight-node helpers that it links, and makes no second try. *Waits on:* an upstream change, a ledger 9 release of the helpers with that order.
 - **Ledger 9.1.0.2.** midnight-js 6.0.0 builds with the npm package `@midnightntwrk/ledger-v9` 1.0.2, which is ledger 9.1.0.2. midnight-rs links ledger 9.1.0.1 (`midnight-ledger-v9` 1.0.1) through the helpers of midnight-node `node-2.1.101`. Ledger 9.1.0.2 sizes the guaranteed part of a call against its real time to dismiss. It can also decode a `Map` trie with a short Extension chain, which 9.1.0.1 refuses. *Waits on:* an upstream change (a final node release that pins ledger 9.1.0.2), or an open design decision to take the pre-release tag that pins it.
 
 #### Wallet
