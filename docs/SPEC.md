@@ -237,7 +237,7 @@ refuse a private state that is not empty when no store is attached (Construction
 populate_verifier_keys(state, zk_config)      // load *.verifier files into state.operations,
                                               // on a blocking thread
   ↓
-deploy_funded(state, provider, shielded_offer)
+deploy_funded(state, provider, shielded_offer, ttl)
   ├─ ContractState::new(data, ..)             // charged keys of the data, which the ledger rechecks
   ├─ provider.transaction_info().await        // hidden: node queries for the network,
   │                                           // get_ledger_parameters and the best block's time,

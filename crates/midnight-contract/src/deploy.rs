@@ -46,23 +46,26 @@ impl DeployResult {
 /// proven transaction with the inputs its build reserved. A `shielded_offer`
 /// rides in the same transaction, as
 /// [`DeployBuilder::with_shielded_offer`](crate::DeployBuilder::with_shielded_offer)
-/// describes.
+/// describes. `ttl` sets the TTL of the transaction, as
+/// [`DeployBuilder::with_ttl`](crate::DeployBuilder::with_ttl) describes.
 ///
 /// # Errors
 ///
-/// Returns [`ContractError::Provider`] when the wallet cannot spend a coin of
-/// the offer or holds too little of a token that the offer pays, when the fee
-/// balancing fails, or when proving fails.
+/// Returns [`ContractError::Provider`] when the chain refuses `ttl`, when the
+/// wallet cannot spend a coin of the offer or holds too little of a token
+/// that the offer pays, when the fee balancing fails, or when proving fails.
 pub async fn deploy_funded<W: MidnightWallet>(
     initial_state: &ContractState<InMemoryDB>,
     provider: &MidnightProvider<W>,
     shielded_offer: Option<ShieldedOffer>,
+    ttl: Option<Duration>,
 ) -> Result<DeployResult, ContractError> {
     // Boxed; see the frame-size note on `MidnightProvider::fund_prove_sign`.
     Box::pin(crate::ledger::deploy::deploy_funded(
         provider,
         recharged(initial_state),
         shielded_offer.as_ref(),
+        ttl,
     ))
     .await
 }

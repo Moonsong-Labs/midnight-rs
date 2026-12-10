@@ -36,8 +36,12 @@ pub enum Fill {
         prover: Arc<dyn ProofProvider<DefaultDB>>,
     },
     /// A transaction that the filler assembled, which the wallet funds in its
-    /// own intents. It asks for mock fee proofs.
-    Assembled(Box<StandardTransactionInfo<DefaultDB, BuildContext>>),
+    /// own intents. It asks for mock fee proofs. Its intents take the TTL
+    /// that `ttl` asks for (see [`TransactionRequest::with_ttl`]).
+    Assembled {
+        tx_info: Box<StandardTransactionInfo<DefaultDB, BuildContext>>,
+        ttl: Option<std::time::Duration>,
+    },
     /// A proven transaction, which the wallet covers in a part of its own as
     /// [`balance_external`] does. `tx_info` prices and proves the part, and
     /// carries no intents.
@@ -89,15 +93,17 @@ impl std::fmt::Debug for ContractPart {
 /// A transfer or a sponsor executes on the context that `chain_context`
 /// gives, and proves with `prover`. A contract part carries its own context
 /// and prover, so its fill awaits neither. A covered contract part is proven
-/// here, with no fee.
+/// here, with no fee and with the TTL of `request`.
 ///
 /// # Errors
 ///
 /// [`WalletError::Transfer`] for a request that its kind refuses (see
 /// [`TransactionRequest::without_fee`] and [`TransactionRequest::with_ttl`]),
 /// and for sponsored bytes that are no transaction. A sponsor decodes its
-/// bytes before it awaits `chain_context`. [`WalletError::Proving`] when the
-/// proof of a covered contract part fails. The error of `chain_context`.
+/// bytes before it awaits `chain_context`. [`WalletError::TtlOutOfRange`]
+/// for a covered contract part whose TTL the chain refuses, before its proof.
+/// [`WalletError::Proving`] when the proof of a covered contract part fails.
+/// The error of `chain_context`.
 pub async fn fill<E: From<WalletError>>(
     request: TransactionRequest,
     chain_context: impl Future<Output = Result<Arc<BuildContext>, E>>,
@@ -116,14 +122,20 @@ pub async fn fill<E: From<WalletError>>(
                 cover: Cover::Fee,
             }
         }
-        RequestKind::Contract(ContractPart::Assembled(tx_info)) => Fill::Assembled(tx_info),
+        RequestKind::Contract(ContractPart::Assembled(tx_info)) => Fill::Assembled {
+            tx_info,
+            ttl: request.ttl,
+        },
         RequestKind::Contract(ContractPart::Covered { tx_info, pins }) => {
             let context = tx_info.context.clone();
             let prover = tx_info.prover.clone();
             // The fee of a user circuit is priced after its proof:
             // `mock_prove` refuses a user circuit, and a real proof on each
             // round of the fee loop would prove the circuit again.
-            let external = prepare_no_validate(*tx_info, None).await?.prove().await?;
+            let external = prepare_no_validate(*tx_info, None, request.ttl)
+                .await?
+                .prove()
+                .await?;
             Fill::Sealed {
                 tx_info: Box::new(StandardTransactionInfo::new_from_context(
                     context, prover, None,
@@ -162,7 +174,6 @@ fn refuse_unsupported(request: &TransactionRequest) -> Result<(), WalletError> {
         (RequestKind::Contract(ContractPart::Assembled(_)), false, _) => {
             "a deploy or a maintenance update pays its own fee"
         }
-        (RequestKind::Contract(_), _, Some(_)) => "a contract part takes no TTL",
         _ => return Ok(()),
     };
     Err(WalletError::Transfer(refusal.into()))

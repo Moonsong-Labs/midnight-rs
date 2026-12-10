@@ -72,6 +72,7 @@ async fn a_call_takes_an_unshielded_deposit_from_its_caller() {
                     &midnight_contract::runtime::NoWitnesses,
                     &[],
                     ShieldedInputs::default(),
+                    None,
                     Ok,
                 )
                 .await

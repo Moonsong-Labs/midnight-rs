@@ -62,7 +62,7 @@ impl std::fmt::Debug for FilledTx {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let kind = match &self.0 {
             Fill::Transfer { .. } => "transfer",
-            Fill::Assembled(_) => "assembled",
+            Fill::Assembled { .. } => "assembled",
             Fill::Sealed { .. } => "sealed",
         };
         f.debug_struct("FilledTx")

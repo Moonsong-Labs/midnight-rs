@@ -509,6 +509,7 @@ pub struct DeployBuilder<'a, P> {
     maintenance_authority: Option<(Vec<ContractMaintenanceVerifyingKey>, u32)>,
     declared_circuits: Option<Vec<String>>,
     declares_witnesses: bool,
+    ttl: Option<Duration>,
 }
 
 impl<'a, P> DeployBuilder<'a, P> {
@@ -526,6 +527,7 @@ impl<'a, P> DeployBuilder<'a, P> {
             maintenance_authority: None,
             declared_circuits: None,
             declares_witnesses: false,
+            ttl: None,
         }
     }
 
@@ -616,6 +618,17 @@ impl<'a, P> DeployBuilder<'a, P> {
     /// [`PendingTx`] to bound one with `tokio::time::timeout`.
     pub fn with_deploy_timeout(mut self, timeout: Duration) -> Self {
         self.deploy_timeout = timeout;
+        self
+    }
+
+    /// Keep the deploy transaction valid for `ttl` after the chain time of
+    /// the fill, as
+    /// [`TransactionRequest::with_ttl`](midnight_types::TransactionRequest::with_ttl)
+    /// describes. For a `ttl` that the chain refuses, [`Self::send`] fails
+    /// with [`ContractError::Provider`], which carries
+    /// [`WalletError::TtlOutOfRange`](midnight_types::WalletError::TtlOutOfRange).
+    pub fn with_ttl(mut self, ttl: Duration) -> Self {
+        self.ttl = Some(ttl);
         self
     }
 
@@ -752,7 +765,7 @@ where
             state = crate::maintenance::set_maintenance_authority(state, committee, threshold);
         }
 
-        let result = deploy_funded(&state, provider, self.shielded_offer).await?;
+        let result = deploy_funded(&state, provider, self.shielded_offer, self.ttl).await?;
         let address = result.address_hex();
         let prepared = Box::pin(provider.prepare(result.transaction)).await?;
         // The address is new, so its journal is empty.
@@ -1335,6 +1348,7 @@ impl<P> Contract<P> {
         witnesses: &dyn crate::runtime::WitnessProvider,
         coin_encryption_keys: &[crate::ShieldedRecipient],
         shielded: crate::call::ShieldedInputs,
+        ttl: Option<Duration>,
     ) -> Result<TxEnvelope, ContractError>
     where
         P: AsMidnightProvider,
@@ -1349,6 +1363,7 @@ impl<P> Contract<P> {
             witnesses,
             coin_encryption_keys,
             shielded,
+            ttl,
         ))
         .await
     }
@@ -1366,6 +1381,7 @@ impl<P> Contract<P> {
         witnesses: &dyn crate::runtime::WitnessProvider,
         coin_encryption_keys: &[crate::ShieldedRecipient],
         shielded: crate::call::ShieldedInputs,
+        ttl: Option<Duration>,
     ) -> Result<TxEnvelope, ContractError>
     where
         P: AsMidnightProvider,
@@ -1398,6 +1414,7 @@ impl<P> Contract<P> {
             args,
             coin_encryption_keys,
             shielded,
+            ttl,
             false,
         ))
         .await?;
@@ -1499,6 +1516,7 @@ impl<P> Contract<P> {
         args: &[(&str, crate::runtime::Value)],
         coin_encryption_keys: &[crate::ShieldedRecipient],
         shielded: crate::call::ShieldedInputs,
+        ttl: Option<Duration>,
         pay_fees: bool,
     ) -> Result<(BuiltCall, crate::runtime::Value), ContractError>
     where
@@ -1517,6 +1535,7 @@ impl<P> Contract<P> {
             &ran.verifier_key,
             coin_encryption_keys,
             shielded,
+            ttl,
             pay_fees,
         )
         .await?;
@@ -1597,6 +1616,7 @@ impl<P> Contract<P> {
         witnesses: &dyn crate::runtime::WitnessProvider,
         coin_encryption_keys: &[crate::ShieldedRecipient],
         shielded: crate::call::ShieldedInputs,
+        ttl: Option<Duration>,
         decode: impl FnOnce(crate::runtime::Value) -> Result<T, ContractError>,
     ) -> Result<PendingCall<T>, ContractError>
     where
@@ -1626,6 +1646,7 @@ impl<P> Contract<P> {
             args,
             coin_encryption_keys,
             shielded,
+            ttl,
             // The submit path always self-funds its fees.
             true,
         ))

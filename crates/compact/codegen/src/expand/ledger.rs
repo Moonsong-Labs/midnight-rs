@@ -490,6 +490,12 @@ fn emit_deploy(
                 Self { inner: self.inner.with_deploy_timeout(timeout), ..self }
             }
 
+            /// Keep the deploy transaction valid for `ttl` after the chain time of
+            /// the fill. See [`midnight_contract::DeployBuilder::with_ttl`].
+            pub fn with_ttl(self, ttl: std::time::Duration) -> Self {
+                Self { inner: self.inner.with_ttl(ttl), ..self }
+            }
+
             /// Submit the deploy transaction and return a `PendingDeploy` handle.
             ///
             /// Use [`PendingDeploy::get_receipt`] to wait for finality, then
@@ -927,7 +933,7 @@ fn emit_circuits_struct(info: &crate::types::ContractInfo, ledger_name: &Ident) 
         // `__circuits` is destructured from `self` at the call site below;
         // `ir`, `program` and `__args` come from the shared `setup`.
         let call_args = quote! {
-            ir, &program, #circuit_name_str, &__args, &__circuits.witnesses, &__circuits.coin_encryption_keys, ::core::mem::take(&mut __circuits.shielded)
+            ir, &program, #circuit_name_str, &__args, &__circuits.witnesses, &__circuits.coin_encryption_keys, ::core::mem::take(&mut __circuits.shielded), __ttl
         };
 
         // Constructor params / call-struct fields (identical syntax) and the
@@ -942,7 +948,7 @@ fn emit_circuits_struct(info: &crate::types::ContractInfo, ledger_name: &Ident) 
         let field_idents = quote! { #(, #ident_list)* };
         let setup = circuit_setup(ledger_name, circuit);
         let open = quote! {
-            let #call_ty { circuits: __circuits #field_idents } = self;
+            let #call_ty { circuits: __circuits, __ttl #field_idents } = self;
             #setup
         };
 
@@ -952,7 +958,7 @@ fn emit_circuits_struct(info: &crate::types::ContractInfo, ledger_name: &Ident) 
         constructors.push(quote! {
             #[doc = #doc]
             pub fn #method_name(&mut self #params) -> #call_ty<'_, 'a, P, Wp> {
-                #call_ty { circuits: self #field_idents }
+                #call_ty { circuits: self, __ttl: ::core::option::Option::None #field_idents }
             }
         });
 
@@ -960,7 +966,9 @@ fn emit_circuits_struct(info: &crate::types::ContractInfo, ledger_name: &Ident) 
             #[doc = #call_doc]
             #[must_use = "does nothing until sent, filled without a fee, or simulated"]
             pub struct #call_ty<'c, 'a, P, Wp = midnight_contract::runtime::NoWitnesses> {
-                circuits: &'c mut Circuits<'a, P, Wp>
+                circuits: &'c mut Circuits<'a, P, Wp>,
+                // Named apart from the circuit's arguments, which share the struct.
+                __ttl: ::core::option::Option<::std::time::Duration>
                 #params
             }
 
@@ -969,6 +977,15 @@ fn emit_circuits_struct(info: &crate::types::ContractInfo, ledger_name: &Ident) 
                 P: midnight_contract::AsMidnightProvider,
                 Wp: midnight_contract::runtime::WitnessProvider,
             {
+                /// Keep the call's transaction valid for `ttl` after the chain time of
+                /// the fill, as `TransactionRequest::with_ttl` describes. For a `ttl`
+                /// that the chain refuses, `send` and `without_fee` fail with
+                /// `ContractError::Provider`, which carries `WalletError::TtlOutOfRange`.
+                pub fn with_ttl(mut self, ttl: ::std::time::Duration) -> Self {
+                    self.__ttl = ::core::option::Option::Some(ttl);
+                    self
+                }
+
                 /// The call without its fee, for a sponsor. Read the bytes with
                 /// `into_bytes`.
                 ///
@@ -1031,7 +1048,8 @@ fn emit_circuits_struct(info: &crate::types::ContractInfo, ledger_name: &Ident) 
                 /// It reads the state and the block time at the node's best block, or at
                 /// the `at_block` pin of the handle, and runs the circuit there. The
                 /// provider needs a wallet only for a circuit that calls `ownPublicKey()`.
-                /// The attached shielded inputs stay on `Circuits` for the next call. See
+                /// The attached shielded inputs stay on `Circuits` for the next call. It
+                /// makes no transaction, so it ignores the TTL of `with_ttl`. See
                 /// `midnight_contract::Contract::simulate_with`.
                 pub async fn simulate(
                     self,

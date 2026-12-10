@@ -1033,7 +1033,8 @@ impl Fee<'_> {
 /// other consumer.
 ///
 /// `dust` pays the fee, from the [`Funding`] of the wallet. With `None`,
-/// another party pays it.
+/// another party pays it. The intents take the TTL that `ttl` asks for, as
+/// [`TransactionRequest::with_ttl`] describes.
 ///
 /// Requires mock fee proofs when the build funds itself. Balancing without
 /// them has to prove each round, which is the cost preparing exists to avoid.
@@ -1045,13 +1046,13 @@ impl Fee<'_> {
 pub async fn prepare_no_validate(
     tx_info: StandardTransactionInfo<DefaultDB, BuildContext>,
     dust: Option<&DustWallet<DefaultDB>>,
+    ttl: Option<std::time::Duration>,
 ) -> Result<PreparedTransfer, WalletError> {
-    prepare_with_ttl(tx_info, dust.map_or(Fee::None, Fee::Dust), None).await
+    prepare_with_ttl(tx_info, dust.map_or(Fee::None, Fee::Dust), ttl).await
 }
 
-/// [`prepare_no_validate`], with the fee that `fee` pays and the intent TTL
-/// that [`intent_ttl`] gives for `ttl`. It refuses a bad `ttl` before it
-/// spends or proves anything.
+/// [`prepare_no_validate`], with the fee that `fee` pays. It refuses a bad
+/// `ttl` before it spends or proves anything.
 async fn prepare_with_ttl(
     mut tx_info: StandardTransactionInfo<DefaultDB, BuildContext>,
     fee: Fee<'_>,
@@ -1890,6 +1891,83 @@ mod tests {
 
         // A build that pays its own fee adds a fee intent, which carries it.
         assert!(refuse_ttl_without_intent(&tx_info, true, ttl).is_ok());
+    }
+
+    /// Records the TTL of each intent that it gets to prove, then fails.
+    #[derive(Default)]
+    struct TtlRecorder(std::sync::Mutex<Vec<Timestamp>>);
+
+    #[async_trait]
+    impl ProofProvider<DefaultDB> for TtlRecorder {
+        async fn prove(
+            &self,
+            tx: midnight_helpers::UnprovenTransaction<DefaultDB>,
+            _rng: StdRng,
+            _resolver: &'static midnight_helpers::Resolver,
+            _cost_model: midnight_helpers::CostModel,
+        ) -> midnight_helpers::ProvenTransaction<DefaultDB> {
+            let ttls = tx.intents().map(|(_, intent)| intent.ttl);
+            self.0.lock().unwrap().extend(ttls);
+            panic!("the recorder proves nothing");
+        }
+    }
+
+    /// A contract part takes a TTL as a transfer does. The fill proves a call
+    /// before the wallet adds its fee, so the call's intent takes the TTL
+    /// there. A deploy or a maintenance update hands its TTL to the wallet,
+    /// which builds the intents. Without the TTL, the transaction and its
+    /// reservation live for the whole `global_ttl`.
+    #[tokio::test]
+    async fn a_contract_part_counts_its_ttl_from_the_chain_time_of_the_fill() {
+        use std::time::Duration;
+
+        use crate::build::{ContractPart, Fill, fill, fill_of};
+
+        const TTL: Duration = Duration::from_secs(300);
+        let context = context_at(1_000, 2_000);
+        let prover = Arc::new(TtlRecorder::default());
+        let one_intent = || {
+            let mut tx_info =
+                StandardTransactionInfo::new_from_context(context.clone(), prover.clone(), None);
+            tx_info.add_intent(
+                Segment::Fallible.into(),
+                Box::new(midnight_helpers::IntentInfo::<DefaultDB, BuildContext> {
+                    guaranteed_unshielded_offer: None,
+                    fallible_unshielded_offer: None,
+                    actions: Vec::new(),
+                }),
+            );
+            Box::new(tx_info)
+        };
+        let fill_part = |part, ttl| {
+            fill(
+                TransactionRequest::contract(part).with_ttl(ttl),
+                std::future::ready(Ok::<_, WalletError>(context.clone())),
+                prover.clone(),
+            )
+        };
+        let call = || ContractPart::Covered {
+            tx_info: one_intent(),
+            pins: Vec::new(),
+        };
+
+        let refused = fill_part(call(), Duration::ZERO).await;
+        assert!(
+            matches!(refused, Err(WalletError::TtlOutOfRange { .. })),
+            "{refused:?}"
+        );
+        assert!(prover.0.lock().unwrap().is_empty());
+
+        let proved = fill_part(call(), TTL).await;
+        assert!(matches!(proved, Err(WalletError::Proving(_))), "{proved:?}");
+        assert_eq!(*prover.0.lock().unwrap(), [Timestamp::from_secs(2_300)]);
+
+        let deploy = fill_part(ContractPart::Assembled(one_intent()), TTL);
+        let Fill::Assembled { tx_info, ttl } = fill_of(deploy.await.unwrap()) else {
+            panic!("an assembled part fills as one");
+        };
+        let prepared = prepare_no_validate(*tx_info, None, ttl).await.unwrap();
+        assert_eq!(prepared.expires_at(), Timestamp::from_secs(2_300));
     }
 
     /// A reservation must end when its transaction can no longer land, which
