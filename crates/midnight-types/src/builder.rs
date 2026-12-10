@@ -21,6 +21,7 @@ use midnight_helpers::{
 };
 
 use super::convert::{IntoLedger, IntoSdk};
+use crate::balance::saturating_sum;
 use crate::error::refuse_repeated_nullifiers;
 use crate::inputs::prepare_shielded_inputs;
 use crate::request::{CoinSelection, RequestKind, TransactionRequest};
@@ -98,7 +99,7 @@ impl Funding {
             .filter(|utxo| utxo.token_type.into_ledger() == token_type)
             .map(|utxo| (utxo, utxo.value))
             .collect();
-        let available = held(utxos.iter().map(|(_, value)| *value));
+        let available = saturating_sum(utxos.iter().map(|(_, value)| *value));
         select_inputs(utxos, amount, selection).ok_or_else(|| WalletError::InsufficientUnshielded {
             token_type: token_type.into_sdk(),
             required: amount,
@@ -345,13 +346,6 @@ fn select_inputs<T>(
     None
 }
 
-/// The sum of `values`, which is what a funding view holds of one token.
-fn held(values: impl IntoIterator<Item = u128>) -> u128 {
-    values
-        .into_iter()
-        .fold(0u128, |sum, value| sum.saturating_add(value))
-}
-
 async fn prove_tx_no_validate(
     tx_info: &mut StandardTransactionInfo<DefaultDB, BuildContext>,
     tx: UnprovenTx,
@@ -562,7 +556,7 @@ impl TransferBuilder {
             .filter(|(_, coin)| coin.type_ == spend_token)
             .map(|(nullifier, coin)| (nullifier, coin.value))
             .collect();
-        let available = held(coins.iter().map(|(_, value)| *value));
+        let available = saturating_sum(coins.iter().map(|(_, value)| *value));
         let (spent_shielded_inputs, change) = select_inputs(coins, spend_amount, coin_selection)
             .ok_or_else(|| WalletError::InsufficientShielded {
                 token_type: spend_token.into_sdk(),
@@ -1419,14 +1413,18 @@ fn plan_cover(
         if taken.left[&key] > 0 {
             return Err(WalletError::InsufficientShielded {
                 token_type: token.into_sdk(),
-                required: deficits
-                    .iter()
-                    .filter(|((t, _), _)| *t == token)
-                    .fold(0u128, |sum, (_, deficit)| sum.saturating_add(*deficit)),
-                available: coins
-                    .iter()
-                    .filter(|(_, t, _)| *t == token)
-                    .fold(0u128, |sum, (.., value)| sum.saturating_add(*value)),
+                required: saturating_sum(
+                    deficits
+                        .iter()
+                        .filter(|((t, _), _)| *t == token)
+                        .map(|(_, deficit)| *deficit),
+                ),
+                available: saturating_sum(
+                    coins
+                        .iter()
+                        .filter(|(_, t, _)| *t == token)
+                        .map(|(.., value)| *value),
+                ),
             });
         }
     }
@@ -1710,7 +1708,7 @@ fn gather_dust_spends(
     };
     // Short of the request, `speculative_spend` drew on every unreserved Dust
     // UTXO, so the spends hold all that the wallet can give.
-    let provided = held(spends.iter().map(|spend| spend.v_fee));
+    let provided = saturating_sum(spends.iter().map(|spend| spend.v_fee));
     if provided < required_amount {
         return Err(WalletError::InsufficientDust {
             required: required_amount,
