@@ -72,14 +72,11 @@ async fn a_fee_less_call_returns_the_changed_private_state_and_records_no_snapsh
     // The witness adds one to the default state, and the generated adapter
     // encodes the state with serde_json.
     assert_eq!(
-        call.next_private_state.as_deref(),
+        call.next_private_state
+            .as_ref()
+            .map(|state| state.as_bytes()),
         Some(&b"1"[..]),
         "the call must return the state that its witness computed"
-    );
-    let debug = format!("{call:?}");
-    assert!(
-        debug.contains("next_private_state: Some(1 bytes)"),
-        "the Debug of a fee-less call must print the size of the state, not its bytes: {debug}"
     );
     assert!(
         store

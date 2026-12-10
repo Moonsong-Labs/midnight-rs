@@ -78,20 +78,41 @@ pub struct Simulated<T, L> {
     pub events: Vec<crate::runtime::VersionedLogItem<InMemoryDB>>,
 }
 
+/// A contract's private state in the encoding of its journal.
+///
+/// Its `Debug` prints only the length, because a private state can hold a
+/// secret.
+pub struct EncodedPrivateState(Vec<u8>);
+
+impl EncodedPrivateState {
+    /// The encoded state, as [`PrivateStateProvider::append_pending`] takes
+    /// it.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for EncodedPrivateState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "EncodedPrivateState({} bytes)", self.0.len())
+    }
+}
+
 /// A circuit call proven and signed with no Dust fee, for another wallet to
 /// pay.
 ///
 /// The `without_fee` method of a generated call builder returns it. The SDK
 /// records no private-state snapshot for it, because the SDK does not see the
 /// verdict of a transaction that another party submits.
+#[derive(Debug)]
 pub struct FeeLessCall {
     /// The transaction. A send refuses it. Hand its bytes
     /// ([`TxEnvelope::into_bytes`]) to the payer, who completes them with
     /// `TransactionRequest::sponsor`. A drop hands back the wallet inputs
     /// that it reserved.
     pub tx: TxEnvelope,
-    /// The private state after the call's witnesses, in the encoding of the
-    /// journal. `None` when the witnesses left it as it was.
+    /// The private state after the call's witnesses. `None` when the
+    /// witnesses left it as it was.
     ///
     /// Record it when the payer's transaction applied: append it with
     /// [`PrivateStateProvider::append_pending`] on the journal head, keyed by
@@ -100,22 +121,7 @@ pub struct FeeLessCall {
     /// Until then, the next call on the contract starts from the state before
     /// this call. Record it before another call on the contract changes the
     /// journal head, because the witnesses started from that head.
-    pub next_private_state: Option<Vec<u8>>,
-}
-
-impl std::fmt::Debug for FeeLessCall {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let mut call = f.debug_struct("FeeLessCall");
-        call.field("tx", &self.tx);
-        match &self.next_private_state {
-            Some(state) => call.field(
-                "next_private_state",
-                &format_args!("Some({} bytes)", state.len()),
-            ),
-            None => call.field("next_private_state", &format_args!("None")),
-        };
-        call.finish()
-    }
+    pub next_private_state: Option<EncodedPrivateState>,
 }
 
 /// A circuit call that ran locally, before the build of its transaction
@@ -240,7 +246,7 @@ async fn settle_call(
     let mut next_private_state = None;
     if let Some(PendingSnapshot { store, state }) = snapshot {
         settle_snapshot(&*store, address, extrinsic_hash, waited.as_ref()).await?;
-        next_private_state = Some(state);
+        next_private_state = Some(EncodedPrivateState(state));
     }
     match waited {
         Ok(applied) => Ok(applied),
@@ -1446,7 +1452,9 @@ impl<P> Contract<P> {
         } = built;
         Ok(FeeLessCall {
             tx: transaction,
-            next_private_state: private_state.changed().then_some(private_state.after),
+            next_private_state: private_state
+                .changed()
+                .then_some(EncodedPrivateState(private_state.after)),
         })
     }
 
@@ -1824,7 +1832,9 @@ mod tests {
                 not_applied: midnight_provider::NotApplied::PartialSuccess(_),
                 next_private_state,
             } => assert_eq!(
-                next_private_state.as_deref(),
+                next_private_state
+                    .as_ref()
+                    .map(EncodedPrivateState::as_bytes),
                 Some(CALL_STATE),
                 "the error must hand back the state that the call computed"
             ),
@@ -1839,6 +1849,27 @@ mod tests {
     /// A wait that fails with no verdict leaves the call's fate unknown, so the
     /// pending snapshot stays: it is the only local record of a call that can
     /// still land. An arm that drops the snapshot on every wait error loses it.
+    /// A private state can hold a secret, and the `Debug` of an error reaches
+    /// logs through `{:?}`, `unwrap` and tracing fields. A derived `Debug` of
+    /// the state prints its bytes.
+    #[test]
+    fn the_debug_of_a_failed_call_hides_its_private_state() {
+        let call = TransactionReceipt {
+            block_hash: BlockHash::repeat_byte(1),
+            extrinsic_hash: ExtrinsicHash::repeat_byte(2),
+            transaction_hash: [3; 32].into(),
+        };
+        let err = ContractError::TransactionFailed {
+            not_applied: midnight_provider::NotApplied::PartialSuccess(call),
+            next_private_state: Some(EncodedPrivateState(b"secret".to_vec())),
+        };
+        let debug = format!("{err:?}");
+        assert!(
+            debug.contains("EncodedPrivateState(6 bytes)"),
+            "the Debug must print the length of the state only: {debug}"
+        );
+    }
+
     #[tokio::test]
     async fn a_call_of_unknown_fate_keeps_its_pending_snapshot() {
         let (_dir, store, snapshot, call) = landed_call().await;

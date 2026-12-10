@@ -175,7 +175,7 @@ pub enum ContractError {
         /// success applied the guaranteed part of the call, so this state can
         /// be the only record of a value that the witnesses gave to that
         /// part, such as a one-time secret.
-        next_private_state: Option<Vec<u8>>,
+        next_private_state: Option<crate::EncodedPrivateState>,
     },
 
     /// A deploy did not complete before the deploy deadline.

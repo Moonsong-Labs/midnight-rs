@@ -282,7 +282,12 @@ async fn main() -> anyhow::Result<()> {
     let address = secret_b.address();
     let parent = store_b.head_extrinsic(address).await?;
     store_b
-        .append_pending(address, receipt.extrinsic_hash.0, parent, &next_state)
+        .append_pending(
+            address,
+            receipt.extrinsic_hash.0,
+            parent,
+            next_state.as_bytes(),
+        )
         .await?;
     store_b
         .confirm(
