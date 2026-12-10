@@ -255,9 +255,7 @@ impl<W> MidnightProvider<W> {
         self
     }
 
-    /// Attach a [`PrivateStateProvider`] for per-contract private state (and an
-    /// optional per-contract signing-key slot; contract governance signs
-    /// externally and does not use it).
+    /// Attach a [`PrivateStateProvider`] for per-contract private state.
     ///
     /// Optional: contracts whose witnesses are stateless never need it. When
     /// attached, a circuit call loads the contract's private state before

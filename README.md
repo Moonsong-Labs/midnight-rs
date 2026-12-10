@@ -259,7 +259,7 @@ let contract           = pending.into_contract().await?;
 | `midnight-crypto` | Re-exports `midnight-base-crypto`, `midnight-curves` and `midnight-transient-crypto` as modules |
 | `midnight-contract` | Typed contract interactions: deploy, call, query, prove, submit |
 | `compact-bindgen` | `contract!` macro: generates typed bindings from `analyzed-ir.sexp` |
-| `midnight-private-state` | `PrivateStateProvider` store for per-contract private state and signing keys, with encrypted export and import |
+| `midnight-private-state` | `PrivateStateProvider` store for per-contract private state, with encrypted export and import |
 
 ## Development
 

@@ -12,8 +12,6 @@
 //!         address.txt                                # plaintext address marker (for export)
 //!         <020-padded-unix-nanos>-<extrinsic_hash_hex>.json
 //!           { status, extrinsicHash, blockHeight?, blockHash?, dependsOn?, data: base64 }
-//!     signing-keys/
-//!       <sha256(address)>.json   { address, data: base64 }
 //! ```
 //!
 //! On Unix, the store creates its directories 0700 and its files 0600.
@@ -45,24 +43,13 @@ use sha2::{Digest, Sha256};
 use tracing::{debug, warn};
 
 use crate::{
-    ConflictStrategy, EncryptedExport, ExportOptions, FORMAT_KEYS, FORMAT_STATES, ImportOptions,
-    ImportResult, PrivateStateError, PrivateStateProvider, Snapshot, SnapshotStatus, crypto,
+    ConflictStrategy, EncryptedExport, ExportOptions, FORMAT_STATES, ImportOptions, ImportResult,
+    PrivateStateError, PrivateStateProvider, Snapshot, SnapshotStatus, crypto,
 };
 
 const STATES_SUBDIR: &str = "states";
-const KEYS_SUBDIR: &str = "signing-keys";
 const ADDRESS_MARKER: &str = "address.txt";
 const JOURNAL_LOCK: &str = "journal.lock";
-
-/// Signing-key record (signing keys are a flat per-address slot; no
-/// journaling). `deny_unknown_fields` rejects malformed records on import.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct KeyRecord {
-    address: String,
-    #[serde(with = "crate::base64_bytes")]
-    data: Vec<u8>,
-}
 
 /// One entry in a private-state export: the address it belongs to plus the
 /// full [`Snapshot`]. The address is kept alongside so an import can recover
@@ -76,14 +63,13 @@ struct ExportEntry {
 
 /// Filesystem [`PrivateStateProvider`] for one wallet.
 ///
-/// State lives under `<root>/states/` (one directory per address) and signing
-/// keys under `<root>/signing-keys/`, plaintext at rest and owner-only on Unix.
+/// State lives under `<root>/states/` (one directory per address), plaintext at
+/// rest and owner-only on Unix.
 /// [`Self::for_wallet`] puts the root at `<base>/<sha256(wallet_address)>`, and
 /// [`Self::with_default_dir`] uses `~/.midnight/private-state/` as the base.
 ///
-/// `forget_all`, `clear_signing_keys`, `export_private_states` and
-/// `export_signing_keys` act on this one wallet's store. They do not touch the
-/// store of another wallet under the same base.
+/// `forget_all` and `export_private_states` act on this one wallet's store.
+/// They do not touch the store of another wallet under the same base.
 ///
 /// Every change to a journal, `forget` and `forget_all` included, holds an
 /// exclusive lock on `<root>/journal.lock`. So stores on one root, in one
@@ -116,17 +102,15 @@ fn hashed_name(s: &str) -> String {
 /// Whether `base` holds a store from before the per-wallet layout, which no
 /// store reads.
 fn unscoped_store_exists(base: &Path) -> bool {
-    [STATES_SUBDIR, KEYS_SUBDIR]
-        .iter()
-        .any(|subdir| base.join(subdir).exists())
+    base.join(STATES_SUBDIR).exists()
 }
 
 impl FsPrivateStateProvider {
     /// A store rooted at `root`.
     ///
     /// The root belongs to one wallet. Every caller that opens it reads every
-    /// journal and signing key under it. Use [`Self::for_wallet`] to give each
-    /// wallet its own root under one base.
+    /// journal under it. Use [`Self::for_wallet`] to give each wallet its own
+    /// root under one base.
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self {
             root: root.into(),
@@ -134,8 +118,7 @@ impl FsPrivateStateProvider {
         }
     }
 
-    /// A store for one wallet under `base`. Two wallets never share a journal
-    /// or a signing key.
+    /// A store for one wallet under `base`. Two wallets never share a journal.
     ///
     /// The root is `<base>/<sha256(wallet_address)>`. Give the wallet's
     /// unshielded address: its bech32 prefix names the network, so each
@@ -148,9 +131,8 @@ impl FsPrivateStateProvider {
     /// home directory is known.
     ///
     /// Logs a warning when that base still holds a store from before the
-    /// per-wallet layout. That store is not read: move its `states` and
-    /// `signing-keys` directories into the store root of the wallet that wrote
-    /// them.
+    /// per-wallet layout. That store is not read: move its `states` directory
+    /// into the store root of the wallet that wrote it.
     pub fn with_default_dir(wallet_address: &str) -> Option<Self> {
         let base = default_dir()?;
         let store = Self::for_wallet(&base, wallet_address);
@@ -159,7 +141,7 @@ impl FsPrivateStateProvider {
                 base = %base.display(),
                 wallet_root = %store.root.display(),
                 "private state under base belongs to no wallet and is not read; if this wallet \
-                 wrote it, move its states and signing-keys directories into wallet_root"
+                 wrote it, move its states directory into wallet_root"
             );
         }
         Some(store)
@@ -201,19 +183,9 @@ impl FsPrivateStateProvider {
         self.root.join(STATES_SUBDIR)
     }
 
-    fn keys_dir(&self) -> PathBuf {
-        self.root.join(KEYS_SUBDIR)
-    }
-
     /// `<states>/<sha256(address)>/`, the per-address journal directory.
     fn address_dir(&self, address: &str) -> PathBuf {
         self.states_dir().join(hashed_name(address))
-    }
-
-    /// `<keys>/<sha256(address)>.json`, the flat signing-key file.
-    fn key_path(&self, address: &str) -> PathBuf {
-        self.keys_dir()
-            .join(format!("{}.json", hashed_name(address)))
     }
 
     /// `<states>/<sha256(address)>/<nanos>-<extrinsic_hash>.json`, the file
@@ -490,26 +462,6 @@ impl PrivateStateProvider for FsPrivateStateProvider {
         self.with_journal_lock(|| clear_dir(&self.states_dir()))
     }
 
-    async fn set_signing_key(&self, address: &str, key: &[u8]) -> Result<(), PrivateStateError> {
-        let rec = KeyRecord {
-            address: address.to_string(),
-            data: key.to_vec(),
-        };
-        self.write_json_atomic(&self.key_path(address), &rec)
-    }
-
-    async fn get_signing_key(&self, address: &str) -> Result<Option<Vec<u8>>, PrivateStateError> {
-        Ok(read_json_opt::<KeyRecord>(&self.key_path(address))?.map(|rec| rec.data))
-    }
-
-    async fn remove_signing_key(&self, address: &str) -> Result<(), PrivateStateError> {
-        remove_file_opt(&self.key_path(address))
-    }
-
-    async fn clear_signing_keys(&self) -> Result<(), PrivateStateError> {
-        clear_dir(&self.keys_dir())
-    }
-
     async fn export_private_states(
         &self,
         opts: &ExportOptions,
@@ -528,60 +480,6 @@ impl PrivateStateProvider for FsPrivateStateProvider {
     ) -> Result<ImportResult, PrivateStateError> {
         let entries = crypto::open(FORMAT_STATES, data, opts)?;
         self.with_journal_lock(|| apply_import_entries(self, entries, opts.conflict))
-    }
-
-    async fn export_signing_keys(
-        &self,
-        opts: &ExportOptions,
-    ) -> Result<EncryptedExport, PrivateStateError> {
-        opts.check_password()?;
-        let mut records: Vec<KeyRecord> = Vec::new();
-        for (path, rec) in read_json_dir::<KeyRecord>(&self.keys_dir())? {
-            // Cross-check the filename: a signing-key file at
-            // `<sha256(address)>.json` whose JSON `address` field
-            // has been edited would otherwise migrate the key to
-            // the edited address through an export/import
-            // round-trip.
-            let expected = self.key_path(&rec.address);
-            if path != expected {
-                return Err(PrivateStateError::InvalidFormat(format!(
-                    "signing-key file at {} has an address that does not \
-                     match its filename hash (expected {})",
-                    path.display(),
-                    expected.display(),
-                )));
-            }
-            records.push(rec);
-        }
-        crypto::seal(FORMAT_KEYS, opts, &records)
-    }
-
-    async fn import_signing_keys(
-        &self,
-        data: &EncryptedExport,
-        opts: &ImportOptions,
-    ) -> Result<ImportResult, PrivateStateError> {
-        let records: Vec<KeyRecord> = crypto::open(FORMAT_KEYS, data, opts)?;
-
-        let resolved: Vec<(PathBuf, KeyRecord)> = records
-            .into_iter()
-            .map(|rec| (self.key_path(&rec.address), rec))
-            .collect();
-        reject_duplicate_paths(&resolved)?;
-
-        // Decide every record before the first write, so a conflict leaves
-        // the store unchanged.
-        let mut result = ImportResult::default();
-        let mut admitted = Vec::with_capacity(resolved.len());
-        for (path, rec) in &resolved {
-            if result.admit(path.exists(), opts.conflict, || rec.address.clone())? {
-                admitted.push((path, rec));
-            }
-        }
-        for (path, rec) in admitted {
-            self.write_json_atomic(path, rec)?;
-        }
-        Ok(result)
     }
 }
 
@@ -1148,18 +1046,6 @@ fn parse_hash(s: &str) -> Result<[u8; 32], PrivateStateError> {
     })
 }
 
-fn reject_duplicate_paths<T>(resolved: &[(PathBuf, T)]) -> Result<(), PrivateStateError> {
-    let mut seen = HashSet::with_capacity(resolved.len());
-    for (path, _) in resolved {
-        if !seen.insert(path.as_path()) {
-            return Err(PrivateStateError::InvalidFormat(
-                "export contains duplicate entries for the same key".into(),
-            ));
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1253,19 +1139,6 @@ mod tests {
         p.forget("0200aa").await.unwrap();
         assert!(p.head("0200aa").await.unwrap().is_none());
         assert_eq!(p.head("0200bb").await.unwrap().as_deref(), Some(&b"s2"[..]));
-    }
-
-    #[tokio::test]
-    async fn signing_keys_roundtrip() {
-        let (_dir, p) = provider();
-        assert!(p.get_signing_key("0200aa").await.unwrap().is_none());
-        p.set_signing_key("0200aa", b"key").await.unwrap();
-        assert_eq!(
-            p.get_signing_key("0200aa").await.unwrap().as_deref(),
-            Some(&b"key"[..])
-        );
-        p.remove_signing_key("0200aa").await.unwrap();
-        assert!(p.get_signing_key("0200aa").await.unwrap().is_none());
     }
 
     #[tokio::test]
@@ -1548,32 +1421,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn export_signing_keys_rejects_corrupt_on_disk_record() {
-        // A hand-edited (or otherwise corrupted) on-disk record with invalid
-        // base64 in `data` must not silently propagate into an export that
-        // would later fail to import.
-        let (_dir, p) = provider();
-        p.set_signing_key("0200aa", b"k").await.unwrap();
-        // Corrupt the file in place: replace `data` with non-base64.
-        let key_path = p.key_path("0200aa");
-        fs::write(
-            &key_path,
-            r#"{"address":"0200aa","data":"!!!not-base64!!!"}"#,
-        )
-        .unwrap();
-
-        let err = p
-            .export_signing_keys(&ExportOptions::new(PW))
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(err, PrivateStateError::Serialize(ref m)
-                if m.contains(&key_path.display().to_string())),
-            "expected Serialize naming the file, got {err:?}"
-        );
-    }
-
-    #[tokio::test]
     async fn head_errors_on_branching_journal() {
         // Two snapshots sharing the same `depends_on` parent: both are leaves,
         // so the journal has no unique head. `head` / `head_extrinsic` must
@@ -1619,57 +1466,6 @@ mod tests {
         assert!(
             matches!(err, PrivateStateError::InvalidFormat(ref m) if m.contains("no leaf")),
             "expected InvalidFormat with cycle message, got {err:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn import_signing_keys_decode_error_is_invalid_format() {
-        // A payload that decrypts cleanly but isn't a valid `Vec<KeyRecord>`
-        // (e.g., wrong shape) should surface as `InvalidFormat`, matching
-        // the snapshot-import error variant.
-        let exp = envelope(FORMAT_KEYS, &serde_json::json!({"not": "an array"}));
-
-        let (_dir, dst) = provider();
-        let err = dst
-            .import_signing_keys(&exp, &ImportOptions::new(PW))
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(err, PrivateStateError::InvalidFormat(_)),
-            "expected InvalidFormat, got {err:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn import_signing_keys_conflict_writes_nothing() {
-        let (_dir, dst) = provider();
-        dst.set_signing_key("0200aa", b"old").await.unwrap();
-        // The new key comes first, so an import that writes before it meets
-        // the conflict leaves that key behind.
-        let records = [
-            KeyRecord {
-                address: "0200bb".into(),
-                data: b"new".to_vec(),
-            },
-            KeyRecord {
-                address: "0200aa".into(),
-                data: b"other".to_vec(),
-            },
-        ];
-        let exp = envelope(FORMAT_KEYS, &records);
-
-        let err = dst
-            .import_signing_keys(&exp, &ImportOptions::new(PW))
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(err, PrivateStateError::ImportConflict(ref a) if a == "0200aa"),
-            "expected ImportConflict(0200aa), got {err:?}"
-        );
-        assert_eq!(dst.get_signing_key("0200bb").await.unwrap(), None);
-        assert_eq!(
-            dst.get_signing_key("0200aa").await.unwrap().as_deref(),
-            Some(&b"old"[..])
         );
     }
 
@@ -1856,27 +1652,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn export_signing_keys_rejects_filename_mismatch() {
-        let (_dir, p) = provider();
-        p.set_signing_key("0200aa", b"k").await.unwrap();
-        // Edit the JSON address field so its sha256 no longer matches the
-        // filename. The export must reject rather than rebind the key.
-        let key_path = p.key_path("0200aa");
-        let mut rec: KeyRecord = read_json_opt(&key_path).unwrap().unwrap();
-        rec.address = "0200ff".into();
-        p.write_json_atomic(&key_path, &rec).unwrap();
-        let err = p
-            .export_signing_keys(&ExportOptions::new(PW))
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(err, PrivateStateError::InvalidFormat(ref m)
-                if m.contains("does not match its filename hash")),
-            "expected InvalidFormat(filename mismatch), got {err:?}"
-        );
-    }
-
-    #[tokio::test]
     async fn import_rejects_post_merge_branching() {
         // Destination already has B<-A. Import a payload containing
         // C<-A. The merged journal has two leaves under A; the importer
@@ -2011,36 +1786,22 @@ mod tests {
     }
 
     /// The `with_default_dir` warning is the only pointer to a store from
-    /// before the per-wallet layout. Either old directory alone must trigger
-    /// it, and a per-wallet store under the same base must not.
+    /// before the per-wallet layout. An old store must trigger it, and a
+    /// per-wallet store under the same base must not.
     #[tokio::test]
     async fn unscoped_store_exists_detects_only_the_old_layout() {
-        let states_only = tempfile::TempDir::new().unwrap();
-        FsPrivateStateProvider::new(states_only.path())
+        let old = tempfile::TempDir::new().unwrap();
+        FsPrivateStateProvider::new(old.path())
             .append_pending("0200aa", ext(1), None, b"s1")
             .await
             .unwrap();
-        assert!(
-            unscoped_store_exists(states_only.path()),
-            "an old store with only private state"
-        );
-
-        let keys_only = tempfile::TempDir::new().unwrap();
-        FsPrivateStateProvider::new(keys_only.path())
-            .set_signing_key("0200aa", b"k")
-            .await
-            .unwrap();
-        assert!(
-            unscoped_store_exists(keys_only.path()),
-            "an old store with only signing keys"
-        );
+        assert!(unscoped_store_exists(old.path()), "an old store");
 
         let per_wallet = tempfile::TempDir::new().unwrap();
         let w = FsPrivateStateProvider::for_wallet(per_wallet.path(), "wallet-a");
         w.append_pending("0200aa", ext(1), None, b"s1")
             .await
             .unwrap();
-        w.set_signing_key("0200aa", b"k").await.unwrap();
         assert!(
             !unscoped_store_exists(per_wallet.path()),
             "a per-wallet store under the base"
@@ -2053,8 +1814,8 @@ mod tests {
         fs::metadata(path).unwrap().permissions().mode() & 0o777
     }
 
-    /// The journals and the signing keys are plaintext. Written at the
-    /// process umask, they are readable by every local user.
+    /// The journals are plaintext. Written at the process umask, they are
+    /// readable by every local user.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_new_store_is_owner_only() {
@@ -2063,7 +1824,6 @@ mod tests {
         p.append_pending("0200aa", ext(1), None, b"s1")
             .await
             .unwrap();
-        p.set_signing_key("0200aa", b"k").await.unwrap();
 
         let address_dir = p.address_dir("0200aa");
         let snapshot = p
@@ -2077,8 +1837,6 @@ mod tests {
             (address_dir.clone(), 0o700),
             (address_dir.join(ADDRESS_MARKER), 0o600),
             (snapshot, 0o600),
-            (p.keys_dir(), 0o700),
-            (p.key_path("0200aa"), 0o600),
         ] {
             let actual = mode_of(&path);
             assert_eq!(
@@ -2095,12 +1853,16 @@ mod tests {
     async fn a_write_does_not_follow_a_planted_link() {
         let base = tempfile::TempDir::new().unwrap();
         let p = FsPrivateStateProvider::for_wallet(base.path(), "wallet-a");
-        fs::create_dir_all(p.keys_dir()).unwrap();
+        let address_dir = p.address_dir("0200aa");
+        fs::create_dir_all(&address_dir).unwrap();
         let target = base.path().join("target");
         fs::write(&target, b"keep").unwrap();
-        std::os::unix::fs::symlink(&target, p.key_path("0200aa").with_extension("tmp")).unwrap();
+        let marker_tmp = address_dir.join(ADDRESS_MARKER).with_extension("tmp");
+        std::os::unix::fs::symlink(&target, marker_tmp).unwrap();
 
-        p.set_signing_key("0200aa", b"k").await.unwrap();
+        p.append_pending("0200aa", ext(1), None, b"s1")
+            .await
+            .unwrap();
 
         assert_eq!(fs::read(&target).unwrap(), b"keep");
     }

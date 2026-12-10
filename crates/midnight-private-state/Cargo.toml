@@ -4,7 +4,7 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "Per-contract private state and signing-key storage with password-encrypted export/import"
+description = "Per-contract private state storage with password-encrypted export/import"
 
 [dependencies]
 async-trait = { workspace = true }
