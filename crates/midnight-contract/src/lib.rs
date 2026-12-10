@@ -2,7 +2,7 @@ mod address;
 mod call;
 mod constructor;
 mod contract;
-pub mod deploy;
+mod deploy;
 mod error;
 mod indexer_events;
 mod ledger;
@@ -100,7 +100,6 @@ pub use offer::{ShieldedOffer, ShieldedPayment};
 // `midnight-wallet`.
 pub use midnight_types::SpendableShieldedCoin;
 
-// The `state` and `deploy` modules expose a small part of the code under
-// `Contract::deploy` and `Contract::at`. Bindgen-generated code reaches
-// `state::fetch_state`, and integration tests reach `deploy::deploy_funded`
-// and its `DeployResult`. Everything else stays inside the crate.
+// The `state` module exposes a small part of the code under `Contract::deploy`
+// and `Contract::at`. Bindgen-generated code reaches `state::fetch_state`.
+// Everything else stays inside the crate.
