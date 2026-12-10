@@ -115,21 +115,12 @@ struct PrivateStateChange {
     depends_on: Option<[u8; 32]>,
 }
 
-/// What to do with a contract's private state after a call, comparing the
-/// post-call buffer against the pre-call `baseline`.
-///
-/// In the single-slot world this had three variants (Unchanged / Store /
-/// Remove). The journal model collapses Store and Remove into one `Persist`
-/// arm: both record the post-call buffer as a new snapshot, and an empty
-/// buffer is a legitimate (but distinguishable) journal state. The old
-/// `Remove` variant claimed to drop the slot, which the journal can't
-/// honour without breaking lineage.
-#[derive(Debug, PartialEq, Eq)]
-enum PrivateStatePersist {
-    /// Witnesses didn't change it. No journal write.
-    Unchanged,
-    /// Witnesses produced a new buffer (empty or not). Append a snapshot.
-    Persist,
+impl PrivateStateChange {
+    /// Whether the witnesses changed the private state. A state cleared to
+    /// empty counts as a change.
+    fn changed(&self) -> bool {
+        self.after != self.baseline
+    }
 }
 
 /// Refuse to build a call for a contract with witnesses when no private-state
@@ -179,14 +170,6 @@ fn missing_zk_config() -> ContractError {
     )
 }
 
-fn private_state_persist(baseline: &[u8], post_call: &[u8]) -> PrivateStatePersist {
-    if post_call == baseline {
-        PrivateStatePersist::Unchanged
-    } else {
-        PrivateStatePersist::Persist
-    }
-}
-
 /// Settle a call from the result of its finality wait: return its
 /// [`TransactionReceipt`] when the chain applied it, and an error when it did
 /// not.
@@ -233,41 +216,34 @@ async fn record_and_submit(
 ) -> Result<(PendingTx, Option<Arc<dyn PrivateStateProvider>>), ContractError> {
     let extrinsic_hash = prepared.extrinsic_hash();
     let transaction_hash = prepared.transaction_hash();
-    let persist = private_state_persist(&private_state.baseline, &private_state.after);
     // Without a snapshot (no store, or the witnesses left the state
     // unchanged), the call has nothing to settle, and no error tells the
     // caller to reconcile one.
     let mut pending_snapshot_written = false;
 
-    if let Some(store) = &store {
-        // Explicit match so any future `PrivateStatePersist` variant
-        // fails to compile here and forces a deliberate decision.
-        match persist {
-            PrivateStatePersist::Unchanged => {}
-            PrivateStatePersist::Persist => {
-                // If `append_pending` fails (e.g. SnapshotAlreadyExists
-                // from a retry, a JournalConflict from a concurrent
-                // call, or an InvalidFormat journal) the tx has NOT been
-                // submitted yet, so we hand its inputs back, surface the
-                // error and stop before anything hits the wire.
-                let appended = store
-                    .append_pending(
-                        address,
-                        extrinsic_hash.0,
-                        private_state.depends_on,
-                        &private_state.after,
-                    )
-                    .await;
-                if let Err(source) = appended {
-                    drop(prepared);
-                    return Err(ContractError::PendingSnapshotFailed {
-                        extrinsic_hash,
-                        source,
-                    });
-                }
-                pending_snapshot_written = true;
-            }
+    if let Some(store) = &store
+        && private_state.changed()
+    {
+        // If `append_pending` fails (e.g. SnapshotAlreadyExists from a retry, a
+        // JournalConflict from a concurrent call, or an InvalidFormat journal)
+        // the tx has NOT been submitted yet, so we hand its inputs back,
+        // surface the error and stop before anything hits the wire.
+        let appended = store
+            .append_pending(
+                address,
+                extrinsic_hash.0,
+                private_state.depends_on,
+                &private_state.after,
+            )
+            .await;
+        if let Err(source) = appended {
+            drop(prepared);
+            return Err(ContractError::PendingSnapshotFailed {
+                extrinsic_hash,
+                source,
+            });
         }
+        pending_snapshot_written = true;
     }
 
     // Keep the snapshot on a failed submit: a `SubmitRpc` does not say
@@ -1399,9 +1375,7 @@ impl<P> Contract<P> {
             store.as_deref(),
         ))
         .await?;
-        if private_state_persist(&ran.private_state.baseline, &ran.private_state.after)
-            == PrivateStatePersist::Persist
-        {
+        if ran.private_state.changed() {
             return Err(ContractError::UnrecordedPrivateState {
                 address: self.address.clone(),
             });
@@ -1698,23 +1672,6 @@ impl<P> Contract<P> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn private_state_persist_decision() {
-        use PrivateStatePersist::*;
-        // Unchanged: a witness didn't touch the state (incl. the stateless
-        // empty == empty case). Nothing is written.
-        assert_eq!(private_state_persist(b"abc", b"abc"), Unchanged);
-        assert_eq!(private_state_persist(b"", b""), Unchanged);
-        // Persist: a witness produced a different buffer. The journal
-        // model records both "new non-empty" and "cleared to empty" as
-        // snapshots so lineage stays intact; consumers that need to
-        // distinguish "cleared" from "never written" check whether the
-        // head snapshot's data is empty.
-        assert_eq!(private_state_persist(b"", b"new"), Persist);
-        assert_eq!(private_state_persist(b"old", b"new"), Persist);
-        assert_eq!(private_state_persist(b"old", b""), Persist);
-    }
 
     const CALL_ADDRESS: &str = "0200aa";
     const LAST_GOOD: [u8; 32] = [9; 32];
