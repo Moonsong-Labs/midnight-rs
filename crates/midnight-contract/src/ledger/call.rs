@@ -13,7 +13,8 @@ use midnight_helpers::coin_structure::transfer::Recipient;
 use midnight_helpers::{
     AlignedValue, BuildContext, BuildContractAction, BuildUtxoOutput, BuilderContext,
     ContractAddress, ContractCallPrototype, DefaultDB, EntryPointBuf, IntentInfo, KeyLocation,
-    OfferInfo, ProofPreimage, Transcript, UnshieldedOfferInfo, UnshieldedWallet, UtxoOutputInfo,
+    OfferInfo, ProofPreimage, StandardTransactionInfo, Transcript, UnshieldedOfferInfo,
+    UnshieldedWallet, UtxoOutputInfo,
 };
 use midnight_provider::MidnightProvider;
 use midnight_typed_state::{ContractState, InMemoryDB};
@@ -25,11 +26,6 @@ use crate::address::format_contract_address;
 use crate::call::ShieldedInputs;
 use crate::error::ContractError;
 use crate::runtime;
-
-/// The segment of the intent that a call, a deploy or a maintenance update
-/// adds. A call's fallible offers and fallible transients ride in it too.
-pub(crate) const INTENT_SEGMENT: midnight_helpers::SegmentId =
-    midnight_helpers::Segment::Fallible as midnight_helpers::SegmentId;
 
 /// The outputs that pay what a transcript claims to send.
 ///
@@ -266,7 +262,6 @@ pub(crate) async fn call_transaction<W: MidnightWallet>(
     // 6. The provider proves the call with no fee, then the wallet covers it.
     //    The cover prices and proves its part on the same context, after the
     //    call.
-    tx_info.add_intent(INTENT_SEGMENT, Box::new(intent_info));
     // Attach a Zswap output for every coin the circuit created via
     // `createZswapOutput` (shielded mints/sends). Each carries the circuit's
     // exact coin, and a discovery ciphertext when `build_shielded_offer_outputs`
@@ -274,9 +269,8 @@ pub(crate) async fn call_transaction<W: MidnightWallet>(
     //
     // Route each coin to the offer for the segment its creating op was
     // partitioned into (see `fallible_commitments`): guaranteed coins stay in
-    // the guaranteed offer, fallible coins ride at the intent's segment
-    // (`INTENT_SEGMENT`). Segment must match or the tx fails
-    // `AllCommitmentsSubsetCheckFailure`.
+    // the guaranteed offer, fallible coins ride at the intent's segment.
+    // Segment must match or the tx fails `AllCommitmentsSubsetCheckFailure`.
     // Coins the circuit asked to spend via `createZswapInput` (issue #122 gap 3
     // / the `sendShielded` path). Each is spent against `kernel.self()`, so
     // compute its contract-owned commitment to pair it with the matching
@@ -291,7 +285,7 @@ pub(crate) async fn call_transaction<W: MidnightWallet>(
         pending_input_coins.push((coin.commitment(&self_recipient), coin));
     }
 
-    let mut offers = SegmentOffers::new();
+    let mut offers = SegmentOffers::new(&mut tx_info.rng);
     for (commitment, output) in build_shielded_offer_outputs(
         &exec_result.zswap_outputs,
         coin_encryption_keys,
@@ -311,17 +305,18 @@ pub(crate) async fn call_transaction<W: MidnightWallet>(
         };
         if let Some((idx, contract)) = paired {
             pending_input_coins.remove(idx);
+            let segment = if is_fallible {
+                offers.segment
+            } else {
+                midnight_helpers::Segment::Guaranteed.into()
+            };
             offers
                 .at(is_fallible)
                 .transients
                 .push(Box::new(ContractOwnedTransient {
                     coin: output.coin,
                     contract,
-                    segment: if is_fallible {
-                        INTENT_SEGMENT
-                    } else {
-                        midnight_helpers::Segment::Guaranteed.into()
-                    },
+                    segment,
                 }));
         } else {
             offers.at(is_fallible).outputs.push(Box::new(output));
@@ -341,14 +336,7 @@ pub(crate) async fn call_transaction<W: MidnightWallet>(
         )));
     }
 
-    let SegmentOffers {
-        guaranteed,
-        fallible,
-    } = offers;
-    tx_info.set_guaranteed_offer(guaranteed);
-    if !fallible.outputs.is_empty() || !fallible.transients.is_empty() {
-        tx_info.fallible_offers.insert(INTENT_SEGMENT, fallible);
-    }
+    add_call(&mut tx_info, intent_info, offers);
     // The wallet's part rides beside the call, which leaves the circuit proof
     // as it is. A transaction with no user circuit can take
     // `super::deploy::assembled` instead.
@@ -367,21 +355,46 @@ pub(crate) async fn call_transaction<W: MidnightWallet>(
     Ok(provider.fill(request).await?)
 }
 
+/// Add a call to `tx_info`: its `intent` and the fallible offer of `offers`
+/// at the segment of `offers`, and the guaranteed offer.
+fn add_call(
+    tx_info: &mut StandardTransactionInfo<DefaultDB, BuildContext>,
+    intent: IntentInfo<DefaultDB, BuildContext>,
+    offers: SegmentOffers,
+) {
+    let SegmentOffers {
+        segment,
+        guaranteed,
+        fallible,
+    } = offers;
+    tx_info.add_intent(segment, Box::new(intent));
+    tx_info.set_guaranteed_offer(guaranteed);
+    if !fallible.outputs.is_empty() || !fallible.transients.is_empty() {
+        tx_info.fallible_offers.insert(segment, fallible);
+    }
+}
+
 /// A call's two Zswap offers: the guaranteed one, and the fallible one at
-/// [`INTENT_SEGMENT`].
+/// `segment`, the segment of the call's intent.
 struct SegmentOffers {
+    segment: midnight_helpers::SegmentId,
     guaranteed: OfferInfo<DefaultDB, BuildContext>,
     fallible: OfferInfo<DefaultDB, BuildContext>,
 }
 
 impl SegmentOffers {
-    fn new() -> Self {
+    /// Empty offers for a call whose intent takes a segment drawn from `rng`.
+    ///
+    /// The draw skips the segments that the other builds take, so that two
+    /// calls merge (see [`merge_transactions`](midnight_provider::merge_transactions)).
+    fn new(rng: &mut impl rand::Rng) -> Self {
         let empty = || OfferInfo {
             inputs: Vec::new(),
             outputs: Vec::new(),
             transients: Vec::new(),
         };
         Self {
+            segment: rng.gen_range(2..midnight_types::build::DUST_FEE_SEGMENT),
             guaranteed: empty(),
             fallible: empty(),
         }
@@ -544,8 +557,8 @@ struct ContractOwnedTransient {
     /// and origin of the spend.
     contract: ContractAddress,
     /// The segment the coin's create/spend ops partitioned into: the
-    /// guaranteed segment, or `INTENT_SEGMENT` when fallible. The input and
-    /// output halves share it.
+    /// guaranteed segment, or the segment of the call's intent when fallible.
+    /// The input and output halves share it.
     segment: u16,
 }
 
@@ -712,6 +725,56 @@ mod tests {
             })
             .collect();
         assert_eq!(sealed_to, [Some(wallet.enc_public_key), None]);
+    }
+
+    /// The ledger refuses to merge two intents at one segment, and it checks
+    /// the claims of a call's fallible transcript against the fallible offer
+    /// at the segment of the call's intent.
+    #[test]
+    fn each_call_takes_a_segment_of_its_own_for_its_intent_and_fallible_offer() {
+        use midnight_helpers::FromContext;
+
+        let context = Arc::new(BuildContext::new_from_wallet_seeds("undeployed", &[]));
+        let segment_of_call = |seed| {
+            let mut tx_info = StandardTransactionInfo::new_from_context(
+                context.clone(),
+                Arc::new(midnight_helpers::LocalProofServer::default()),
+                Some(seed),
+            );
+            let mut offers = SegmentOffers::new(&mut tx_info.rng);
+            offers.at(true).outputs.push(Box::new(MintedCoinOutput {
+                coin: ZswapCoinInfo {
+                    nonce: Nonce(HashOutput([7u8; 32])),
+                    type_: ShieldedTokenType(HashOutput([8u8; 32])),
+                    value: 4200,
+                },
+                recipient: MintRecipient::User {
+                    cpk: a_wallet().coin_public_key,
+                    epk: None,
+                },
+            }));
+            let intent = IntentInfo {
+                guaranteed_unshielded_offer: None,
+                fallible_unshielded_offer: None,
+                actions: Vec::new(),
+            };
+            add_call(&mut tx_info, intent, offers);
+
+            let intents: Vec<_> = tx_info.intents.keys().copied().collect();
+            let fallible: Vec<_> = tx_info.fallible_offers.keys().copied().collect();
+            assert_eq!(fallible, intents, "the fallible offer leaves its intent");
+            intents[0]
+        };
+
+        let segments = [segment_of_call([1u8; 32]), segment_of_call([2u8; 32])];
+        assert_ne!(segments[0], segments[1], "two calls of one wallet collide");
+        for segment in segments {
+            assert!(
+                segment > super::super::deploy::INTENT_SEGMENT
+                    && segment < midnight_types::build::DUST_FEE_SEGMENT,
+                "segment {segment} collides with a deploy, a transfer or a sponsor's fee"
+            );
+        }
     }
 
     fn a_wallet() -> midnight_helpers::ShieldedWallet<DefaultDB> {
