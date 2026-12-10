@@ -201,9 +201,9 @@ impl TransactionRequest {
     /// fill refuses a deficit of one. A `tx` that already pays its own fee
     /// comes back unchanged, with nothing reserved.
     ///
-    /// The Dust that the part spends stays reserved until the earliest TTL of
-    /// the intents of `tx`. When `tx` has no intent, it stays reserved for the
-    /// chain's `global_ttl` after the chain time.
+    /// The Dust that the part spends stays reserved until the reservation
+    /// expires (see
+    /// [`PreparedTransfer::expires_at`](crate::build::PreparedTransfer::expires_at)).
     pub fn sponsor(tx: Vec<u8>) -> Self {
         Self::paid(RequestKind::Sponsor(Sponsored(tx)))
     }

@@ -193,14 +193,33 @@ impl PreparedTransfer {
         tx: UnprovenTx,
         dust_spends: Spends,
     ) -> Self {
-        // Read both from the context and the transaction this build made
-        // rather than take them as arguments, so they cannot disagree.
+        let no_intent = longest_ttl(&tx_info.context);
+        Self::expiring(tx_info, tx, dust_spends, no_intent)
+    }
+
+    /// [`Self::new`], with `no_intent` as the expiry of a transaction that
+    /// carries no intent.
+    fn expiring(
+        tx_info: StandardTransactionInfo<DefaultDB, BuildContext>,
+        tx: UnprovenTx,
+        dust_spends: Spends,
+        no_intent: Timestamp,
+    ) -> Self {
+        // Read the stamp and every TTL from the context and the transaction
+        // this build made, so they cannot disagree.
         let reserved_at = chain_time(&tx_info.context.latest_block_context());
+        let dust_grace_period = tx_info
+            .context
+            .with_ledger_state(|ls| ls.parameters.dust.dust_grace_period);
         let expires_at = tx
             .intents()
-            .map(|(_, intent)| intent.ttl)
+            .map(|(_, intent)| match &intent.dust_actions {
+                Some(dust) => intent.ttl.min(dust.ctime + dust_grace_period),
+                None => intent.ttl,
+            })
             .min()
-            .unwrap_or_else(|| longest_ttl(&tx_info.context));
+            .unwrap_or(no_intent)
+            .max(reserved_at);
         Self {
             tx_info,
             tx,
@@ -245,12 +264,18 @@ impl PreparedTransfer {
     }
 
     /// The chain time after which this build's transaction can no longer
-    /// land: the earliest TTL of its intents. Reserve its inputs until then.
+    /// land. Reserve its inputs until then.
     ///
-    /// A transaction with no intent carries no TTL, and it gets the chain's
-    /// `global_ttl` after the chain time of the build. A build from
-    /// [`balance_external`] expires with the transaction that it covers, as
+    /// That is the earliest TTL of its intents. An intent with Dust actions
+    /// can end sooner: the chain refuses them once the block time passes
+    /// their `ctime` plus the chain's `dust_grace_period`. A transaction with
+    /// no intent carries no TTL, and it gets the chain's `global_ttl` after
+    /// the chain time of the build. A build from [`balance_external`] expires
+    /// no later than the earliest TTL of the transaction that it covers, as
     /// that function describes.
+    ///
+    /// It is never before [`Self::reserved_at`], so a later build at the same
+    /// chain time cannot take these inputs with the same stamp.
     pub fn expires_at(&self) -> Timestamp {
         self.expires_at
     }
@@ -1096,7 +1121,7 @@ fn fee_segment(external: &FinalizedTx) -> Result<u16, WalletError> {
         .ok_or_else(|| WalletError::Transfer("no intent segment left for the fee".into()))
 }
 
-/// The TTL of the cover's fee intent for `external`, and the expiry of
+/// The TTL of the cover's fee intent for `external`, and the latest expiry of
 /// everything that the cover reserves. It is the earliest TTL of the intents
 /// of `external`, kept between the chain time of `context` and
 /// [`longest_ttl`]. With no intent, it is [`longest_ttl`].
@@ -1107,8 +1132,8 @@ fn fee_segment(external: &FinalizedTx) -> Result<u16, WalletError> {
 /// The lower bound: a TTL that already passed would let the next build at the
 /// same chain time evict this reservation. That build would take the same
 /// inputs with the same stamp. A release of this build would then drop the
-/// reservation of that build too. The wallet keeps a reservation while its TTL
-/// is at or after the chain time. So a TTL at the chain time keeps the
+/// reservation of that build too. The wallet keeps a reservation while its
+/// expiry is at or after the chain time. So a TTL at the chain time keeps the
 /// reservation through every build at that chain time.
 fn fee_ttl(external: &FinalizedTx, context: &BuildContext) -> Timestamp {
     let longest = longest_ttl(context);
@@ -1159,11 +1184,12 @@ pub enum Cover {
 ///
 /// The shielded inputs, the UTXOs and the Dust come from `funding`. Each UTXO
 /// holds a placeholder signature, which the wallet replaces after the proof.
-/// The reservation of the part, and its intent, take the earliest TTL of the
-/// intents of `external`, kept between the chain time of the build (see
-/// [`chain_time`]) and the chain's `global_ttl` after it. So what the part
-/// reserves expires when the merged transaction can no longer land. When
-/// `external` has no intent, they get `global_ttl` after the chain time.
+/// The intent of the part takes the earliest TTL of the intents of
+/// `external`, kept between the chain time of the build (see
+/// [`chain_time`]) and the chain's `global_ttl` after it. When `external` has
+/// no intent, it gets `global_ttl` after the chain time. What the part
+/// reserves expires no later than that TTL (see
+/// [`PreparedTransfer::expires_at`]).
 ///
 /// `None` when the part has nothing to add: no deficit to cover, no pin, and
 /// no Dust to draw. An intent with no spends is one the ledger rejects.
@@ -1251,10 +1277,9 @@ pub fn balance_external(
         let Some(part) = part else {
             return Ok(None);
         };
-        let mut prepared = PreparedTransfer::new(tx_info, part, spends);
+        let mut prepared = PreparedTransfer::expiring(tx_info, part, spends, ttl);
         prepared.set_spent_shielded_inputs(plan.inputs.iter().map(|(n, _)| *n).collect());
         prepared.set_spent_unshielded_inputs(spent_utxos);
-        prepared.expires_at = ttl;
         prepared.external = Some(external.clone());
         return Ok(Some(prepared));
     }
@@ -1976,14 +2001,7 @@ mod tests {
     #[test]
     fn a_build_expires_with_its_earliest_intent() {
         let context = context_at(1_000, 2_000);
-        let prepared = |tx| {
-            let tx_info = StandardTransactionInfo::new_from_context(
-                context.clone(),
-                Arc::new(midnight_helpers::LocalProofServer::default()),
-                None,
-            );
-            PreparedTransfer::new(tx_info, tx, Vec::new())
-        };
+        let prepared = |tx| prepared_on(&context, tx);
 
         assert_eq!(
             prepared(unproven_expiring_at(&[4_000, 3_000])).expires_at(),
@@ -1993,6 +2011,75 @@ mod tests {
             prepared(unproven_expiring_at(&[])).expires_at(),
             Timestamp::from_secs(2_000) + global_ttl_of(&context)
         );
+    }
+
+    /// An unproven transaction with one intent that expires at `ttl` and
+    /// carries Dust actions at `ctime`.
+    fn unproven_paying_with_dust(ctime: Timestamp, ttl: Timestamp) -> UnprovenTx {
+        use midnight_helpers::SeedableRng;
+        let mut intent: UnprovenIntent<DefaultDB> =
+            Intent::empty(&mut StdRng::seed_from_u64(7), ttl);
+        intent.dust_actions = Some(Sp::new(DustActions {
+            spends: Vec::new().into(),
+            registrations: Vec::new().into(),
+            ctime,
+        }));
+        Transaction::from_intents("undeployed", HashMapStorage::new().insert(1, intent))
+    }
+
+    fn prepared_on(context: &Arc<BuildContext>, tx: UnprovenTx) -> PreparedTransfer {
+        let tx_info = StandardTransactionInfo::new_from_context(
+            context.clone(),
+            Arc::new(midnight_helpers::LocalProofServer::default()),
+            None,
+        );
+        PreparedTransfer::new(tx_info, tx, Vec::new())
+    }
+
+    /// The chain refuses Dust actions once the block time passes their
+    /// `ctime` plus the grace period, so a build that pays with Dust cannot
+    /// land after that, whatever its TTL. An intent with no Dust lands until
+    /// its TTL. The grace period counts from the `ctime`, the Dust anchor,
+    /// which trails the chain time.
+    #[test]
+    fn a_build_that_pays_with_dust_expires_when_its_dust_leaves_the_grace_period() {
+        let ctime = Timestamp::from_secs(1_000_000);
+        let context = context_at(1_000_000, 1_000_600);
+        let grace_end =
+            ctime + context.with_ledger_state(|ls| ls.parameters.dust.dust_grace_period);
+        let minute = midnight_helpers::Duration::from_secs(60);
+        let prepared = |tx| prepared_on(&context, tx);
+
+        assert_eq!(
+            prepared(unproven_paying_with_dust(ctime, grace_end + minute)).expires_at(),
+            grace_end
+        );
+        assert_eq!(
+            prepared(unproven_paying_with_dust(ctime, grace_end - minute)).expires_at(),
+            grace_end - minute
+        );
+        assert_eq!(
+            prepared(unproven_expiring_at(&[(grace_end + minute).to_secs()])).expires_at(),
+            grace_end + minute
+        );
+    }
+
+    /// A release matches an entry by its input and its stamp. A build whose
+    /// Dust left the grace period before its chain time cannot land, but an
+    /// expiry before that chain time would let the next build at the same
+    /// chain time take its inputs with the same stamp.
+    #[test]
+    fn a_build_expires_no_earlier_than_its_chain_time() {
+        let chain_now = Timestamp::from_secs(1_000_000);
+        let context = context_at(1_000_000, 1_000_000);
+        let grace = context.with_ledger_state(|ls| ls.parameters.dust.dust_grace_period);
+        let stale = chain_now - grace - midnight_helpers::Duration::from_secs(60);
+
+        let prepared = prepared_on(
+            &context,
+            unproven_paying_with_dust(stale, chain_now + grace),
+        );
+        assert_eq!(prepared.expires_at(), chain_now);
     }
 
     /// The sponsor's Dust must stay reserved no longer than the transaction
@@ -2023,18 +2110,10 @@ mod tests {
     fn a_build_after_an_expired_one_carries_a_later_stamp() {
         let anchor = 1_000;
         let t0 = 2_000;
-        let prepared = |context, tx| {
-            let tx_info = StandardTransactionInfo::new_from_context(
-                context,
-                Arc::new(midnight_helpers::LocalProofServer::default()),
-                None,
-            );
-            PreparedTransfer::new(tx_info, tx, Vec::new())
-        };
 
-        let a = prepared(context_at(anchor, t0), unproven_expiring_at(&[t0 + 60]));
-        let b = prepared(
-            context_at(anchor, t0 + 120),
+        let a = prepared_on(&context_at(anchor, t0), unproven_expiring_at(&[t0 + 60]));
+        let b = prepared_on(
+            &context_at(anchor, t0 + 120),
             unproven_expiring_at(&[t0 + 180]),
         );
         assert!(b.reserved_at() > a.expires_at());

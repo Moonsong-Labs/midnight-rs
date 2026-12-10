@@ -19,9 +19,9 @@
 //!   dead. The drop of an unsent stage of a transaction releases its
 //!   reservation through [`PendingBook::release`].
 //! - **TTL eviction**: once the chain time passes an entry's `expires_at`,
-//!   the TTL of the transaction it was made for, that transaction can no
-//!   longer land, and the entry is dropped. This is the backstop for
-//!   transactions that neither confirm nor get released.
+//!   the transaction it was made for can no longer land, and the entry is
+//!   dropped. This is the backstop for transactions that neither confirm nor
+//!   get released.
 //!
 //! A reservation reaches its own file (`pending.json`) once its build is
 //! proven ([`PendingReservations::mark_proven`]), so a process restart
@@ -58,7 +58,8 @@ pub(crate) struct PendingDustBatch {
     pub nullifiers: Vec<DustNullifier>,
     /// The chain time of the build context, which a release names.
     pub reserved_at: Timestamp,
-    /// The TTL of the transaction, for TTL eviction.
+    /// The time after which the transaction can no longer land, for TTL
+    /// eviction.
     pub expires_at: Timestamp,
     /// Whether the build is proven, so `pending.json` keeps the batch.
     pub proven: bool,
@@ -234,9 +235,10 @@ impl PendingReservations {
     /// then selects an input the second one is still spending.
     ///
     /// A later build takes a reserved input only after a release, or after
-    /// the chain time passes the TTL of the reservation. A TTL is never before
-    /// the chain time of its build. So after that TTL, a later build carries a
-    /// later stamp when its context is as new as the wallet's chain view.
+    /// the chain time passes the expiry of the reservation. An expiry is never
+    /// before the chain time of its build. So after that expiry, a later build
+    /// carries a later stamp when its context is as new as the wallet's chain
+    /// view.
     /// [`crate::state::Wallet::funding`] re-anchors the context of a funded build
     /// on that view.
     ///
@@ -294,8 +296,8 @@ impl PendingReservations {
 /// Whether a reservation that expires at `expires_at` can still let its
 /// transaction land at the chain time `now`.
 ///
-/// Past `expires_at`, the TTL of the transaction it was made for, that
-/// transaction is dead, so its inputs are free again.
+/// Past `expires_at`, the transaction it was made for can no longer land, so
+/// its inputs are free again.
 pub(crate) fn within_ttl(expires_at: Timestamp, now: Timestamp) -> bool {
     expires_at >= now
 }
