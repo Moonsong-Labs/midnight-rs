@@ -62,7 +62,7 @@ struct MockState {
     /// When set, the block query answers with a GraphQL error. The client
     /// does not retry that error, so a resync fails at once.
     fail_block: AtomicBool,
-    /// When set, the mock serves the block of chain B; see `SwappableChain`.
+    /// When set, the mock serves the block of chain B; see `chain_block`.
     replaced: AtomicBool,
 }
 
@@ -192,12 +192,12 @@ fn builder() -> WalletBuilder {
 }
 
 fn provider() -> MidnightProvider {
-    // The node URL is never dialed in these paths.
+    // Nothing listens there, so each node query fails at once.
     MidnightProvider::new("ws://127.0.0.1:1")
 }
 
 /// A node that answers no query. A wallet synced from it holds no chain pin,
-/// so its later syncs send the chain view no query either.
+/// and each of its syncs skips the indexer check.
 struct SilentNode;
 
 #[async_trait::async_trait]
@@ -354,40 +354,40 @@ fn chain_block(replaced: bool, height: u64) -> BlockHash {
     hash
 }
 
-/// The node of a chain that can be replaced under the wallet and the mock
-/// indexer, on command.
+/// The node of a chain that can be replaced under the wallet, on command.
 ///
-/// Chain A is 100 blocks tall. Chain B replaced it, and it is taller. The
-/// mock indexer serves the block of the same chain, as an indexer of a reset
-/// devnet does.
+/// Chain A is 100 blocks tall. Chain B replaced it, and it is taller.
 struct SwappableChain {
-    state: Arc<MockState>,
+    replaced: AtomicBool,
 }
 
 impl SwappableChain {
-    fn new(state: &Arc<MockState>) -> Self {
+    fn new() -> Self {
         Self {
-            state: Arc::clone(state),
+            replaced: AtomicBool::new(false),
         }
     }
 
     fn replace(&self) {
-        self.state.replaced.store(true, Ordering::SeqCst);
-    }
-
-    fn replaced(&self) -> bool {
-        self.state.replaced.load(Ordering::SeqCst)
+        self.replaced.store(true, Ordering::SeqCst);
     }
 }
 
 #[async_trait::async_trait]
 impl midnight_wallet::chain_pin::ChainView for SwappableChain {
     async fn block_hashes_at(&self, height: u64) -> Option<Vec<BlockHash>> {
-        Some(vec![chain_block(self.replaced(), height)])
+        Some(vec![chain_block(
+            self.replaced.load(Ordering::SeqCst),
+            height,
+        )])
     }
 
     async fn finalized_height(&self) -> Option<u64> {
-        Some(if self.replaced() { 200 } else { 100 })
+        Some(if self.replaced.load(Ordering::SeqCst) {
+            200
+        } else {
+            100
+        })
     }
 }
 
@@ -415,7 +415,7 @@ impl midnight_wallet::chain_pin::SyncSource for SwappableChain {
 #[tokio::test]
 async fn a_chain_replaced_during_a_resync_is_caught_by_the_next_one() {
     let (url, state) = spawn_mock().await;
-    let chain = SwappableChain::new(&state);
+    let chain = SwappableChain::new();
 
     let wallet = builder()
         .sync(&chain, &url)
@@ -432,7 +432,9 @@ async fn a_chain_replaced_during_a_resync_is_caught_by_the_next_one() {
         tokio::time::timeout(Duration::from_secs(30), wallet.sync(&chain)),
         async {
             tokio::time::sleep(Duration::from_secs(2)).await;
+            // A reset devnet replaces the chain of the node and the indexer.
             chain.replace();
+            state.replaced.store(true, Ordering::SeqCst);
         }
     );
     resync
@@ -450,6 +452,47 @@ async fn a_chain_replaced_during_a_resync_is_caught_by_the_next_one() {
         matches!(err, WalletError::ChainMismatch { .. }),
         "expected ChainMismatch, got {err:?}"
     );
+}
+
+/// An indexer of another chain than the node fails each kind of sync.
+///
+/// The first sync refuses before its replay opens a subscription. A check
+/// after that replay leaves the other chain's cursors in the snapshot, and a
+/// later sync against the right indexer resumes them past the chain pin.
+#[tokio::test]
+async fn an_indexer_of_another_chain_fails_the_sync() {
+    let (url, state) = spawn_mock().await;
+    let node = SwappableChain::new();
+    let wallet = builder()
+        .sync(&node, &url)
+        .await
+        .expect("initial sync against the mock indexer");
+
+    state.replaced.store(true, Ordering::SeqCst);
+    let opened = state.opened_subs.load(Ordering::SeqCst);
+    let first = builder()
+        .sync(&node, &url)
+        .await
+        .expect_err("a first sync must refuse the indexer");
+    let streamed = builder()
+        .sync_with_progress(&node, &url)
+        .await
+        .expect_err("a streamed first sync must refuse the indexer");
+    assert_eq!(
+        state.opened_subs.load(Ordering::SeqCst),
+        opened,
+        "a first sync must refuse before its replay"
+    );
+    let resync = wallet
+        .sync(&node)
+        .await
+        .expect_err("a resync must refuse the indexer");
+    for err in [first, streamed, resync] {
+        assert!(
+            matches!(err, WalletError::IndexerChainMismatch { height, .. } if height == MOCK_HEIGHT),
+            "expected IndexerChainMismatch at the indexer's height, got {err:?}"
+        );
+    }
 }
 
 /// Dropping the `BackgroundSync` aborts its task. The pass in flight closes
@@ -539,10 +582,10 @@ impl midnight_wallet::chain_pin::ChainView for PanickingChain {
 /// A wait that does not see the task end waits for a pass that never comes.
 #[tokio::test]
 async fn a_panicked_pass_ends_the_sync_and_last_error_names_it() {
-    let (url, state) = spawn_mock().await;
+    let (url, _state) = spawn_mock().await;
     // A pinned wallet: each resync asks the chain for a fresh pin first.
     let wallet = builder()
-        .sync(&SwappableChain::new(&state), &url)
+        .sync(&SwappableChain::new(), &url)
         .await
         .expect("initial sync against the mock indexer");
     let wallet = Arc::new(wallet);
