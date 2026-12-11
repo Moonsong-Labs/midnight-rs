@@ -818,6 +818,7 @@ dependencies = [
  "midnight-storage 3.0.0",
  "midnight-transient-crypto 3.0.1",
  "midnight-typed-state",
+ "num-bigint",
  "serde_json",
 ]
 
@@ -3738,6 +3739,7 @@ dependencies = [
  "midnight-serialize",
  "midnight-storage 3.0.0",
  "midnight-transient-crypto 3.0.1",
+ "num-bigint",
  "serde",
  "serde_json",
  "thiserror 2.0.18",

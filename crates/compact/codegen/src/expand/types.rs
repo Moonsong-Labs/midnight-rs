@@ -101,18 +101,9 @@ pub(crate) fn type_to_tokens(ty: &Type) -> TokenStream {
 
 /// The Rust type of a `Uint` whose largest value is `maxval`, at the byte
 /// width that the compiler gives it: the primitive of that width, or
-/// `Uint<BITS>` for a width that no primitive has.
-///
-/// A `maxval` above `u128::MAX` gives a compile error, because the
-/// interpreter holds an integer in a `u128`.
+/// `Uint<BITS>` for a width that no primitive has, which includes each width
+/// above 16 bytes.
 pub(crate) fn uint_tokens(maxval: &num_bigint::BigUint) -> TokenStream {
-    if u128::try_from(maxval).is_err() {
-        let msg = format!(
-            "the Compact type Uint<0..{}> is wider than 128 bits, and the SDK holds a Uint in a u128",
-            maxval + 1u32
-        );
-        return quote! { compile_error!(#msg) };
-    }
     match uint_byte_width(maxval) {
         1 => quote! { u8 },
         2 => quote! { u16 },

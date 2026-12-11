@@ -1,0 +1,15 @@
+{
+  "fixture": "wide_uint",
+  "constructor": { "args": [] },
+  "steps": [
+    { "circuit": "deposit", "args": [{ "uint": "5" }, { "uint": "7" }] },
+    { "circuit": "deposit", "args": [{ "uint": "1461501637330902918203684832716283019655932542975" }, { "uint": "452312848583266388373324160190187140051835877600158453279131187530910662655" }] },
+    { "circuit": "withdraw", "args": [{ "uint": "1461501637330902918203684832716283019655932542975" }, { "uint": "1606938044258990275541962092341162602522202993782792835301376" }] },
+    { "circuit": "withdraw", "args": [{ "uint": "5" }, { "uint": "8" }], "error": "result of subtraction would be negative" },
+    { "circuit": "literal_key", "args": [{ "uint": "1361129467683753853853498429727072845824" }] },
+    { "circuit": "set_ranged", "args": [{ "uint": "999999999999999999999999999999999999999999999" }] },
+    { "circuit": "from_witness", "args": [], "witnesses": { "secret_amount": [{ "uint": "803469022129495137770981046170581301261101496891396417663033" }] } },
+    { "circuit": "owner_from_branch", "args": [{ "bool": false }] },
+    { "circuit": "owner_from_call", "args": [] }
+  ]
+}

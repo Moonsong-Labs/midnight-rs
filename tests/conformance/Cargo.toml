@@ -16,3 +16,4 @@ midnight-storage = { workspace = true }
 midnight-serialize = { workspace = true }
 serde_json = { workspace = true }
 hex = { workspace = true }
+num-bigint = { workspace = true }

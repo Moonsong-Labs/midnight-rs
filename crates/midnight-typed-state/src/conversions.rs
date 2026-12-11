@@ -4,6 +4,7 @@
 use midnight_base_crypto::fab::{
     Aligned, Alignment, AlignmentAtom, InvalidBuiltinDecode, Value, ValueAtom, ValueSlice,
 };
+use num_bigint::BigUint;
 
 /// A fixed-size byte array newtype that implements `TryFrom<&ValueSlice>`.
 ///
@@ -106,9 +107,12 @@ impl<const N: usize> From<Bytes<N>> for ValueAtom {
 /// The compiler encodes a Compact `Uint` in the fewest bytes that hold its
 /// bound, so a `Uint<24>` is a 3-byte atom. No Rust primitive has that width.
 /// Generated bindings use this type for each `Uint` whose byte width is not 1,
-/// 2, 4, 8 or 16. `BITS` is the bit length of the bound.
+/// 2, 4, 8 or 16, which includes each `Uint` wider than 128 bits. `BITS` is the
+/// bit length of the bound.
 ///
-/// The value is at most `u128::MAX` for every `BITS`.
+/// The value has at most 256 bits, and Compact allows at most 248. A `u128`
+/// builds and reads a value of at most 128 bits, and the big-endian bytes do
+/// so at any width.
 ///
 /// # Examples
 ///
@@ -121,18 +125,58 @@ impl<const N: usize> From<Bytes<N>> for ValueAtom {
 /// assert!(Uint::<24>::try_from(1_u128 << 24).is_err());
 /// # Ok::<(), UintOutOfRange>(())
 /// ```
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Uint<const BITS: u32>(u128);
+///
+/// An EVM address as a `Uint<160>`:
+///
+/// ```
+/// use midnight_typed_state::Uint;
+///
+/// let mut bytes = [0; 32];
+/// bytes[12..].copy_from_slice(&[0xab; 20]);
+/// let address = Uint::<160>::from_be_bytes(bytes).expect("20 bytes fit in 160 bits");
+/// assert_eq!(address.to_be_bytes(), bytes);
+/// assert!(Uint::<160>::from_be_bytes([0xff; 32]).is_none());
+/// ```
+// Big-endian, so that the derived order is the numeric order.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Uint<const BITS: u32>([u8; 32]);
 
 impl<const BITS: u32> Uint<BITS> {
-    fn fits(value: u128) -> bool {
-        BITS >= u128::BITS || value >> BITS == 0
+    /// The value whose big-endian encoding is `bytes`, if it is below
+    /// `2^BITS`.
+    pub fn from_be_bytes(bytes: [u8; 32]) -> Option<Self> {
+        (bit_length(&bytes) <= BITS).then_some(Self(bytes))
     }
+
+    /// The big-endian encoding of this value.
+    pub fn to_be_bytes(self) -> [u8; 32] {
+        self.0
+    }
+}
+
+/// The bit length of the number whose big-endian encoding is `bytes`.
+fn bit_length(bytes: &[u8; 32]) -> u32 {
+    let mut bits = 256;
+    for byte in bytes {
+        if *byte != 0 {
+            return bits - byte.leading_zeros();
+        }
+        bits -= 8;
+    }
+    0
 }
 
 impl<const BITS: u32> std::fmt::Display for Uint<BITS> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.0.fmt(f)
+        BigUint::from_bytes_be(&self.0).fmt(f)
+    }
+}
+
+impl<const BITS: u32> std::fmt::Debug for Uint<BITS> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Uint")
+            .field(&BigUint::from_bytes_be(&self.0))
+            .finish()
     }
 }
 
@@ -148,17 +192,30 @@ impl<const BITS: u32> TryFrom<u128> for Uint<BITS> {
     type Error = UintOutOfRange;
 
     fn try_from(value: u128) -> Result<Self, UintOutOfRange> {
-        if Self::fits(value) {
-            Ok(Self(value))
-        } else {
-            Err(UintOutOfRange { value, bits: BITS })
-        }
+        let mut bytes = [0; 32];
+        bytes[16..].copy_from_slice(&value.to_be_bytes());
+        Self::from_be_bytes(bytes).ok_or(UintOutOfRange { value, bits: BITS })
     }
 }
 
+/// Fails the build for `BITS` above 128, where a value can exceed
+/// `u128::MAX`. [`Uint::to_be_bytes`] reads a value at any width.
+///
+/// ```compile_fail,E0080
+/// let wide = midnight_typed_state::Uint::<160>::default();
+/// let _ = u128::from(wide);
+/// ```
 impl<const BITS: u32> From<Uint<BITS>> for u128 {
     fn from(value: Uint<BITS>) -> u128 {
-        value.0
+        const {
+            assert!(
+                BITS <= u128::BITS,
+                "a Uint wider than 128 bits does not fit in a u128: read it with Uint::to_be_bytes"
+            );
+        }
+        let mut low = [0; 16];
+        low.copy_from_slice(&value.0[16..]);
+        u128::from_be_bytes(low)
     }
 }
 
@@ -172,7 +229,9 @@ impl<const BITS: u32> Aligned for Uint<BITS> {
 
 impl<const BITS: u32> From<Uint<BITS>> for Value {
     fn from(value: Uint<BITS>) -> Value {
-        Value::from(value.0)
+        let mut little_endian = value.0.to_vec();
+        little_endian.reverse();
+        Value(vec![ValueAtom::from(little_endian)])
     }
 }
 
@@ -181,8 +240,14 @@ impl<const BITS: u32> TryFrom<&ValueSlice> for Uint<BITS> {
 
     fn try_from(value: &ValueSlice) -> Result<Self, InvalidBuiltinDecode> {
         let err = || InvalidBuiltinDecode(std::any::type_name::<Self>());
-        let n = u128::try_from(value).map_err(|_| err())?;
-        Self::try_from(n).map_err(|_| err())
+        let [atom] = &value.0 else {
+            return Err(err());
+        };
+        let mut bytes = [0; 32];
+        let start = bytes.len().checked_sub(atom.0.len()).ok_or_else(err)?;
+        bytes[start..].copy_from_slice(&atom.0);
+        bytes[start..].reverse();
+        Self::from_be_bytes(bytes).ok_or_else(err)
     }
 }
 
