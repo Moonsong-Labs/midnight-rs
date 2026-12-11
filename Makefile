@@ -65,7 +65,7 @@ TEST_FIXTURE_DIR := crates/midnight-contract/tests/fixtures
 # Codegen test fixtures: tests/fixtures/sources/<name>.compact compiles to
 # tests/fixtures/compiled/<name>/.
 CODEGEN_FIXTURES := coin-vault cross-contract gateway many-fields mint-probe pairs plain-constructor results \
-                    struct-shapes tuple-shapes zerocash
+                    struct-refusals struct-shapes tuple-shapes zerocash
 # Parser test fixtures: crates/compact/analyzed-ir/tests/fixtures/<name>/<name>.compact.
 # The SDK refuses each of these contracts at load, so the codegen tests cannot read them.
 PARSER_FIXTURES := adt-defaults

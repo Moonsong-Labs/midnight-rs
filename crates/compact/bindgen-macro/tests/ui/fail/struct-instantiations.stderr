@@ -1,7 +1,15 @@
-error: the Compact struct `Pair` has two instantiations with different fields, and the bindings give one Rust struct per name
- --> tests/ui/fail/struct-instantiations.rs:5:1
+error: the Compact struct `Hidden` has two instantiations with different fields, and the contract does not export it. Export `Hidden`, so that the bindings give it one generic Rust struct
+ --> tests/ui/fail/struct-instantiations.rs:6:1
   |
-5 | compact_bindgen::contract!("../../../../tests/fixtures/compiled/pairs/compiler/analyzed-ir.sexp");
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+6 | compact_bindgen::contract!("../../../../tests/fixtures/compiled/struct-refusals/compiler/analyzed-ir.sexp");
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: this error originates in the macro `compact_bindgen::contract` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error: the Compact struct `Sized` has an instantiation whose fields do not match its declaration. The analyzed IR leaves out the size parameters of a declaration, so the bindings cannot bind a struct at two sizes
+ --> tests/ui/fail/struct-instantiations.rs:6:1
+  |
+6 | compact_bindgen::contract!("../../../../tests/fixtures/compiled/struct-refusals/compiler/analyzed-ir.sexp");
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
   = note: this error originates in the macro `compact_bindgen::contract` (in Nightly builds, run with -Z macro-backtrace for more info)

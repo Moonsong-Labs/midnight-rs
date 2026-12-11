@@ -3,7 +3,8 @@ use quote::quote;
 
 use crate::ir::{Curve, FieldType, Type, uint_byte_width};
 
-use super::helpers::Lit;
+use super::generics::{GenericStructs, type_args};
+use super::helpers::{Lit, make_ident};
 
 // --- Type mapping ---
 
@@ -11,7 +12,9 @@ use super::helpers::Lit;
 /// `TryFrom<&ValueSlice>` for.
 pub(crate) const MAX_TUPLE_LEN: usize = 11;
 
-pub(crate) fn type_to_tokens(ty: &Type) -> TokenStream {
+/// The Rust type of `ty`. A struct that `generics` binds generically takes
+/// the type arguments of its instantiation.
+pub(crate) fn type_to_tokens(ty: &Type, generics: &GenericStructs) -> TokenStream {
     match ty {
         Type::Boolean => quote! { bool },
         Type::Field(FieldType::Base(Curve::Secp256k1)) => {
@@ -47,7 +50,7 @@ pub(crate) fn type_to_tokens(ty: &Type) -> TokenStream {
             // `Vector<N, T>` maps to the `Vector` newtype rather than a bare
             // `[T; N]`, because a ledger struct field needs FAB trait impls the
             // orphan rule forbids on a raw array. See `midnight_typed_state::Vector`.
-            let inner_ty = type_to_tokens(inner);
+            let inner_ty = type_to_tokens(inner, generics);
             let length = Lit(*length as usize);
             quote! { Vector<#length, #inner_ty> }
         }
@@ -61,25 +64,43 @@ pub(crate) fn type_to_tokens(ty: &Type) -> TokenStream {
         }
         Type::Tuple(types) if types.is_empty() => quote! { () },
         Type::Tuple(types) if types.len() == 1 => {
-            let t = type_to_tokens(&types[0]);
+            let t = type_to_tokens(&types[0], generics);
             quote! { (#t,) }
         }
         Type::Tuple(types) => {
-            let inner: Vec<_> = types.iter().map(type_to_tokens).collect();
+            let inner: Vec<_> = types.iter().map(|t| type_to_tokens(t, generics)).collect();
             quote! { (#(#inner),*) }
         }
         Type::Struct { name, fields } if is_merkle_tree_digest(name, fields) => {
             quote! { MerkleTreeDigest }
         }
-        Type::Struct { name, fields } => library_struct(name, fields).unwrap_or_else(|| {
-            let ident = super::helpers::make_ident(name);
-            quote! { #ident }
-        }),
+        Type::Struct { name, fields } => {
+            if let Some(library) = library_struct(name, fields) {
+                return library_struct_tokens(library, generics);
+            }
+            let ident = make_ident(name);
+            let Some(declaration) = generics.declaration(name) else {
+                return quote! { #ident };
+            };
+            match type_args(declaration, fields) {
+                Some(args) => {
+                    let args = args.into_iter().map(|t| type_to_tokens(t, generics));
+                    quote! { #ident<#(#args),*> }
+                }
+                None => {
+                    let msg = format!(
+                        "the Compact struct `{name}` has an instantiation whose fields do not \
+                         match its declaration"
+                    );
+                    quote! { compile_error!(#msg) }
+                }
+            }
+        }
         Type::Enum { name, .. } => {
-            let ident = super::helpers::make_ident(name);
+            let ident = make_ident(name);
             quote! { #ident }
         }
-        Type::Alias { ty: inner, .. } => type_to_tokens(inner),
+        Type::Alias { ty: inner, .. } => type_to_tokens(inner, generics),
         // The runtime's EC values carry the wire spelling the generated
         // bindings already used for a Jubjub point.
         Type::Point(Curve::Jubjub) => opaque_tokens("JubjubPoint"),
@@ -87,10 +108,15 @@ pub(crate) fn type_to_tokens(ty: &Type) -> TokenStream {
         Type::Point(Curve::Secp256r1) => quote! { midnight_contract::runtime::Secp256r1Point },
         Type::Point(Curve::Curve25519) => quote! { midnight_contract::runtime::Curve25519Point },
         Type::Opaque(name) => opaque_tokens(name),
-        Type::Contract { .. } => type_to_tokens(&Type::contract_address()),
+        Type::Contract { .. } => type_to_tokens(&Type::contract_address(), generics),
+        // Only the field of a struct declaration holds a type parameter.
+        Type::TypeVar(name) => {
+            let ident = make_ident(name);
+            quote! { #ident }
+        }
         // `artifact::check_type` refuses each in a value position, and the
         // accessor of a map of maps names the inner map's types instead.
-        Type::Adt { .. } | Type::TypeVar(_) | Type::Unknown => {
+        Type::Adt { .. } | Type::Unknown => {
             quote! { Vec<u8> }
         }
     }
@@ -123,24 +149,34 @@ pub(crate) fn uint_tokens(maxval: &num_bigint::BigUint) -> TokenStream {
     }
 }
 
-/// The `compact_runtime` type that a standard-library struct binds to, with
-/// the Rust types of its parameters, or `None` for any other struct.
+/// A standard-library struct that binds to a generic `compact_runtime` type,
+/// with the types of its parameters.
+pub(crate) enum LibraryStruct<'t> {
+    Maybe(&'t Type),
+    Either(&'t Type, &'t Type),
+    MerkleTreePathEntry,
+    MerkleTreePath { depth: u64, leaf: &'t Type },
+}
+
+/// The standard-library struct that a struct is, or `None` for any other
+/// struct.
 ///
 /// The shape decides, because the analyzed IR names a struct but gives no
 /// type arguments for it.
-pub(crate) fn library_struct(name: &str, fields: &[(String, Type)]) -> Option<TokenStream> {
+pub(crate) fn library_struct<'t>(
+    name: &str,
+    fields: &'t [(String, Type)],
+) -> Option<LibraryStruct<'t>> {
     match (name, fields) {
         ("Maybe", [(is_some, Type::Boolean), (value, t)])
             if is_some == "is_some" && value == "value" =>
         {
-            let t = type_to_tokens(t);
-            Some(quote! { midnight_contract::runtime::Maybe<#t> })
+            Some(LibraryStruct::Maybe(t))
         }
         ("Either", [(is_left, Type::Boolean), (left, a), (right, b)])
             if is_left == "is_left" && left == "left" && right == "right" =>
         {
-            let (a, b) = (type_to_tokens(a), type_to_tokens(b));
-            Some(quote! { midnight_contract::runtime::Either<#a, #b> })
+            Some(LibraryStruct::Either(a, b))
         }
         (
             "MerkleTreePathEntry",
@@ -152,7 +188,7 @@ pub(crate) fn library_struct(name: &str, fields: &[(String, Type)]) -> Option<To
             && goes_left == "goes_left"
             && is_merkle_tree_digest(name, fields) =>
         {
-            Some(quote! { midnight_contract::runtime::MerkleTreePathEntry })
+            Some(LibraryStruct::MerkleTreePathEntry)
         }
         ("MerkleTreePath", [(leaf, t), (path, Type::Vector { len, ty: entry })])
             if leaf == "leaf"
@@ -163,11 +199,34 @@ pub(crate) fn library_struct(name: &str, fields: &[(String, Type)]) -> Option<To
                         if name == "MerkleTreePathEntry" && library_struct(name, fields).is_some()
                 ) =>
         {
-            let depth = Lit(*len as usize);
-            let t = type_to_tokens(t);
-            Some(quote! { midnight_contract::runtime::MerkleTreePath<#depth, #t> })
+            Some(LibraryStruct::MerkleTreePath {
+                depth: *len,
+                leaf: t,
+            })
         }
         _ => None,
+    }
+}
+
+/// The `compact_runtime` type that `library` binds to.
+fn library_struct_tokens(library: LibraryStruct, generics: &GenericStructs) -> TokenStream {
+    match library {
+        LibraryStruct::Maybe(t) => {
+            let t = type_to_tokens(t, generics);
+            quote! { midnight_contract::runtime::Maybe<#t> }
+        }
+        LibraryStruct::Either(a, b) => {
+            let (a, b) = (type_to_tokens(a, generics), type_to_tokens(b, generics));
+            quote! { midnight_contract::runtime::Either<#a, #b> }
+        }
+        LibraryStruct::MerkleTreePathEntry => {
+            quote! { midnight_contract::runtime::MerkleTreePathEntry }
+        }
+        LibraryStruct::MerkleTreePath { depth, leaf } => {
+            let depth = Lit(depth as usize);
+            let t = type_to_tokens(leaf, generics);
+            quote! { midnight_contract::runtime::MerkleTreePath<#depth, #t> }
+        }
     }
 }
 
@@ -199,15 +258,21 @@ pub(crate) fn opaque_tokens(ts_type: &str) -> TokenStream {
 /// `Aligned::alignment()` for a compound type is `Alignment::concat` of the
 /// per-field alignments in the same order. The encoded value must fit the
 /// declared alignment for the prover to accept it.
-pub(crate) fn encode_to_aligned_value(expr: &TokenStream, ty: &Type) -> TokenStream {
+pub(crate) fn encode_to_aligned_value(
+    expr: &TokenStream,
+    ty: &Type,
+    generics: &GenericStructs,
+) -> TokenStream {
     match ty {
-        // Field by field, as a generated struct encodes. The library type's
-        // own conversion needs `AlignedValue: From` for each field, which a
-        // vector or a tuple of generated types lacks.
-        Type::Struct { name, fields } if library_struct(name, fields).is_some() => {
+        // Field by field, as a generated struct encodes. The generic type's
+        // own conversion needs a conversion into `AlignedValue` for each
+        // field, which a vector or a tuple of generated types lacks.
+        Type::Struct { name, fields }
+            if library_struct(name, fields).is_some() || generics.declaration(name).is_some() =>
+        {
             let parts = fields.iter().map(|(field, field_ty)| {
-                let field = super::helpers::make_ident(field);
-                encode_to_aligned_value(&quote! { __lib.#field }, field_ty)
+                let field = make_ident(field);
+                encode_to_aligned_value(&quote! { __lib.#field }, field_ty, generics)
             });
             quote! {
                 {
@@ -231,11 +296,13 @@ pub(crate) fn encode_to_aligned_value(expr: &TokenStream, ty: &Type) -> TokenStr
         // `Aligned` impl is that same single `Compress` atom. So one conversion
         // covers all of them.
         Type::Opaque(_) | Type::Point(_) => quote! { AlignedValue::from(#expr) },
-        Type::Alias { ty: inner, .. } => encode_to_aligned_value(expr, inner),
-        Type::Contract { .. } => encode_to_aligned_value(expr, &Type::contract_address()),
+        // A generic struct bounds each type parameter by `Into<AlignedValue>`.
+        Type::TypeVar(_) => quote! { ::core::convert::Into::<AlignedValue>::into(#expr) },
+        Type::Alias { ty: inner, .. } => encode_to_aligned_value(expr, inner, generics),
+        Type::Contract { .. } => encode_to_aligned_value(expr, &Type::contract_address(), generics),
         Type::Vector { ty: inner, .. } => {
             // Iterate the array/slice and concat per-element AlignedValues.
-            let elem_enc = encode_to_aligned_value(&quote! { __elem }, inner);
+            let elem_enc = encode_to_aligned_value(&quote! { __elem }, inner, generics);
             quote! {
                 {
                     let __elems: ::std::vec::Vec<AlignedValue> = (#expr)
@@ -258,7 +325,7 @@ pub(crate) fn encode_to_aligned_value(expr: &TokenStream, ty: &Type) -> TokenStr
             let parts: Vec<_> = idents
                 .iter()
                 .zip(types.iter())
-                .map(|(id, t)| encode_to_aligned_value(&quote! { #id }, t))
+                .map(|(id, t)| encode_to_aligned_value(&quote! { #id }, t, generics))
                 .collect();
             quote! {
                 {
@@ -268,9 +335,9 @@ pub(crate) fn encode_to_aligned_value(expr: &TokenStream, ty: &Type) -> TokenStr
                 }
             }
         }
-        // `artifact::check_type` rejects an ADT or a type variable at load.
-        // `Unknown` has no value to encode.
-        Type::Adt { .. } | Type::TypeVar(_) | Type::Unknown => {
+        // `artifact::check_type` rejects an ADT at load. `Unknown` has no
+        // value to encode.
+        Type::Adt { .. } | Type::Unknown => {
             quote! { AlignedValue::from(()) }
         }
     }
@@ -280,7 +347,7 @@ pub(crate) fn encode_to_aligned_value(expr: &TokenStream, ty: &Type) -> TokenStr
 
 /// Generates a `TokenStream` for the `Alignment` expression of a given type.
 /// Used by `Aligned` impls for structs.
-pub(crate) fn alignment_expr(ty: &Type) -> TokenStream {
-    let rust_type = type_to_tokens(ty);
+pub(crate) fn alignment_expr(ty: &Type, generics: &GenericStructs) -> TokenStream {
+    let rust_type = type_to_tokens(ty, generics);
     quote! { <#rust_type as Aligned>::alignment() }
 }

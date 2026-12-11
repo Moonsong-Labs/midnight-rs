@@ -5,11 +5,16 @@ use crate::ir::{Type, Witness};
 use crate::types::Circuit;
 
 use super::circuit_calls::{type_to_value_conversion, typed_params, value_to_type_conversion};
+use super::generics::GenericStructs;
 use super::helpers::{make_ident, to_pascal_case};
 use super::ledger::{circuit_decode, circuit_setup};
 use super::types::type_to_tokens;
 
-pub(crate) fn emit_circuit_types(circuits: &[Circuit], witnesses: &[Witness]) -> TokenStream {
+pub(crate) fn emit_circuit_types(
+    circuits: &[Circuit],
+    witnesses: &[Witness],
+    generics: &GenericStructs,
+) -> TokenStream {
     let mut items = Vec::new();
 
     for circuit in circuits {
@@ -17,6 +22,7 @@ pub(crate) fn emit_circuit_types(circuits: &[Circuit], witnesses: &[Witness]) ->
             "circuit",
             &circuit.name,
             circuit.result_type(),
+            generics,
         ));
     }
 
@@ -25,11 +31,12 @@ pub(crate) fn emit_circuit_types(circuits: &[Circuit], witnesses: &[Witness]) ->
             "witness",
             witness.name.name(),
             &witness.result_type,
+            generics,
         ));
     }
 
     if !witnesses.is_empty() {
-        items.push(emit_witnesses(witnesses));
+        items.push(emit_witnesses(witnesses, generics));
     }
 
     quote! { #(#items)* }
@@ -41,17 +48,21 @@ pub(crate) fn emit_circuit_types(circuits: &[Circuit], witnesses: &[Witness]) ->
 /// The module mirrors the `pureCircuits` object of the compiled JS contract.
 /// It keeps the snake_case circuit names out of the namespace that a flat
 /// `contract!` shares with the caller's items.
-pub(crate) fn emit_pure_circuits(circuits: &[Circuit], contract_name: &str) -> TokenStream {
+pub(crate) fn emit_pure_circuits(
+    circuits: &[Circuit],
+    contract_name: &str,
+    generics: &GenericStructs,
+) -> TokenStream {
     let ledger_name = format_ident!("{}", contract_name);
     let functions: Vec<_> = circuits
         .iter()
         .filter(|circuit| circuit.pure())
         .map(|circuit| {
             let fn_name = make_ident(&circuit.name);
-            let params = typed_params(circuit.arguments());
+            let params = typed_params(circuit.arguments(), generics);
             let return_ty = return_type_ident(&circuit.name);
-            let setup = circuit_setup(&ledger_name, circuit);
-            let (_, decode) = circuit_decode(circuit);
+            let setup = circuit_setup(&ledger_name, circuit, generics);
+            let (_, decode) = circuit_decode(circuit, generics);
             let doc = format!(
                 "Run the pure circuit `{}` in process.\n\n\
                  # Errors\n\n\
@@ -94,12 +105,12 @@ pub(crate) fn emit_pure_circuits(circuits: &[Circuit], contract_name: &str) -> T
 /// the private state (serde_json), dispatches by name, and converts args/return
 /// between the interpreter's `Value` and the typed forms. All the stringly /
 /// `Value` / byte plumbing lives here, in generated code.
-fn emit_witnesses(witnesses: &[Witness]) -> TokenStream {
+fn emit_witnesses(witnesses: &[Witness], generics: &GenericStructs) -> TokenStream {
     // Trait method signatures.
     let trait_methods = witnesses.iter().map(|w| {
         let method = make_ident(w.name.name());
-        let params = typed_params(&w.arguments);
-        let ret = type_to_tokens(&w.result_type);
+        let params = typed_params(&w.arguments, generics);
+        let ret = type_to_tokens(&w.result_type, generics);
         let doc = format!("Witness `{}`.", w.name.name());
         quote! {
             #[doc = #doc]
@@ -136,6 +147,7 @@ fn emit_witnesses(witnesses: &[Witness]) -> TokenStream {
             let conv = value_to_type_conversion(
                 &arg.ty,
                 &format!("witness `{}` argument `{}`", name, arg.name.name()),
+                generics,
             );
             bindings.push(quote! { let #ident = { let __val = #fetch; #conv }?; });
             idents.push(ident);
@@ -156,8 +168,8 @@ fn emit_witnesses(witnesses: &[Witness]) -> TokenStream {
         let ret_expr = if w.result_type.is_unit() {
             quote! { { #call; midnight_contract::runtime::Value::Void } }
         } else {
-            let ret_ty = type_to_tokens(&w.result_type);
-            let conv = type_to_value_conversion(&format_ident!("__r"), &w.result_type);
+            let ret_ty = type_to_tokens(&w.result_type, generics);
+            let conv = type_to_value_conversion(&format_ident!("__r"), &w.result_type, generics);
             quote! { { let __r: #ret_ty = #call; #conv } }
         };
 
@@ -290,9 +302,14 @@ pub(super) fn return_type_ident(name: &str) -> Ident {
     format_ident!("{}Return", to_pascal_case(name))
 }
 
-fn emit_return_type(kind: &str, name: &str, result_type: &Type) -> TokenStream {
+fn emit_return_type(
+    kind: &str,
+    name: &str,
+    result_type: &Type,
+    generics: &GenericStructs,
+) -> TokenStream {
     let type_name = return_type_ident(name);
-    let rust_type = type_to_tokens(result_type);
+    let rust_type = type_to_tokens(result_type, generics);
     let doc = format!("Return type of the `{name}` {kind}.");
 
     quote! {

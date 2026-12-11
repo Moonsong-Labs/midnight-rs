@@ -8,6 +8,7 @@ use super::circuit_calls::typed_params;
 use super::circuits::return_type_ident;
 use super::constants::field_const_ident;
 use super::emit_ir::type_ref;
+use super::generics::GenericStructs;
 use super::helpers::{make_ident, to_pascal_case};
 use super::types::type_to_tokens;
 
@@ -16,6 +17,7 @@ pub(crate) fn emit_ledger_wrapper(
     name: &str,
     ir_constants: &TokenStream,
     info: &crate::types::ContractInfo,
+    generics: &GenericStructs,
 ) -> TokenStream {
     let struct_name = format_ident!("{}", name);
 
@@ -36,7 +38,7 @@ pub(crate) fn emit_ledger_wrapper(
         .iter()
         .map(|field| {
             let const_name = field_const_ident(&field.name);
-            emit_field_accessor(field, &const_name)
+            emit_field_accessor(field, &const_name, generics)
         })
         .collect();
 
@@ -56,12 +58,13 @@ pub(crate) fn emit_ledger_wrapper(
 
     // Generate InitialState struct with typed fields
     let unrunnable_constructor = matches!(info.constructor, Some(Err(_)));
-    let initial_state = emit_initial_state(fields, name, unrunnable_constructor);
+    let initial_state = emit_initial_state(fields, name, unrunnable_constructor, generics);
 
     // Generate Circuits struct with async on-chain call methods
-    let circuit_methods_struct = emit_circuits_struct(info, &struct_name);
+    let circuit_methods_struct = emit_circuits_struct(info, &struct_name, generics);
 
-    let (deploy_fn, deploy_builder) = emit_deploy(info, &struct_name, name, &declared_circuits);
+    let (deploy_fn, deploy_builder) =
+        emit_deploy(info, &struct_name, name, &declared_circuits, generics);
 
     quote! {
         /// Typed access to the contract's ledger state and circuit calls.
@@ -302,6 +305,7 @@ fn emit_deploy(
     ledger_name: &Ident,
     contract_name: &str,
     declared_circuits: &[&str],
+    generics: &GenericStructs,
 ) -> (TokenStream, TokenStream) {
     let initial_state_name = format_ident!("{}InitialState", contract_name);
     let declares_witnesses = !info.witnesses.is_empty();
@@ -370,8 +374,8 @@ fn emit_deploy(
         .runnable_constructor()
         .filter(|c| !c.arguments.is_empty())
         .map(|c| {
-            let params = typed_params(&c.arguments);
-            let args = args_binding(&c.arguments);
+            let params = typed_params(&c.arguments, generics);
+            let args = args_binding(&c.arguments, generics);
             quote! {
                 /// Set the arguments of the contract's constructor.
                 pub fn with_constructor_args(self #(, #params)*) -> Self {
@@ -539,7 +543,11 @@ fn field_indices_expr(const_name: &Ident, field_index: &FieldIndex) -> TokenStre
     }
 }
 
-fn emit_field_accessor(field: &LedgerField, const_name: &Ident) -> TokenStream {
+fn emit_field_accessor(
+    field: &LedgerField,
+    const_name: &Ident,
+    generics: &GenericStructs,
+) -> TokenStream {
     let method_name = make_ident(&field.name);
     let field_indices = field_indices_expr(const_name, &field.index);
     let nav = quote! { get_field_path(self.state.data.get_ref(), #field_indices) };
@@ -549,23 +557,27 @@ fn emit_field_accessor(field: &LedgerField, const_name: &Ident) -> TokenStream {
     );
 
     match field.storage {
-        StorageKind::Cell => {
-            emit_cell_accessor(&method_name, &doc, &nav, field.element_type.as_ref())
-        }
+        StorageKind::Cell => emit_cell_accessor(
+            &method_name,
+            &doc,
+            &nav,
+            field.element_type.as_ref(),
+            generics,
+        ),
         StorageKind::Counter => emit_typed_cell_accessor(&method_name, &doc, &nav, &quote! { u64 }),
         StorageKind::Map => {
-            let key_ty = storage_arg_tokens(field.key.as_ref());
-            let val_ty = map_value_tokens(field.value.as_ref());
+            let key_ty = storage_arg_tokens(field.key.as_ref(), generics);
+            let val_ty = map_value_tokens(field.value.as_ref(), generics);
             let accessor = quote! { MapAccessor<'_, #key_ty, #val_ty> };
             emit_from_state_accessor(&method_name, &doc, &nav, &accessor)
         }
         StorageKind::Set => {
-            let elem_ty = storage_arg_tokens(field.element_type.as_ref());
+            let elem_ty = storage_arg_tokens(field.element_type.as_ref(), generics);
             let accessor = quote! { SetAccessor<'_, #elem_ty> };
             emit_from_state_accessor(&method_name, &doc, &nav, &accessor)
         }
         StorageKind::List => {
-            let elem_ty = storage_arg_tokens(field.element_type.as_ref());
+            let elem_ty = storage_arg_tokens(field.element_type.as_ref(), generics);
             let accessor = quote! { ListAccessor<'_, #elem_ty> };
             emit_from_state_accessor(&method_name, &doc, &nav, &accessor)
         }
@@ -580,9 +592,10 @@ fn emit_cell_accessor(
     doc: &str,
     nav: &TokenStream,
     cell_type: Option<&Type>,
+    generics: &GenericStructs,
 ) -> TokenStream {
     match cell_type {
-        Some(ty) => emit_typed_cell_accessor(method_name, doc, nav, &type_to_tokens(ty)),
+        Some(ty) => emit_typed_cell_accessor(method_name, doc, nav, &type_to_tokens(ty, generics)),
         None => quote! {
             #[doc = #doc]
             pub fn #method_name(&self) -> Result<&StateValue<InMemoryDB>, StateError> {
@@ -621,20 +634,20 @@ fn emit_from_state_accessor(
 }
 
 /// The Rust type of a storage type argument, or `Vec<u8>` for an absent one.
-fn storage_arg_tokens(ty: Option<&Type>) -> TokenStream {
-    ty.map_or_else(|| quote! { Vec<u8> }, type_to_tokens)
+fn storage_arg_tokens(ty: Option<&Type>, generics: &GenericStructs) -> TokenStream {
+    ty.map_or_else(|| quote! { Vec<u8> }, |ty| type_to_tokens(ty, generics))
 }
 
 /// The `V` of the `MapAccessor` of a map whose values have type `ty`: the
 /// accessor of an inner `Map`, or the Rust type of any other value.
-fn map_value_tokens(ty: Option<&Type>) -> TokenStream {
+fn map_value_tokens(ty: Option<&Type>, generics: &GenericStructs) -> TokenStream {
     match ty.and_then(Type::as_map) {
         Some((key, value)) => {
-            let key = type_to_tokens(key);
-            let value = map_value_tokens(Some(value));
+            let key = type_to_tokens(key, generics);
+            let value = map_value_tokens(Some(value), generics);
             quote! { MapAccessor<'_, #key, #value> }
         }
-        None => storage_arg_tokens(ty),
+        None => storage_arg_tokens(ty, generics),
     }
 }
 
@@ -710,6 +723,7 @@ fn emit_initial_state(
     fields: &[LedgerField],
     name: &str,
     unrunnable_constructor: bool,
+    generics: &GenericStructs,
 ) -> TokenStream {
     let struct_name = format_ident!("{}InitialState", name);
     let ledger_name = format_ident!("{}", name);
@@ -734,7 +748,7 @@ fn emit_initial_state(
                 // Typed fields only for simple scalar types that have
                 // Default + Into<AlignedValue>. Other types use AlignedValue.
                 Some(ty @ (Type::Unsigned(_) | Type::Boolean)) => {
-                    let rust_type = type_to_tokens(ty);
+                    let rust_type = type_to_tokens(ty, generics);
                     field_defs.push(quote! { #[doc = #doc] pub #field_name: #rust_type });
                     field_defaults.push(quote! { #field_name: Default::default() });
                     quote! { StateValue::from(AlignedValue::from(self.#field_name)) }
@@ -893,7 +907,11 @@ fn merkle_tree_default(field: &LedgerField) -> TokenStream {
 // Circuits struct — async on-chain call methods
 // ---------------------------------------------------------------------------
 
-fn emit_circuits_struct(info: &crate::types::ContractInfo, ledger_name: &Ident) -> TokenStream {
+fn emit_circuits_struct(
+    info: &crate::types::ContractInfo,
+    ledger_name: &Ident,
+    generics: &GenericStructs,
+) -> TokenStream {
     // Per circuit we emit a constructor on `Circuits` (returns a call builder)
     // plus a standalone call struct with `send()`, `without_fee()` and `simulate()`.
     let mut constructors = Vec::new();
@@ -928,7 +946,7 @@ fn emit_circuits_struct(info: &crate::types::ContractInfo, ledger_name: &Ident) 
             circuit.name
         );
 
-        let (value_ty, decode) = circuit_decode(circuit);
+        let (value_ty, decode) = circuit_decode(circuit, generics);
 
         // `__circuits` is destructured from `self` at the call site below;
         // `ir`, `program` and `__args` come from the shared `setup`.
@@ -938,7 +956,7 @@ fn emit_circuits_struct(info: &crate::types::ContractInfo, ledger_name: &Ident) 
 
         // Constructor params / call-struct fields (identical syntax) and the
         // destructure idents, each with a leading comma.
-        let param_list = typed_params(circuit.arguments());
+        let param_list = typed_params(circuit.arguments(), generics);
         let ident_list: Vec<_> = circuit
             .arguments()
             .iter()
@@ -946,7 +964,7 @@ fn emit_circuits_struct(info: &crate::types::ContractInfo, ledger_name: &Ident) 
             .collect();
         let params = quote! { #(, #param_list)* };
         let field_idents = quote! { #(, #ident_list)* };
-        let setup = circuit_setup(ledger_name, circuit);
+        let setup = circuit_setup(ledger_name, circuit, generics);
         let open = quote! {
             let #call_ty { circuits: __circuits, __ttl #field_idents } = self;
             #setup
@@ -1194,6 +1212,7 @@ fn emit_circuits_struct(info: &crate::types::ContractInfo, ledger_name: &Ident) 
 pub(crate) fn emit_simulator(
     info: &crate::types::ContractInfo,
     contract_name: &str,
+    generics: &GenericStructs,
 ) -> TokenStream {
     let ledger_name = format_ident!("{}", contract_name);
     let methods: Vec<_> = info
@@ -1202,10 +1221,10 @@ pub(crate) fn emit_simulator(
         .filter(|circuit| !circuit.pure())
         .map(|circuit| {
             let method_name = make_ident(&circuit.name);
-            let params = typed_params(circuit.arguments());
+            let params = typed_params(circuit.arguments(), generics);
             let return_ty = return_type_ident(&circuit.name);
-            let setup = circuit_setup(&ledger_name, circuit);
-            let (_, decode) = circuit_decode(circuit);
+            let setup = circuit_setup(&ledger_name, circuit, generics);
+            let (_, decode) = circuit_decode(circuit, generics);
             let doc = format!(
                 "Run the `{}` circuit in process.\n\n\
                  On success, the simulator keeps the ledger and the private state after \
@@ -1231,9 +1250,9 @@ pub(crate) fn emit_simulator(
         .collect();
 
     let run_constructor = info.runnable_constructor().map(|c| {
-        let params = typed_params(&c.arguments);
+        let params = typed_params(&c.arguments, generics);
         let program = program_setup(&ledger_name);
-        let args = args_binding(&c.arguments);
+        let args = args_binding(&c.arguments, generics);
         let doc = "Run the contract's constructor in process, as a deploy does.\n\n\
              On success, the simulator keeps the ledger and the private state after the \
              constructor. Unlike a deploy, the simulator refuses no effect.\n\n\
@@ -1354,10 +1373,14 @@ pub(crate) fn emit_simulator(
 /// constructors, checked by the compiler) as `program`, resolve the circuit in
 /// it as `ir`, and bind the arguments as `__args`. Each argument must be in
 /// scope as a local of its own name.
-pub(super) fn circuit_setup(ledger_name: &Ident, circuit: &Circuit) -> TokenStream {
+pub(super) fn circuit_setup(
+    ledger_name: &Ident,
+    circuit: &Circuit,
+    generics: &GenericStructs,
+) -> TokenStream {
     let circuit_id = circuit.def.name.0.as_str();
     let program = program_setup(ledger_name);
-    let args = args_binding(circuit.arguments());
+    let args = args_binding(circuit.arguments(), generics);
 
     quote! {
         #program
@@ -1390,7 +1413,7 @@ fn program_setup(ledger_name: &Ident) -> TokenStream {
 /// The statement that binds `arguments` as `__args`, an array of (source
 /// name, value) pairs. Each argument must be in scope as a local of its own
 /// name.
-fn args_binding(arguments: &[crate::ir::Argument]) -> TokenStream {
+fn args_binding(arguments: &[crate::ir::Argument], generics: &GenericStructs) -> TokenStream {
     if arguments.is_empty() {
         return quote! { let __args: [(&str, midnight_contract::runtime::Value); 0] = []; };
     }
@@ -1399,7 +1422,8 @@ fn args_binding(arguments: &[crate::ir::Argument]) -> TokenStream {
         .map(|arg| {
             let name_str = arg.name.name();
             let name_ident = make_ident(name_str);
-            let conversion = super::circuit_calls::type_to_value_conversion(&name_ident, &arg.ty);
+            let conversion =
+                super::circuit_calls::type_to_value_conversion(&name_ident, &arg.ty, generics);
             quote! { (#name_str, #conversion) }
         })
         .collect();
@@ -1411,7 +1435,10 @@ fn args_binding(arguments: &[crate::ir::Argument]) -> TokenStream {
 ///
 /// Every generated path that reads the circuit's result defines and calls
 /// `__decode`, so all of them read it the same way.
-pub(super) fn circuit_decode(circuit: &Circuit) -> (TokenStream, TokenStream) {
+pub(super) fn circuit_decode(
+    circuit: &Circuit,
+    generics: &GenericStructs,
+) -> (TokenStream, TokenStream) {
     if circuit.result_type().is_unit() {
         let decode = quote! {
             fn __decode(
@@ -1423,10 +1450,11 @@ pub(super) fn circuit_decode(circuit: &Circuit) -> (TokenStream, TokenStream) {
         return (quote! { () }, decode);
     }
 
-    let value_ty = type_to_tokens(circuit.result_type());
+    let value_ty = type_to_tokens(circuit.result_type(), generics);
     let conversion = super::circuit_calls::value_to_type_conversion(
         circuit.result_type(),
         &format!("circuit `{}` return value", circuit.name),
+        generics,
     );
     let decode = quote! {
         fn __decode(
