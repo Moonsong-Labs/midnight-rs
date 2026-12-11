@@ -1,0 +1,32 @@
+// Conformance corpus contract: one generic struct at two types, as a ledger
+// cell, a circuit argument and a circuit result. `Labeled` holds a `Pair`, so
+// its two instantiations differ only in the type of that `Pair`.
+
+pragma language_version >= 0.23;
+import CompactStandardLibrary;
+
+export struct Pair<T> { first: T, second: T }
+export struct Labeled<T> { label: Bytes<4>, pair: Pair<T> }
+
+export ledger fields: Pair<Field>;
+export ledger tags: Pair<Bytes<32>>;
+export ledger labeled: Labeled<Field>;
+
+// Stores `p` and returns it with its fields swapped.
+export circuit put_fields(p: Pair<Field>): Pair<Field> {
+  fields = disclose(p);
+  return disclose(Pair<Field> { first: p.second, second: p.first });
+}
+
+// Stores `p` and returns it with its fields swapped.
+export circuit put_tags(p: Pair<Bytes<32>>): Pair<Bytes<32>> {
+  tags = disclose(p);
+  return disclose(Pair<Bytes<32>> { first: p.second, second: p.first });
+}
+
+// Stores the pair of `l` under the label of `m`, and returns the pair of `m`
+// under the label of `l`.
+export circuit relabel(l: Labeled<Field>, m: Labeled<Bytes<32>>): Labeled<Bytes<32>> {
+  labeled = disclose(Labeled<Field> { label: m.label, pair: l.pair });
+  return disclose(Labeled<Bytes<32>> { label: l.label, pair: m.pair });
+}
