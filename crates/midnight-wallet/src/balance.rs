@@ -7,9 +7,9 @@ use midnight_types::{
     WalletBalance,
 };
 
-use super::state::Wallet;
+use super::state::WalletState;
 
-impl Wallet {
+impl WalletState {
     pub fn balance(&self) -> WalletBalance {
         WalletBalance {
             dust: self.dust_balance(),

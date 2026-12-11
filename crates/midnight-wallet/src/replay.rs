@@ -351,7 +351,7 @@ pub(crate) struct LedgerReplay {
     pub last_id: i64,
     /// Where the stream moved to a later ledger generation: the id of that
     /// generation's first event, which the replay did not consume.
-    pub later_ledger: Option<(i64, Generation)>,
+    pub later_ledger: Option<i64>,
 }
 
 /// Why a ledger-event replay stopped reading its stream.
@@ -362,7 +362,7 @@ enum Stop {
     NoEvents,
     /// The stream moves to a later generation at this event, which the
     /// replay did not consume.
-    LaterLedger(i64, Generation),
+    LaterLedger(i64),
 }
 
 /// Hex-decode the event a `LedgerEventMessage` carries.
@@ -448,7 +448,7 @@ pub(crate) async fn replay_ledger_events(
                     let event_ledger = Generation::of_event(&bytes)?;
                     if event_ledger > ledger {
                         info!(id = msg.id, ledger = ?event_ledger, "{kind} events move to a later ledger");
-                        break 'reconnect Stop::LaterLedger(msg.id, event_ledger);
+                        break 'reconnect Stop::LaterLedger(msg.id);
                     }
                     if batch.last().is_some_and(|last| last.ledger != event_ledger) {
                         apply(&batch)?;
@@ -540,7 +540,7 @@ pub(crate) async fn replay_ledger_events(
             None
         }
         Stop::NoEvents => None,
-        Stop::LaterLedger(id, found) => Some((id, found)),
+        Stop::LaterLedger(id) => Some(id),
     };
     Ok(LedgerReplay {
         last_id,

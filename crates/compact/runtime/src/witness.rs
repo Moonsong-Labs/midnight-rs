@@ -6,8 +6,9 @@ use crate::value::Value;
 /// Mutable context handed to each witness call during circuit execution.
 ///
 /// A witness reads the contract's current private state, computes its value,
-/// and may mutate the private state in place. The mutated state is what the SDK
-/// persists after a successful call (see `docs/private-state.md`).
+/// and may replace the private state with
+/// [`set_private_state`](Self::set_private_state). The SDK persists the
+/// replaced state after a successful call (see `docs/private-state.md`).
 ///
 /// The private state is opaque bytes; the witness owns its encoding. When no
 /// `PrivateStateProvider` is attached the buffer starts empty and lives only
@@ -24,11 +25,6 @@ impl<'a> WitnessContext<'a> {
 
     /// The contract's current private state as opaque bytes (empty if unset).
     pub fn private_state(&self) -> &[u8] {
-        self.private_state
-    }
-
-    /// Mutable access to the private-state buffer, to update it in place.
-    pub fn private_state_mut(&mut self) -> &mut Vec<u8> {
         self.private_state
     }
 

@@ -85,7 +85,7 @@ pub(crate) async fn replay(
     Ok(PreFork {
         state,
         last_id: replay.last_id,
-        fork_id: replay.later_ledger.map(|(id, _)| id),
+        fork_id: replay.later_ledger,
     })
 }
 

@@ -19,8 +19,8 @@ use tokio_util::task::AbortOnDropHandle;
 use crate::SyncProgress;
 use crate::background::{self, BackgroundSync};
 use crate::pending::PendingBook;
+use crate::state::WalletState;
 use crate::sync::{SyncPlan, require_same_chain};
-use crate::wallet::WalletState;
 
 /// A synced Midnight wallet.
 ///
@@ -69,7 +69,7 @@ impl Wallet {
         let signer = plan.keys.unshielded.clone();
         let state = WalletState::sync_inner(plan, progress).await?;
         Ok(Self {
-            pending: Arc::clone(state.state().pending_book()),
+            pending: Arc::clone(state.pending_book()),
             network: state.network().clone(),
             unshielded_address: state.unshielded_address(),
             shielded_address,

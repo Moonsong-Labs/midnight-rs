@@ -199,7 +199,7 @@ jobs:
       - name: Pre-build e2e binaries
         run: |
           cargo test --workspace --no-run
-          cargo build -p example-counter -p example-contract-maintenance -p example-private-state -p example-shielded-transfer -p example-wallet-sync -p example-combine-and-sponsor -p example-shielded-swap
+          cargo build -p example-counter -p example-contract-maintenance -p example-private-state -p example-shielded-transfer -p example-combine-and-sponsor -p example-shielded-swap
 
       # --- Start devnet (node, indexer and proof server); waits until each is ready ---
       - name: Start devnet
