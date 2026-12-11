@@ -225,28 +225,12 @@ fn ledger_field(f: &ir::LedgerBinding) -> Result<LedgerField, ArtifactError> {
 
 /// Refuse a type no consumer can handle, naming it, so that a bad artifact
 /// fails at load and not mid-execution.
-fn check_type(t: &ir::Type) -> Result<(), ArtifactError> {
-    unsupported_type(t).map_or(Ok(()), |what| unsupported(&what))
-}
-
-/// The construct in `t` that the interpreter cannot execute, or `None` when
-/// it can execute every part of `t`.
-///
-/// An ADT or a type variable is not a value type at all. The search goes
-/// through vectors, aliases, tuples and struct fields, and the description
-/// names the first such construct that it finds.
 ///
 /// [`load`] refuses an artifact that holds such a type, except an inner `Map`
 /// as the value of a ledger `Map`.
-pub fn unsupported_type(t: &ir::Type) -> Option<String> {
-    match t {
-        ir::Type::Adt { name, .. } => Some(format!("ADT type {name} in a value position")),
-        ir::Type::TypeVar(v) => Some(format!("type variable {v}")),
-        ir::Type::Vector { ty, .. } | ir::Type::Alias { ty, .. } => unsupported_type(ty),
-        ir::Type::Tuple(types) => types.iter().find_map(unsupported_type),
-        ir::Type::Struct { fields, .. } => fields.iter().find_map(|(_, t)| unsupported_type(t)),
-        _ => None,
-    }
+fn check_type(t: &ir::Type) -> Result<(), ArtifactError> {
+    t.unsupported_part()
+        .map_or(Ok(()), |what| unsupported(&what))
 }
 
 /// Refuse a type that the interpreter cannot run as the value of a ledger

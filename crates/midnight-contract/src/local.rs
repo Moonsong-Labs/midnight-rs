@@ -26,7 +26,7 @@ use crate::runtime::{NoWitnesses, Value, WitnessProvider};
 ///
 /// When the `pure` flag of `circuit` is not set.
 pub fn run_pure(
-    circuit: &compact_codegen::ir::Circuit,
+    circuit: &compact_analyzed_ir::Circuit,
     program: &Program<'_>,
     args: &[(&str, Value)],
 ) -> Result<Value, ContractError> {
@@ -148,7 +148,7 @@ impl<Wp: WitnessProvider> Runner<Wp> {
     /// before the call.
     pub fn run(
         &mut self,
-        circuit: &compact_codegen::ir::Circuit,
+        circuit: &compact_analyzed_ir::Circuit,
         program: &Program<'_>,
         args: &[(&str, Value)],
     ) -> Result<Value, ContractError> {
@@ -164,7 +164,7 @@ impl<Wp: WitnessProvider> Runner<Wp> {
     /// [`ContractError::Interpreter`].
     pub fn run_constructor(
         &mut self,
-        constructor: &compact_codegen::ir::Circuit,
+        constructor: &compact_analyzed_ir::Circuit,
         program: &Program<'_>,
         args: &[(&str, Value)],
     ) -> Result<(), ContractError> {
@@ -174,7 +174,7 @@ impl<Wp: WitnessProvider> Runner<Wp> {
     fn run_at(
         &mut self,
         address: Option<ContractAddress>,
-        circuit: &compact_codegen::ir::Circuit,
+        circuit: &compact_analyzed_ir::Circuit,
         program: &Program<'_>,
         args: &[(&str, Value)],
     ) -> Result<Value, ContractError> {

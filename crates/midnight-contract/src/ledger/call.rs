@@ -104,7 +104,7 @@ pub(crate) fn partition(
 )]
 pub(crate) async fn call_transaction<W: MidnightWallet>(
     provider: &MidnightProvider<W>,
-    circuit: &compact_codegen::ir::Circuit,
+    circuit: &compact_analyzed_ir::Circuit,
     args: &[(&str, runtime::Value)],
     exec_result: &runtime::ExecutionResult,
     state: &ContractState<InMemoryDB>,

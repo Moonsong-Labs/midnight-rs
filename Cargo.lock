@@ -765,7 +765,7 @@ dependencies = [
 name = "compact-interpreter"
 version = "0.1.0"
 dependencies = [
- "compact-codegen",
+ "compact-analyzed-ir",
  "compact-runtime",
  "hex",
  "midnight-base-crypto",
@@ -780,7 +780,7 @@ dependencies = [
 name = "compact-runtime"
 version = "0.1.0"
 dependencies = [
- "compact-codegen",
+ "compact-analyzed-ir",
  "hex",
  "midnight-base-crypto",
  "midnight-circuits 7.3.0",
@@ -3045,6 +3045,7 @@ name = "midnight-contract"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "compact-analyzed-ir",
  "compact-bindgen",
  "compact-codegen",
  "compact-interpreter",

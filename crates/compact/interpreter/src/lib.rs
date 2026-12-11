@@ -18,7 +18,7 @@ use midnight_typed_state::{
     StorageArray, StorageHashMap,
 };
 
-use compact_codegen::ir::{self, Type};
+use compact_analyzed_ir::{self as ir, Type};
 use num_bigint::{BigInt, BigUint};
 
 // Runtime primitives used by the tree-walk. Public callers reach these
@@ -317,10 +317,9 @@ pub fn execute(
 /// Refuse a type the interpreter cannot execute, naming it.
 ///
 /// [`execute`] is public and runs circuits that no artifact supplied, so this
-/// check runs again at run time (the rule is
-/// `compact_codegen::artifact::unsupported_type`).
+/// check runs again at run time.
 fn check_type(ty: &Type) -> Result<(), InterpreterError> {
-    compact_codegen::artifact::unsupported_type(ty)
+    ty.unsupported_part()
         .map_or(Ok(()), |what| Err(InterpreterError::Unsupported(what)))
 }
 

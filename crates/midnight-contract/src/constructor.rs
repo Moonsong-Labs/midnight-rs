@@ -20,13 +20,13 @@ use crate::runtime::{ExecutionResult, InterpreterError, Value, WitnessProvider};
 #[derive(Debug, Clone)]
 pub struct Constructor {
     /// The constructor as a circuit with a unit result.
-    pub circuit: compact_codegen::ir::Circuit,
+    pub circuit: compact_analyzed_ir::Circuit,
     /// The circuits of the contract, which the constructor can call.
-    pub circuits: Vec<compact_codegen::ir::Circuit>,
+    pub circuits: Vec<compact_analyzed_ir::Circuit>,
     /// The witnesses of the contract, which the constructor can call.
-    pub witnesses: Vec<compact_codegen::ir::Witness>,
+    pub witnesses: Vec<compact_analyzed_ir::Witness>,
     /// The natives of the contract, which the constructor can call.
-    pub natives: Vec<compact_codegen::ir::Native>,
+    pub natives: Vec<compact_analyzed_ir::Native>,
     /// The state that the constructor starts from.
     pub state: ContractState<InMemoryDB>,
 }
