@@ -113,14 +113,6 @@ fn hashed_name(s: &str) -> String {
     hex::encode(Sha256::digest(s.as_bytes()))
 }
 
-/// Whether `base` holds a store from before the per-wallet layout, which no
-/// store reads.
-fn unscoped_store_exists(base: &Path) -> bool {
-    [STATES_SUBDIR, KEYS_SUBDIR]
-        .iter()
-        .any(|subdir| base.join(subdir).exists())
-}
-
 impl FsPrivateStateProvider {
     /// A store rooted at `root`.
     ///
@@ -146,23 +138,8 @@ impl FsPrivateStateProvider {
 
     /// [`Self::for_wallet`] under `~/.midnight/private-state/`. `None` when no
     /// home directory is known.
-    ///
-    /// Logs a warning when that base still holds a store from before the
-    /// per-wallet layout. That store is not read: move its `states` and
-    /// `signing-keys` directories into the store root of the wallet that wrote
-    /// them.
     pub fn with_default_dir(wallet_address: &str) -> Option<Self> {
-        let base = default_dir()?;
-        let store = Self::for_wallet(&base, wallet_address);
-        if unscoped_store_exists(&base) {
-            warn!(
-                base = %base.display(),
-                wallet_root = %store.root.display(),
-                "private state under base belongs to no wallet and is not read; if this wallet \
-                 wrote it, move its states and signing-keys directories into wallet_root"
-            );
-        }
-        Some(store)
+        default_dir().map(|base| Self::for_wallet(base, wallet_address))
     }
 
     /// Locks the mutex of `address` in `locks`, created on first use.
@@ -2008,43 +1985,6 @@ mod tests {
 
         let a2 = FsPrivateStateProvider::for_wallet(base.path(), "wallet-a");
         assert_eq!(a2.head("0200aa").await.unwrap(), Some(b"a-secret".to_vec()));
-    }
-
-    /// The `with_default_dir` warning is the only pointer to a store from
-    /// before the per-wallet layout. Either old directory alone must trigger
-    /// it, and a per-wallet store under the same base must not.
-    #[tokio::test]
-    async fn unscoped_store_exists_detects_only_the_old_layout() {
-        let states_only = tempfile::TempDir::new().unwrap();
-        FsPrivateStateProvider::new(states_only.path())
-            .append_pending("0200aa", ext(1), None, b"s1")
-            .await
-            .unwrap();
-        assert!(
-            unscoped_store_exists(states_only.path()),
-            "an old store with only private state"
-        );
-
-        let keys_only = tempfile::TempDir::new().unwrap();
-        FsPrivateStateProvider::new(keys_only.path())
-            .set_signing_key("0200aa", b"k")
-            .await
-            .unwrap();
-        assert!(
-            unscoped_store_exists(keys_only.path()),
-            "an old store with only signing keys"
-        );
-
-        let per_wallet = tempfile::TempDir::new().unwrap();
-        let w = FsPrivateStateProvider::for_wallet(per_wallet.path(), "wallet-a");
-        w.append_pending("0200aa", ext(1), None, b"s1")
-            .await
-            .unwrap();
-        w.set_signing_key("0200aa", b"k").await.unwrap();
-        assert!(
-            !unscoped_store_exists(per_wallet.path()),
-            "a per-wallet store under the base"
-        );
     }
 
     #[cfg(unix)]
