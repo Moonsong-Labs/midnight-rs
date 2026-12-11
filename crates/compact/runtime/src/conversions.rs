@@ -4,6 +4,7 @@
 //! encoding paths.
 
 use midnight_typed_state::AlignedValue;
+use num_bigint::BigUint;
 
 use crate::error::InterpreterError;
 use crate::value::Value;
@@ -15,6 +16,7 @@ pub fn value_to_fr(v: &Value) -> Option<midnight_transient_crypto::curve::Fr> {
         // here would silently drop the high bits of wide integers feeding
         // hashes and EC scalar ops.
         Value::Integer(n) => Some(Fr::from(*n)),
+        Value::BigInteger(n) => Fr::from_le_bytes(&n.to_bytes_le()),
         Value::AlignedValue(av) => Fr::try_from(&*av.value).ok(),
         _ => None,
     }
@@ -52,6 +54,7 @@ pub fn value_to_hash_output(
 
 /// Coerce a `Value` into a `u128`, accepting:
 /// - `Value::Integer(n)` directly
+/// - `Value::BigInteger(n)` that fits in `u128`
 /// - `Value::Bool(b)` as 0/1
 /// - `Value::AlignedValue` containing a single Uint or Field atom whose
 ///   little-endian byte content fits in `u128`
@@ -60,8 +63,21 @@ pub fn value_to_hash_output(
 pub fn value_to_u128(val: &Value) -> Option<u128> {
     match val {
         Value::Integer(n) => Some(*n),
+        Value::BigInteger(n) => u128::try_from(n).ok(),
         Value::Bool(b) => Some(if *b { 1 } else { 0 }),
         Value::AlignedValue(av) => aligned_atom_to_u128(av),
+        _ => None,
+    }
+}
+
+/// Coerce a `Value` into a [`BigUint`]: the forms that [`value_to_u128`]
+/// accepts, at any width.
+pub fn value_to_biguint(val: &Value) -> Option<BigUint> {
+    match val {
+        Value::Integer(n) => Some(BigUint::from(*n)),
+        Value::BigInteger(n) => Some(n.clone()),
+        Value::Bool(b) => Some(BigUint::from(u8::from(*b))),
+        Value::AlignedValue(av) => Some(BigUint::from_bytes_le(&av.value.0.first()?.0)),
         _ => None,
     }
 }

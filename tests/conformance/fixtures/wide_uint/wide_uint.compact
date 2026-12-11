@@ -1,0 +1,116 @@
+// Conformance corpus contract: Uint types wider than 128 bits. Compact allows
+// a Uint up to 248 bits, the whole bytes that a field element holds. An EVM
+// address as a Uint<160> is the common case. Each circuit writes the ledger,
+// because the driver reads the proof data of a step.
+
+pragma language_version >= 0.16.0;
+
+import CompactStandardLibrary;
+
+export struct Account {
+  owner: Uint<160>,
+  balance: Uint<248>,
+}
+
+// A range bound between 2^128 and 2^248: 150 bits, so a 19-byte atom.
+export ledger ranged: Uint<0..1000000000000000000000000000000000000000000000>;
+export ledger owner: Uint<160>;
+export ledger widest: Uint<248>;
+export ledger balances: Map<Uint<160>, Uint<248>>;
+export ledger account: Account;
+export ledger total: Field;
+export ledger digest: Bytes<32>;
+export ledger flags: [Boolean, Boolean, Boolean, Boolean, Boolean];
+
+witness secret_amount(): Uint<200>;
+
+// Wide values in cells, as a map key and value, and in a struct cell and
+// result.
+export circuit deposit(who: Uint<160>, amount: Uint<248>): Account {
+  owner = disclose(who);
+  widest = disclose(amount);
+  balances.insert(disclose(who), disclose(amount));
+  const acct = Account { owner: who, balance: amount };
+  account = disclose(acct);
+  return disclose(acct);
+}
+
+// A ledger read of a wide cell and of a wide map value, and a subtraction
+// that fails when the result would be negative.
+export circuit withdraw(who: Uint<160>, amount: Uint<248>): Uint<248> {
+  const left = balances.lookup(disclose(who)) - disclose(amount);
+  balances.insert(disclose(who), left);
+  widest = widest - disclose(amount);
+  return left;
+}
+
+// A literal key above 2^128 in a ledger path.
+export circuit literal_key(amount: Uint<248>): Boolean {
+  balances.insert(1000000000000000000000000000000000000000000, disclose(amount));
+  return balances.member(1000000000000000000000000000000000000000000);
+}
+
+// Sums and products whose bounds stay within 248 bits, with a literal above
+// 2^128.
+export circuit arith(a: Uint<160>, b: Uint<88>): [Uint<161>, Uint<248>, Uint<161>] {
+  const s = a + a;
+  const p = a * b;
+  const l = a + 1000000000000000000000000000000000000000000;
+  owner = disclose(a);
+  return disclose([s, p, l]);
+}
+
+export circuit compare(a: Uint<248>, b: Uint<160>): [Boolean, Boolean, Boolean, Boolean, Boolean] {
+  const r = [a < b, a <= b, a > b, a >= b, a == b];
+  flags = disclose(r);
+  return disclose(r);
+}
+
+// The checked narrowing casts to a wide Uint: from a Field, from a wider Uint
+// and from Bytes.
+export circuit narrow(f: Field, a: Uint<248>, b: Bytes<32>): [Uint<248>, Uint<160>, Uint<248>] {
+  const r = [f as Uint<248>, a as Uint<160>, b as Uint<248>];
+  widest = disclose(r[0]);
+  return disclose(r);
+}
+
+// The widening casts: to Field, to Bytes, and from a narrow Uint.
+export circuit widen(a: Uint<160>, n: Uint<64>): [Field, Bytes<20>, Uint<248>] {
+  const f = a as Field;
+  total = disclose(f);
+  return disclose([f, a as Bytes<20>, n as Uint<248>]);
+}
+
+// A cast to a narrow Uint fails above 2^64 - 1.
+export circuit to_u64(a: Uint<160>): Uint<64> {
+  const n = a as Uint<64>;
+  total = disclose(n as Field);
+  return disclose(n);
+}
+
+// An argument and a cell of the range type.
+export circuit set_ranged(r: Uint<0..1000000000000000000000000000000000000000000000>): Uint<0..1000000000000000000000000000000000000000000000> {
+  ranged = disclose(r);
+  return disclose(r);
+}
+
+// A wide Uint cast to Bytes fails when it does not fit the length.
+export circuit to_bytes(a: Uint<160>): Bytes<16> {
+  const b = a as Bytes<16>;
+  digest = disclose(pad(32, "wide"));
+  return disclose(b);
+}
+
+// persistentHash pads each atom to its declared width.
+export circuit hash(a: Uint<248>, acct: Account): Bytes<32> {
+  const h = persistentHash<[Uint<248>, Account]>([a, acct]);
+  digest = disclose(h);
+  return h;
+}
+
+// A witness result reaches the prover at its declared width.
+export circuit from_witness(): Uint<200> {
+  const s = secret_amount();
+  widest = disclose(s);
+  return disclose(s);
+}

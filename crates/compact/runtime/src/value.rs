@@ -2,7 +2,8 @@
 
 use std::collections::HashMap;
 
-use midnight_typed_state::AlignedValue;
+use midnight_typed_state::{AlignedValue, Uint};
+use num_bigint::BigUint;
 
 use crate::error::InterpreterError;
 
@@ -11,6 +12,10 @@ use crate::error::InterpreterError;
 pub enum Value {
     Bool(bool),
     Integer(u128),
+    /// An integer above `u128::MAX`: a Compact `Uint` wider than 128 bits.
+    /// `Value::from` a [`BigUint`] gives an [`Integer`](Value::Integer) for a
+    /// smaller one.
+    BigInteger(BigUint),
     AlignedValue(AlignedValue),
     /// A struct/record with named fields.
     Struct(HashMap<String, Value>),
@@ -35,7 +40,9 @@ impl Value {
     /// width, which only the type carries: alignment participates in
     /// `AlignedValue` equality and `persistentHash` zero-pads each atom to its
     /// declared width, so inventing a width is a wrong digest. Encode it
-    /// through [`crate::compact_types::encode_typed`], which takes the type.
+    /// through [`crate::compact_types::encode_typed`], which takes the type. A
+    /// `Value::BigInteger` above `u128::MAX` is an error for the same reason:
+    /// the bound of its `Uint` gives its width.
     ///
     /// This returns a `Result` so that a struct cannot collapse to the empty
     /// value and make a commitment bind to nothing.
@@ -43,6 +50,14 @@ impl Value {
         match self {
             Value::AlignedValue(av) => Ok(av.clone()),
             Value::Integer(n) => Ok(integer_fallback_aligned(*n)),
+            Value::BigInteger(n) => u128::try_from(n)
+                .map(integer_fallback_aligned)
+                .map_err(|_| {
+                    InterpreterError::TypeError(format!(
+                        "cannot encode the integer {n} without its declared type: the width of a \
+                     Uint above 2^128 - 1 comes from its bound"
+                    ))
+                }),
             Value::Bool(b) => Ok(AlignedValue::from(*b)),
             Value::Void => Ok(AlignedValue::from(())),
             // Recurses, so a struct nested in a tuple is caught rather than
@@ -60,6 +75,21 @@ impl Value {
                     .to_string(),
             )),
         }
+    }
+}
+
+impl From<BigUint> for Value {
+    fn from(n: BigUint) -> Value {
+        match u128::try_from(&n) {
+            Ok(small) => Value::Integer(small),
+            Err(_) => Value::BigInteger(n),
+        }
+    }
+}
+
+impl<const BITS: u32> From<Uint<BITS>> for Value {
+    fn from(n: Uint<BITS>) -> Value {
+        Value::from(BigUint::from_bytes_be(&n.to_be_bytes()))
     }
 }
 

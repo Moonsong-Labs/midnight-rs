@@ -148,6 +148,10 @@ pub(crate) fn type_to_value_conversion(arg_ident: &proc_macro2::Ident, ty: &Type
         Type::Boolean => {
             quote! { midnight_contract::runtime::Value::Bool(#arg_ident) }
         }
+        // A `Uint<BITS>` above 128 bits does not convert to a `u128`.
+        Type::Unsigned(maxval) if u128::try_from(maxval).is_err() => {
+            quote! { midnight_contract::runtime::Value::from(#arg_ident) }
+        }
         Type::Unsigned(_) => {
             quote! { midnight_contract::runtime::Value::Integer(u128::from(#arg_ident)) }
         }
