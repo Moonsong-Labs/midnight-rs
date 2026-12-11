@@ -37,7 +37,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, bail};
-use midnight_core::provider::{TransactionRequest, merge_transactions};
+use midnight_core::provider::{Payment, TransactionRequest, merge_transactions};
 use midnight_core::{MidnightProvider, Seed, Wallet};
 
 mod counter {
@@ -121,11 +121,11 @@ async fn main() -> anyhow::Result<()> {
     // grow, not for any coin of the token.
     let b_before = wallet_b.balance().await.shielded_value(coin.token_type);
     provider_a
-        .send_transaction(TransactionRequest::shielded(
-            coin.token_type,
-            SHIELDED_TO_B,
-            recipient_b,
-        ))
+        .send_transaction(TransactionRequest::transfer([Payment::Shielded {
+            token: coin.token_type,
+            amount: SHIELDED_TO_B,
+            to: recipient_b,
+        }]))
         .await?
         .get_receipt()
         .await?;
@@ -163,7 +163,14 @@ async fn main() -> anyhow::Result<()> {
 
     println!("   B fills a fee-less shielded transfer to A...");
     let transfer_tx = provider_b
-        .fill(TransactionRequest::shielded(coin.token_type, 1, recipient_a).without_fee())
+        .fill(
+            TransactionRequest::transfer([Payment::Shielded {
+                token: coin.token_type,
+                amount: 1,
+                to: recipient_a,
+            }])
+            .without_fee(),
+        )
         .await?
         .into_bytes();
     println!(

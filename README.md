@@ -30,7 +30,7 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 The Quick start runs against a local devnet (node, indexer and proof server) in Docker. Run `make dev-up` from the root of a clone of this repository to start it. Run `make dev-down` to stop it.
 
 ```rust
-use midnight_core::provider::TransactionRequest;
+use midnight_core::provider::{Payment, TransactionRequest};
 use midnight_core::{MidnightProvider, NIGHT, STARS_PER_NIGHT, Seed, Wallet};
 
 const NODE_URL: &str = "ws://localhost:9944";
@@ -55,14 +55,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let recipient = Seed::generate();
 
     // NIGHT is the native token. Amounts are in STAR, its smallest unit.
-    let request =
-        TransactionRequest::unshielded(NIGHT, STARS_PER_NIGHT, recipient.unshielded_recipient());
+    let request = TransactionRequest::transfer([Payment::Unshielded {
+        token: NIGHT,
+        amount: STARS_PER_NIGHT,
+        to: recipient.unshielded_recipient(),
+    }]);
     let pending = provider.send_transaction(request).await?;
     println!("unshielded transfer {}", pending.transaction_hash());
     pending.get_receipt().await?;
 
     let token = balance.shielded.coins[0].token_type;
-    let request = TransactionRequest::shielded(token, 1, recipient.shielded_recipient());
+    let request = TransactionRequest::transfer([Payment::Shielded {
+        token,
+        amount: 1,
+        to: recipient.shielded_recipient(),
+    }]);
     let pending = provider.send_transaction(request).await?;
     println!("shielded transfer {}", pending.transaction_hash());
     pending.get_receipt().await?;

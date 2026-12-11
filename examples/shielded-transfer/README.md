@@ -1,6 +1,6 @@
 # Shielded Transfer Example
 
-Self-transfer of 1 unit of a shielded token, end to end: sync wallet → build → submit → wait for finalization → start a background sync → wait for the outputs → print the post-balance.
+One shielded transfer that pays two recipients, 1 unit of a shielded token back to the wallet and 1 unit to a new wallet, end to end: sync wallet → build → submit → wait for finalization → start a background sync → wait for the outputs → print the post-balance.
 
 **Local devnet only.** The public preprod faucet only funds *unshielded* addresses (NIGHT), and the SDK has no `unshielded → shielded` conversion helper. The local dev preset of `midnightntwrk/midnight-node` mints several shielded test tokens to the hardcoded dev seed at genesis. The example spends one of them, so it needs no external funding step. For the full token model see [`docs/tokens.md`](../../docs/tokens.md).
 
@@ -48,7 +48,7 @@ Shielded address:  mn_shield-addr_undeployed1...
   00000000…: 50000000000000
   00000000…: 50000000000000
 
-Building shielded self-transfer: 1 unit of token ... back to own address
+Building one shielded transfer of token ...: 1 unit back to own address, 1 unit to a new wallet
 Building + submitting...
 Submitted: ext hash ...
 Finalized: ...
@@ -60,9 +60,9 @@ Waiting for the wallet to see the outputs...
   00000000…: 50000000000000
   00000000…: 50000000000000
   00000000…: 50000000000000
-  00000000…: 49999999999999     # change from the spent input
+  00000000…: 49999999999998     # change from the spent input
   00000000…: 50000000000000
-  00000000…: 1                  # the 1-unit self-transfer output
+  00000000…: 1                  # the 1-unit output back to the wallet
   00000000…: 50000000000000
 
 --- Dust (paid the fee) ---
@@ -75,9 +75,10 @@ balance: ... SPECK, spendable UTXOs: ...
 
 - `Wallet::from_seed(Seed::from_hex(DEV_SEED)?).with_network(&network).sync(&provider, &indexer_url)` + `MidnightProvider::with_wallet`: the first wallet sync against the indexer, then the attach step. The example attaches an `Arc<Wallet>`, so it keeps a handle on the wallet for its balance reads and its background sync.
 - `Wallet::shielded_address`: the synced wallet's own address, which the example prints
-- `Wallet::shielded_recipient`: the synced wallet's own shielded keys, which receive the self-transfer
+- `Wallet::shielded_recipient`: the synced wallet's own shielded keys, which receive one payment
+- `Seed::generate` and `Seed::shielded_recipient`: the shielded keys of a new wallet, which receive the other payment
 - `MidnightProvider::balance`: shielded coin enumeration (token ids are opaque; see [`docs/tokens.md`](../../docs/tokens.md))
-- `MidnightProvider::send_transaction(TransactionRequest::shielded(token_type, amount, recipient))`: fills a proven zswap transfer and submits it
+- `MidnightProvider::send_transaction(TransactionRequest::transfer([Payment::Shielded { .. }, Payment::Shielded { .. }]))`: fills one proven Zswap transfer that pays both recipients, and submits it
 - `PendingTx::get_receipt`: the wait for the finalized verdict
 - `Wallet::sync_in_background`: sync the attached wallet in a background task until the handle drops
 - `BackgroundSync::wait_until` with a balance check: wait until the wallet sees the outputs of the transfer

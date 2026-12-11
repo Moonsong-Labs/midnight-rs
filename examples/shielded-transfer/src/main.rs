@@ -1,5 +1,6 @@
-//! Shielded transfer example: a single-wallet self-transfer of 1 unit of the
-//! default shielded token id against a local devnet. See README.md for setup.
+//! Shielded transfer example: one transfer that pays two recipients, 1 unit
+//! of a shielded token back to this wallet and 1 unit to a new wallet,
+//! against a local devnet. See README.md for setup.
 //!
 //! Why local-only: the public preprod faucet only funds *unshielded* addresses,
 //! and the SDK has no `unshielded → shielded` "shield" operation. The
@@ -12,7 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, bail};
-use midnight_core::provider::TransactionRequest;
+use midnight_core::provider::{Payment, TransactionRequest};
 use midnight_core::{MidnightProvider, Network, Seed, Wallet};
 use tracing_subscriber::EnvFilter;
 
@@ -60,17 +61,19 @@ async fn main() -> anyhow::Result<()> {
             .sync(&provider, &indexer_url)
             .await?,
     );
-    let recipient = wallet.shielded_recipient();
+    let own = wallet.shielded_recipient();
+    let other = Seed::generate().shielded_recipient();
     let provider = Arc::new(provider.with_wallet(Arc::clone(&wallet)));
     println!("Sync complete.");
     println!("Shielded address:  {}\n", wallet.shielded_address());
 
-    // Pick a coin worth more than 1 unit, so the transfer has a change output:
-    // the default coin selection spends the largest coin of the token. The
-    // local dev preset funds the dev seed with several shielded test tokens.
+    // Pick a coin worth more than the 2 units that the transfer pays, so the
+    // transfer has a change output: the default coin selection spends the
+    // largest coin of the token. The local dev preset funds the dev seed with
+    // several shielded test tokens.
     let balance = wallet.balance().await;
-    let Some(coin) = balance.shielded.coins.iter().find(|c| c.value > 1).cloned() else {
-        bail!("wallet has no shielded coin worth more than 1 unit. Is this a fresh local devnet?");
+    let Some(coin) = balance.shielded.coins.iter().find(|c| c.value > 2).cloned() else {
+        bail!("wallet has no shielded coin worth more than 2 units. Is this a fresh local devnet?");
     };
     println!("--- Pre-transfer shielded balance ---");
     for c in &balance.shielded.coins {
@@ -79,20 +82,25 @@ async fn main() -> anyhow::Result<()> {
     println!();
 
     println!(
-        "Building shielded self-transfer: 1 unit of token {} back to own address",
+        "Building one shielded transfer of token {}: 1 unit back to own address, 1 unit to a new wallet",
         coin.token_type_hex()
     );
 
     println!("Building + submitting...");
+    let pay = |to| Payment::Shielded {
+        token: coin.token_type,
+        amount: 1,
+        to,
+    };
     let pending = provider
-        .send_transaction(TransactionRequest::shielded(coin.token_type, 1, recipient))
+        .send_transaction(TransactionRequest::transfer([pay(own), pay(other)]))
         .await?;
     println!("Submitted: ext hash {:x}", pending.extrinsic_hash());
     let receipt = pending.get_receipt().await?;
     println!("Finalized: {}\n", hex::encode(receipt.block_hash));
 
-    // The self-transfer spends one coin and outputs 1 unit plus the change, so
-    // the wallet holds one more coin once a pass sees it.
+    // The transfer spends one coin of this wallet, and pays it 1 unit plus the
+    // change, so the wallet holds one more coin once a pass sees it.
     println!("Waiting for the wallet to see the outputs...");
     let sync = wallet.sync_in_background(provider.clone(), SYNC_PAUSE);
     tokio::time::timeout(

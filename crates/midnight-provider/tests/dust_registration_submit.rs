@@ -12,7 +12,7 @@
 
 mod common;
 
-use midnight_provider::{ProviderError, TransactionRequest};
+use midnight_provider::{Payment, ProviderError, TransactionRequest};
 use midnight_types::NIGHT;
 use midnight_wallet::{HashOutput, Seed, ShieldedTokenType, UnshieldedTokenType, WalletError};
 
@@ -51,7 +51,11 @@ async fn a_fresh_wallet_reports_its_shortfalls_and_registers_one_of_three_utxos(
 
     for _ in 0..3 {
         funder
-            .send_transaction(TransactionRequest::unshielded(NIGHT, SEND, recipient))
+            .send_transaction(TransactionRequest::transfer([Payment::Unshielded {
+                token: NIGHT,
+                amount: SEND,
+                to: recipient,
+            }]))
             .await
             .expect("fund the fresh address")
             .get_receipt()
@@ -87,7 +91,11 @@ async fn a_fresh_wallet_reports_its_shortfalls_and_registers_one_of_three_utxos(
     // Each shortfall fails before the build reserves anything, so the
     // registration below still sees all three UTXOs.
     let result = fresh
-        .fill(TransactionRequest::unshielded(NIGHT, 4 * SEND, recipient))
+        .fill(TransactionRequest::transfer([Payment::Unshielded {
+            token: NIGHT,
+            amount: 4 * SEND,
+            to: recipient,
+        }]))
         .await;
     let Err(ProviderError::Wallet(WalletError::InsufficientUnshielded {
         token_type,
@@ -107,7 +115,11 @@ async fn a_fresh_wallet_reports_its_shortfalls_and_registers_one_of_three_utxos(
 
     let unheld = UnshieldedTokenType(HashOutput([1; 32]));
     let result = fresh
-        .fill(TransactionRequest::unshielded(unheld, 1, recipient))
+        .fill(TransactionRequest::transfer([Payment::Unshielded {
+            token: unheld,
+            amount: 1,
+            to: recipient,
+        }]))
         .await;
     let Err(ProviderError::Wallet(WalletError::InsufficientUnshielded {
         token_type,
@@ -125,11 +137,11 @@ async fn a_fresh_wallet_reports_its_shortfalls_and_registers_one_of_three_utxos(
     );
 
     let result = fresh
-        .fill(TransactionRequest::shielded(
-            ShieldedTokenType(HashOutput([0; 32])),
-            1,
-            shielded_recipient,
-        ))
+        .fill(TransactionRequest::transfer([Payment::Shielded {
+            token: ShieldedTokenType(HashOutput([0; 32])),
+            amount: 1,
+            to: shielded_recipient,
+        }]))
         .await;
     let Err(ProviderError::Wallet(WalletError::InsufficientShielded {
         required,
@@ -143,7 +155,11 @@ async fn a_fresh_wallet_reports_its_shortfalls_and_registers_one_of_three_utxos(
     assert_eq!(available, 0, "a fresh wallet holds no shielded coins");
 
     let result = fresh
-        .fill(TransactionRequest::unshielded(NIGHT, 1, recipient))
+        .fill(TransactionRequest::transfer([Payment::Unshielded {
+            token: NIGHT,
+            amount: 1,
+            to: recipient,
+        }]))
         .await;
     let Err(ProviderError::Wallet(WalletError::InsufficientDust {
         required,
