@@ -107,9 +107,8 @@ fn parse_wallet_address(s: &str, network: &Network) -> Result<WalletAddress, Wal
 /// controls.
 fn check_address_network(addr: &WalletAddress, expected: &Network) -> Result<(), WalletError> {
     let hrp = addr.human_readable_part();
-    // The network is everything after the credential segment, not just the
-    // next segment: upstream appends `_{network_id}` verbatim, and a custom
-    // network name may itself contain underscores.
+    // Compare the whole rest of the HRP, not only its third segment: a
+    // `Network` name has no `_`, so an HRP with a fourth segment matches none.
     let actual = hrp.splitn(3, '_').nth(2);
     let want = match expected {
         Network::Mainnet => None,
@@ -126,11 +125,30 @@ fn check_address_network(addr: &WalletAddress, expected: &Network) -> Result<(),
 
 #[cfg(test)]
 mod tests {
-    use crate::Network;
+    use midnight_helpers::{DefaultDB, IntoWalletAddress, ShieldedWallet};
+
+    use crate::convert::IntoLedger;
     use crate::hd::Seed;
+    use crate::{Network, WalletError};
 
     fn seed() -> Seed {
         Seed::from_bytes(&[7; 32]).unwrap()
+    }
+
+    /// Upstream makes the HRP `mn_shield-addr_dev_1` for the network id
+    /// `dev_1`. A check that reads only the third segment, as JS does, takes
+    /// it for an address of `dev`.
+    #[test]
+    fn an_hrp_with_a_fourth_segment_matches_no_network() {
+        let address = ShieldedWallet::<DefaultDB>::default(seed().into_ledger())
+            .address("dev_1")
+            .to_bech32();
+        let dev: Network = "dev".parse().unwrap();
+        let err = super::parse_shielded_recipient(&address, dev).unwrap_err();
+        assert!(
+            matches!(err, WalletError::AddressNetworkMismatch { .. }),
+            "got {err:?}"
+        );
     }
 
     /// A parse that reads another owner from the wallet's own address names a

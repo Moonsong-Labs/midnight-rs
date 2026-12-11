@@ -74,7 +74,6 @@ mod snapshot;
 mod state;
 mod storage;
 mod sync;
-mod wallet;
 
 // The vocabulary this crate's own signatures name, so a consumer of the
 // implementation needs no second dependency for it.
@@ -92,5 +91,5 @@ pub use midnight_types::{
 
 pub use background::BackgroundSync;
 pub use local::Wallet;
-pub use midnight_types::hd::{self, AccountKey, Role, RoleKey, Seed, SeedError, mnemonic};
+pub use midnight_types::hd::{AccountKey, Role, RoleKey, Seed, SeedError, mnemonic};
 pub use sync::{SyncHandle, SyncProgress, SyncProgressReceiver, WalletBuilder};

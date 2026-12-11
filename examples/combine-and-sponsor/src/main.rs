@@ -1,22 +1,23 @@
 //! Combine-and-sponsor example — one party acts, another pays.
 //!
-//! B wants to do two things atomically, a shielded transfer and a contract
-//! call, but holds **no Dust**, so it can't pay fees. A (funded at genesis)
-//! sponsors: it combines B's two proven, fee-less transactions into one and
-//! pays all the fees. B never needs Dust of its own.
+//! B wants to do three things atomically, a shielded transfer and a call on
+//! each of two counters, but holds **no Dust**, so it cannot pay fees. A
+//! (funded at genesis) sponsors: it combines B's three proven, fee-less
+//! transactions into one and pays all the fees. B never needs Dust of its own.
 //!
 //! Roles:
-//! - A (seed 1, genesis-funded with NIGHT + Dust): deploys the counter, and is
-//!   the fee payer. It seeds B with a shielded coin to spend.
-//! - B (seed 2, no Dust): fills a fee-less contract call and a fee-less
-//!   shielded transfer, and hands both to A.
+//! - A (seed 1, genesis-funded with NIGHT + Dust): deploys two counters, and
+//!   is the fee payer. It seeds B with a shielded coin to spend.
+//! - B (seed 2, no Dust): fills two fee-less contract calls and a fee-less
+//!   shielded transfer, and hands all three to A.
 //!
 //! The pieces this demonstrates:
 //! - A fee-less contract call (`.without_fee()` on the call builder) and a
 //!   fee-less transfer (`TransactionRequest::without_fee`). Each gives a
 //!   `TxEnvelope` whose bytes (`into_bytes`) go to the payer.
 //! - `merge_transactions(&[..])` (↔ midnight-js `Transaction.merge`):
-//!   combine proven transactions into one that lands atomically.
+//!   combine proven transactions into one that lands atomically. Each call
+//!   puts its intent at a segment of its own, so two calls merge.
 //! - `TransactionRequest::sponsor(bytes)` (↔ midnight-js
 //!   `walletProvider.balanceTx`): pay another party's Dust fees.
 //!   `send_transaction` sends the result, and hands the fee Dust back when
@@ -86,20 +87,24 @@ async fn main() -> anyhow::Result<()> {
     let provider_b = Arc::new(provider_b.with_wallet(Arc::clone(&wallet_b)));
     println!("   A and B synced.\n");
 
-    // --- A deploys the counter (A is genesis-funded with Dust) ---
-    println!("1. A deploys the counter...");
-    let contract = counter::Contract::deploy(&provider_a)
-        .with_zk_config(counter::ZK_CONFIG_DIR)
-        .send()
-        .await?
-        .into_contract()
-        .await?;
-    let address = contract.address().to_string();
-    // Baseline the counter before B's increment lands, so the final assertion
-    // proves the sponsored call actually applied (round moved by exactly one),
-    // not just that some transaction finalized.
-    let initial_round = contract.ledger().await?.round()?;
-    println!("   contract {address} (round {initial_round})\n");
+    // --- A deploys two counters (A is genesis-funded with Dust) ---
+    println!("1. A deploys two counters...");
+    let mut counters = Vec::new();
+    for _ in 0..2 {
+        let contract = counter::Contract::deploy(&provider_a)
+            .with_zk_config(counter::ZK_CONFIG_DIR)
+            .send()
+            .await?
+            .into_contract()
+            .await?;
+        // Baseline the counter before B's increment lands, so the final
+        // assertion proves the sponsored call actually applied (round moved by
+        // exactly one), not just that some transaction finalized.
+        let initial_round = contract.ledger().await?.round()?;
+        println!("   contract {} (round {initial_round})", contract.address());
+        counters.push((contract, initial_round));
+    }
+    println!();
 
     // --- A seeds B with a shielded coin (B needs no Dust, only something to
     //     spend) ---
@@ -138,19 +143,23 @@ async fn main() -> anyhow::Result<()> {
     .context("B did not see the coin from A")??;
     println!("   B holds a coin (and no Dust).\n");
 
-    // --- B fills its two fee-less transactions (it pays nothing) ---
-    println!("3. B fills a fee-less contract call (increment)...");
-    let contract_b = counter::Contract::at(&provider_b, address.as_str())
-        .with_zk_config(counter::ZK_CONFIG_DIR)
-        .build();
+    // --- B fills its three fee-less transactions (it pays nothing) ---
+    println!("3. B fills a fee-less call (increment) on each counter...");
     // B's inputs stay reserved until a sync sees them spent or their TTL ends.
-    let call_tx = contract_b
-        .circuits()
-        .increment()
-        .without_fee()
-        .await?
-        .into_bytes();
-    println!("   proven, fee-less call: {} bytes", call_tx.len());
+    let mut parts = Vec::new();
+    for (contract, _) in &counters {
+        let contract_b = counter::Contract::at(&provider_b, contract.address())
+            .with_zk_config(counter::ZK_CONFIG_DIR)
+            .build();
+        let call_tx = contract_b
+            .circuits()
+            .increment()
+            .without_fee()
+            .await?
+            .into_bytes();
+        println!("   proven, fee-less call: {} bytes", call_tx.len());
+        parts.push(call_tx);
+    }
 
     println!("   B fills a fee-less shielded transfer to A...");
     let transfer_tx = provider_b
@@ -161,10 +170,11 @@ async fn main() -> anyhow::Result<()> {
         "   proven, fee-less transfer: {} bytes\n",
         transfer_tx.len()
     );
+    parts.push(transfer_tx);
 
     // --- A combines B's transactions and pays all the fees ---
-    println!("4. A merges B's two transactions and sponsors the fees...");
-    let merged = merge_transactions(&[call_tx, transfer_tx])?;
+    println!("4. A merges B's three transactions and sponsors the fees...");
+    let merged = merge_transactions(&parts)?;
     let pending = provider_a
         .send_transaction(TransactionRequest::sponsor(merged))
         .await?;
@@ -172,16 +182,19 @@ async fn main() -> anyhow::Result<()> {
     let receipt = pending.get_receipt().await?;
     println!("   finalized in {}\n", hex::encode(receipt.block_hash));
 
-    // The whole point of the flow: B's fee-less increment, carried by A's
-    // sponsored transaction, must have applied exactly once.
-    let round = contract.ledger().await?.round()?;
-    if round != initial_round + 1 {
-        bail!(
-            "counter did not advance by one: expected {}, got {round}",
-            initial_round + 1
-        );
+    // The whole point of the flow: each of B's fee-less increments, carried
+    // by A's sponsored transaction, must have applied exactly once.
+    for (contract, initial_round) in &counters {
+        let round = contract.ledger().await?.round()?;
+        if round != initial_round + 1 {
+            bail!(
+                "counter {} did not advance by one: expected {}, got {round}",
+                contract.address(),
+                initial_round + 1
+            );
+        }
+        println!("   counter round = {round} (was {initial_round})");
     }
-    println!("   counter round = {round} (was {initial_round})");
     println!("\n=== Done ===");
     Ok(())
 }

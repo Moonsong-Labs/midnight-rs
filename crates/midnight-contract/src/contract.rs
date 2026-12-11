@@ -1152,7 +1152,8 @@ impl<P> Contract<P> {
     }
 
     /// Maintenance / governance operations for this contract (verifier-key
-    /// rotation, authority replacement). See [`crate::maintenance`].
+    /// rotation, authority replacement). See
+    /// [`ContractMaintenance`](crate::ContractMaintenance).
     ///
     /// Operations are signed externally by the committee members set at deploy
     /// via [`DeployBuilder::with_maintenance_authority`]; the SDK holds no key.
