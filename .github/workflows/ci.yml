@@ -27,9 +27,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-      # No npm cache: from a cache, `npm ci` installs the runtime that the
-      # lockfile names, not the tarball that `make goldens` builds, and skips
-      # its integrity check.
       - uses: actions/setup-node@v6
         with:
           node-version: 22
