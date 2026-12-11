@@ -44,7 +44,7 @@ A test is proof only where something runs it. Know the route before you judge a 
 | Ignored | `#[ignore]` on any test | only a target that runs its binary with `--ignored` |
 | Conformance | `tests/conformance` | `make test`, against goldens from the canonical TS runtime (`make goldens`, which the CI compile job runs) |
 | Macro UI | `crates/compact/bindgen-macro/tests/ui` (trybuild) | `make test` |
-| Example | `examples/*` | only an example with a `make dev-settle run-<example>` step in the CI E2E job. Other examples run nowhere. |
+| Example | `examples/*` | only an example in `EXAMPLES` of the `Makefile`, which the CI E2E job runs with `make examples`. Other examples run nowhere. |
 
 A devnet test passes in `make test` because it skips. It proves something only when a route names it and CI's devnet meets every precondition of the test. Otherwise it passes everywhere and runs nowhere (#190, #193). A skipped test still reports `ok`, so a green CI run does not show it. The E2E job's log shows the skips of the binaries that `make test-e2e` and `make test-e2e-node-restart` run. [DISCOVERY.md](DISCOVERY.md) shows how to read it, and how to see the other skips.
 
@@ -243,7 +243,7 @@ Run `make contracts fixtures` before a plain `cargo` command, and `make goldens`
    5. Stop the devnet with `make dev-down`, because you started it.
 3. For a removed source grep or list assertion, run the command that owns the real contract.
 4. Run `cargo fmt --all`, then `git diff --check`.
-5. Run the local gates in CI order: `make fmt-check clippy doc check test`. If the change touches a devnet test or its route, also run the steps of the CI E2E job in their order. These are `make test-e2e`, each `make dev-settle run-<example>` step, and `make test-e2e-node-restart`.
+5. Run the local gates in CI order: `make fmt-check clippy doc check test`. If the change touches a devnet test or its route, also run the steps of the CI E2E job in their order. These are `make test-e2e`, `make examples`, and `make test-e2e-node-restart`.
 6. Read `git diff --numstat`. Report production and tooling lines separately from test and test-support lines.
 7. Give the final diff to an independent, read-only reviewer agent. Tell it to list each contract that lost its only proof, and each new assertion that cannot fail. Forbid it to push, open a PR, or comment on a remote resource.
 
