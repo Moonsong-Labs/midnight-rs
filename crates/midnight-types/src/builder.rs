@@ -21,6 +21,7 @@ use midnight_helpers::{
 };
 
 use super::convert::{IntoLedger, IntoSdk};
+use crate::balance::saturating_sum;
 use crate::error::refuse_repeated_nullifiers;
 use crate::inputs::prepare_shielded_inputs;
 use crate::request::{CoinSelection, RequestKind, TransactionRequest};
@@ -98,7 +99,7 @@ impl Funding {
             .filter(|utxo| utxo.token_type.into_ledger() == token_type)
             .map(|utxo| (utxo, utxo.value))
             .collect();
-        let available = held(utxos.iter().map(|(_, value)| *value));
+        let available = saturating_sum(utxos.iter().map(|(_, value)| *value));
         select_inputs(utxos, amount, selection).ok_or_else(|| WalletError::InsufficientUnshielded {
             token_type: token_type.into_sdk(),
             required: amount,
@@ -184,11 +185,9 @@ pub struct PreparedTransfer {
 }
 
 impl PreparedTransfer {
-    /// Wrap an assembled, fee-balanced, unproven transaction.
-    ///
-    /// For the build paths that produce one; the spends they report are added
-    /// with the two setters below.
-    pub fn new(
+    /// Wrap an assembled, fee-balanced, unproven transaction. The caller
+    /// records the inputs that the transaction spends.
+    fn new(
         tx_info: StandardTransactionInfo<DefaultDB, BuildContext>,
         tx: UnprovenTx,
         dust_spends: Spends,
@@ -232,15 +231,6 @@ impl PreparedTransfer {
         }
     }
 
-    /// Record the unshielded UTXOs this build spends.
-    pub fn set_spent_unshielded_inputs(&mut self, inputs: Vec<SpentUtxoKey>) {
-        self.spent_unshielded_inputs = inputs;
-    }
-
-    /// Record the shielded coins this build spends, by nullifier.
-    pub fn set_spent_shielded_inputs(&mut self, inputs: Vec<Nullifier>) {
-        self.spent_shielded_inputs = inputs;
-    }
     /// The Dust spends that fund this build's fee.
     pub fn dust_spends(&self) -> &[DustSpend<ProofPreimageMarker, DefaultDB>] {
         &self.dust_spends
@@ -354,13 +344,6 @@ fn select_inputs<T>(
         }
     }
     None
-}
-
-/// The sum of `values`, which is what a funding view holds of one token.
-fn held(values: impl IntoIterator<Item = u128>) -> u128 {
-    values
-        .into_iter()
-        .fold(0u128, |sum, value| sum.saturating_add(value))
 }
 
 async fn prove_tx_no_validate(
@@ -493,7 +476,7 @@ impl TransferBuilder {
     /// therefore consolidates it into one coin, and sending part of a coin
     /// splits it. The spent coins' nullifiers are in
     /// [`PreparedTransfer::spent_shielded_inputs`].
-    pub async fn prepare_shielded(
+    async fn prepare_shielded(
         self,
         token_type: ShieldedTokenType,
         amount: u128,
@@ -531,7 +514,7 @@ impl TransferBuilder {
     /// goes back to this wallet, mirroring [`Self::prepare_unshielded`]'s
     /// change handling in the shielded domain. The spent coins' nullifiers are
     /// in [`PreparedTransfer::spent_shielded_inputs`].
-    pub async fn prepare_shielded_swap(
+    async fn prepare_shielded_swap(
         self,
         give_token: ShieldedTokenType,
         give_amount: u128,
@@ -573,7 +556,7 @@ impl TransferBuilder {
             .filter(|(_, coin)| coin.type_ == spend_token)
             .map(|(nullifier, coin)| (nullifier, coin.value))
             .collect();
-        let available = held(coins.iter().map(|(_, value)| *value));
+        let available = saturating_sum(coins.iter().map(|(_, value)| *value));
         let (spent_shielded_inputs, change) = select_inputs(coins, spend_amount, coin_selection)
             .ok_or_else(|| WalletError::InsufficientShielded {
                 token_type: spend_token.into_sdk(),
@@ -619,7 +602,7 @@ impl TransferBuilder {
             Fee::None
         };
         let mut prepared = prepare_with_ttl(tx_info, fee, ttl).await?;
-        prepared.set_spent_shielded_inputs(spent_shielded_inputs);
+        prepared.spent_shielded_inputs = spent_shielded_inputs;
         Ok(prepared)
     }
 
@@ -639,7 +622,7 @@ impl TransferBuilder {
     /// fee-unbalanced transaction for another wallet to sponsor
     /// (`TransactionRequest::without_fee`); see [`Self::prepare_shielded`] for
     /// the multi-party flow.
-    pub async fn prepare_unshielded(
+    async fn prepare_unshielded(
         self,
         token_type: UnshieldedTokenType,
         amount: u128,
@@ -694,7 +677,7 @@ impl TransferBuilder {
             Fee::None
         };
         let mut prepared = prepare_with_ttl(tx_info, fee, self.ttl).await?;
-        prepared.set_spent_unshielded_inputs(spent_unshielded_inputs);
+        prepared.spent_unshielded_inputs = spent_unshielded_inputs;
         Ok(prepared)
     }
 
@@ -739,7 +722,7 @@ impl TransferBuilder {
     ///
     /// The input and the registration each hold a placeholder signature,
     /// which the wallet replaces after the proof.
-    pub async fn prepare_register_dust(
+    async fn prepare_register_dust(
         self,
         target: Option<DustPublicKey>,
     ) -> Result<PreparedTransfer, WalletError> {
@@ -829,7 +812,7 @@ impl TransferBuilder {
         let spent_unshielded_inputs = vec![chosen.spent_key()];
         let mut prepared =
             prepare_with_ttl(tx_info, Fee::Registration(Box::new(registration)), self.ttl).await?;
-        prepared.set_spent_unshielded_inputs(spent_unshielded_inputs);
+        prepared.spent_unshielded_inputs = spent_unshielded_inputs;
         Ok(prepared)
     }
 }
@@ -1279,8 +1262,8 @@ pub fn balance_external(
             return Ok(None);
         };
         let mut prepared = PreparedTransfer::expiring(tx_info, part, spends, ttl);
-        prepared.set_spent_shielded_inputs(plan.inputs.iter().map(|(n, _)| *n).collect());
-        prepared.set_spent_unshielded_inputs(spent_utxos);
+        prepared.spent_shielded_inputs = plan.inputs.iter().map(|(n, _)| *n).collect();
+        prepared.spent_unshielded_inputs = spent_utxos;
         prepared.external = Some(external.clone());
         return Ok(Some(prepared));
     }
@@ -1431,14 +1414,18 @@ fn plan_cover(
         if taken.left[&key] > 0 {
             return Err(WalletError::InsufficientShielded {
                 token_type: token.into_sdk(),
-                required: deficits
-                    .iter()
-                    .filter(|((t, _), _)| *t == token)
-                    .fold(0u128, |sum, (_, deficit)| sum.saturating_add(*deficit)),
-                available: coins
-                    .iter()
-                    .filter(|(_, t, _)| *t == token)
-                    .fold(0u128, |sum, (.., value)| sum.saturating_add(*value)),
+                required: saturating_sum(
+                    deficits
+                        .iter()
+                        .filter(|((t, _), _)| *t == token)
+                        .map(|(_, deficit)| *deficit),
+                ),
+                available: saturating_sum(
+                    coins
+                        .iter()
+                        .filter(|(_, t, _)| *t == token)
+                        .map(|(.., value)| *value),
+                ),
             });
         }
     }
@@ -1722,7 +1709,7 @@ fn gather_dust_spends(
     };
     // Short of the request, `speculative_spend` drew on every unreserved Dust
     // UTXO, so the spends hold all that the wallet can give.
-    let provided = held(spends.iter().map(|spend| spend.v_fee));
+    let provided = saturating_sum(spends.iter().map(|spend| spend.v_fee));
     if provided < required_amount {
         return Err(WalletError::InsufficientDust {
             required: required_amount,

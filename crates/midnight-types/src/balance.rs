@@ -219,8 +219,8 @@ impl WalletBalance {
     }
 }
 
-fn saturating_sum(values: impl Iterator<Item = u128>) -> u128 {
-    values.fold(0, u128::saturating_add)
+pub(crate) fn saturating_sum(values: impl IntoIterator<Item = u128>) -> u128 {
+    values.into_iter().fold(0, u128::saturating_add)
 }
 
 #[cfg(test)]
