@@ -101,7 +101,7 @@ fn collect_types(
                 }
                 if first {
                     let ident = make_ident(name);
-                    let params = type_params(declaration);
+                    let params = type_params(declaration, generics);
                     emit_struct_items(&ident, &params, &declaration.fields, generics, tokens);
                 }
                 return;

@@ -82,7 +82,7 @@ pub(crate) fn type_to_tokens(ty: &Type, generics: &GenericStructs) -> TokenStrea
             let Some(declaration) = generics.declaration(name) else {
                 return quote! { #ident };
             };
-            match type_args(declaration, fields) {
+            match type_args(declaration, fields, generics) {
                 Some(args) => {
                     let args = args.into_iter().map(|t| type_to_tokens(t, generics));
                     quote! { #ident<#(#args),*> }

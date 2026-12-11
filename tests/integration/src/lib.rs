@@ -595,8 +595,9 @@ mod merkle_paths {
 // ===================================================================
 
 /// The `generics/round-trip` conformance case: `put_fields` and `put_tags`
-/// store a `Pair` at two types and return it with its fields swapped, and
-/// `relabel` takes a `Labeled` at two types.
+/// store a `Pair` at two types and return it with its fields swapped,
+/// `relabel` takes a `Labeled` at two types, and `rekey` a `Keyed` at two
+/// types.
 #[cfg(test)]
 mod generic_structs {
     use std::time::UNIX_EPOCH;
@@ -605,7 +606,7 @@ mod generic_structs {
     use conformance::corpus::golden;
     use conformance::state_json::aligned_value_from_json;
 
-    use crate::generics::{self, Labeled, Pair};
+    use crate::generics::{self, Keyed, Labeled, Pair, Wrap};
 
     fn field_pair(first: u64, second: u64) -> Pair<TransientFr> {
         Pair {
@@ -625,6 +626,30 @@ mod generic_structs {
         Labeled {
             label: Bytes([label; 4]),
             pair,
+        }
+    }
+
+    /// `Wrap` has one instantiation, so it takes no type argument, and
+    /// `Keyed` takes the type arguments of `first` and `second` alone.
+    fn key(byte: u8) -> Wrap {
+        Wrap {
+            inner: Bytes([byte; 4]),
+        }
+    }
+
+    fn field_then_tag(key_byte: u8, first: u64, second: u8) -> Keyed<TransientFr, Bytes<32>> {
+        Keyed {
+            key: key(key_byte),
+            first: TransientFr::from(first),
+            second: Bytes([second; 32]),
+        }
+    }
+
+    fn tag_then_field(key_byte: u8, first: u8, second: u64) -> Keyed<Bytes<32>, TransientFr> {
+        Keyed {
+            key: key(key_byte),
+            first: Bytes([first; 32]),
+            second: TransientFr::from(second),
         }
     }
 
@@ -670,6 +695,23 @@ mod generic_structs {
         );
         let result = Labeled::<Bytes<32>>::try_from(&*output.value).expect("the output decodes");
         assert_eq!(result, labeled(b'a', tag_pair(0x33, 0x44)));
+
+        let (input, output) = recorded(3);
+        let args = [
+            AlignedValue::from(field_then_tag(b'a', 5, 0x55)),
+            AlignedValue::from(tag_then_field(b'b', 0x66, 6)),
+        ];
+        assert_eq!(AlignedValue::concat(&args), input);
+        assert_eq!(
+            Alignment::concat([
+                &Keyed::<TransientFr, Bytes<32>>::alignment(),
+                &Keyed::<Bytes<32>, TransientFr>::alignment(),
+            ]),
+            input.alignment
+        );
+        let result =
+            Keyed::<Bytes<32>, TransientFr>::try_from(&*output.value).expect("the output decodes");
+        assert_eq!(result, tag_then_field(b'a', 0x66, 6));
     }
 
     /// The generated circuit methods encode each argument and decode each
@@ -694,6 +736,10 @@ mod generic_structs {
             )
             .expect("relabel runs");
         assert_eq!(result, labeled(b'a', tag_pair(0x33, 0x44)));
+        let result = simulator
+            .rekey(field_then_tag(b'a', 5, 0x55), tag_then_field(b'b', 0x66, 6))
+            .expect("rekey runs");
+        assert_eq!(result, tag_then_field(b'a', 0x66, 6));
 
         let ledger = simulator.ledger();
         assert_eq!(ledger.fields().expect("fields"), field_pair(1, 2));
@@ -701,6 +747,10 @@ mod generic_structs {
         assert_eq!(
             ledger.labeled().expect("labeled"),
             labeled(b'b', field_pair(3, 4))
+        );
+        assert_eq!(
+            ledger.keyed().expect("keyed"),
+            field_then_tag(b'a', 5, 0x55)
         );
     }
 }

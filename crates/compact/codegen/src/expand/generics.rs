@@ -61,9 +61,7 @@ impl<'a> GenericStructs<'a> {
                 let declaration = info.struct_declarations.get(name);
                 match declaration {
                     Some(declaration)
-                        if uses[name]
-                            .iter()
-                            .all(|fields| type_args(declaration, fields).is_some()) =>
+                        if uses[name].iter().all(|fields| matches(declaration, fields)) =>
                     {
                         generics.bound.insert(name, declaration);
                     }
@@ -155,32 +153,51 @@ fn differ(fields: &[&[(String, Type)]], generics: &GenericStructs) -> bool {
 }
 
 /// The type parameters of the generic Rust struct of `declaration`: the
-/// declared parameters that a field uses, in declaration order. Rust refuses
-/// a type parameter that no field uses.
-pub(crate) fn type_params(declaration: &StructDeclaration) -> Vec<Ident> {
-    used_params(declaration)
+/// declared parameters that the Rust type of a field names, in declaration
+/// order. Rust refuses a type parameter that no field uses.
+pub(crate) fn type_params(
+    declaration: &StructDeclaration,
+    generics: &GenericStructs,
+) -> Vec<Ident> {
+    used_params(declaration, generics)
         .into_iter()
         .map(make_ident)
         .collect()
 }
 
-fn used_params(declaration: &StructDeclaration) -> Vec<&str> {
+fn used_params<'d>(declaration: &'d StructDeclaration, generics: &GenericStructs) -> Vec<&'d str> {
     declaration
         .type_params
         .iter()
         .map(String::as_str)
-        .filter(|param| declaration.fields.iter().any(|(_, ty)| mentions(ty, param)))
+        .filter(|param| {
+            let mut types = declaration.fields.iter().map(|(_, ty)| ty);
+            types.any(|ty| mentions(ty, param, generics))
+        })
         .collect()
 }
 
-fn mentions(ty: &Type, param: &str) -> bool {
+/// Whether the Rust type of `ty` names `param`. A user struct that does not
+/// bind generically takes no type argument, so its fields do not count.
+fn mentions(ty: &Type, param: &str, generics: &GenericStructs) -> bool {
     match ty {
         Type::TypeVar(name) => name == param,
-        Type::Alias { ty: inner, .. } | Type::Vector { ty: inner, .. } => mentions(inner, param),
-        Type::Tuple(types) => types.iter().any(|t| mentions(t, param)),
-        Type::Struct { fields, .. } => fields.iter().any(|(_, t)| mentions(t, param)),
+        Type::Alias { ty: inner, .. } | Type::Vector { ty: inner, .. } => {
+            mentions(inner, param, generics)
+        }
+        Type::Tuple(types) => types.iter().any(|t| mentions(t, param, generics)),
+        Type::Struct { name, fields } => {
+            let generic =
+                library_struct(name, fields).is_some() || generics.declaration(name).is_some();
+            generic && fields.iter().any(|(_, t)| mentions(t, param, generics))
+        }
         _ => false,
     }
+}
+
+/// Whether some type arguments make `declaration` give the fields `fields`.
+fn matches(declaration: &StructDeclaration, fields: &[(String, Type)]) -> bool {
+    unify_fields(&declaration.fields, fields, &mut HashMap::new())
 }
 
 /// The type arguments that make `declaration` give the fields `fields`, one
@@ -188,12 +205,13 @@ fn mentions(ty: &Type, param: &str) -> bool {
 pub(crate) fn type_args<'t>(
     declaration: &StructDeclaration,
     fields: &'t [(String, Type)],
+    generics: &GenericStructs,
 ) -> Option<Vec<&'t Type>> {
     let mut args = HashMap::new();
     if !unify_fields(&declaration.fields, fields, &mut args) {
         return None;
     }
-    used_params(declaration)
+    used_params(declaration, generics)
         .into_iter()
         .map(|param| args.get(param).copied())
         .collect()
@@ -254,24 +272,36 @@ fn unify<'d, 't>(pattern: &'d Type, ty: &'t Type, args: &mut HashMap<&'d str, &'
 mod tests {
     use super::*;
 
-    /// Rust refuses a type parameter that no field uses, so the Rust struct
-    /// of `struct Tagged<K, T> { value: T }` takes `T` alone, and a use gives
-    /// the type argument of `T`.
+    /// Rust refuses a type parameter that no field uses. `Wrap` binds to one
+    /// plain struct here, so the Rust struct of
+    /// `struct Keyed<K, T> { key: Wrap<K>, value: T }` takes `T` alone, and a
+    /// use gives the type argument of `T`.
     #[test]
-    fn a_type_parameter_that_no_field_uses_is_left_out() {
+    fn a_type_parameter_that_no_rust_field_names_is_left_out() {
+        let wrap = |inner| Type::Struct {
+            name: "Wrap".to_string(),
+            fields: vec![("inner".to_string(), inner)],
+        };
         let declaration = StructDeclaration {
             type_params: vec!["K".to_string(), "T".to_string()],
-            fields: vec![("value".to_string(), Type::TypeVar("T".to_string()))],
+            fields: vec![
+                ("key".to_string(), wrap(Type::TypeVar("K".to_string()))),
+                ("value".to_string(), Type::TypeVar("T".to_string())),
+            ],
         };
-        let fields = [("value".to_string(), Type::Bytes(32))];
+        let fields = [
+            ("key".to_string(), wrap(Type::Bytes(4))),
+            ("value".to_string(), Type::Bytes(32)),
+        ];
+        let generics = GenericStructs::default();
 
-        let params: Vec<String> = type_params(&declaration)
+        let params: Vec<String> = type_params(&declaration, &generics)
             .iter()
             .map(ToString::to_string)
             .collect();
         assert_eq!(params, ["T"]);
         assert_eq!(
-            type_args(&declaration, &fields),
+            type_args(&declaration, &fields, &generics),
             Some(vec![&Type::Bytes(32)])
         );
     }
