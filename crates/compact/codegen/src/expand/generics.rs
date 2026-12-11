@@ -102,8 +102,8 @@ fn no_declaration(name: &str) -> String {
 fn unmatched_declaration(name: &str) -> String {
     format!(
         "the Compact struct `{name}` has an instantiation whose fields do not match its \
-         declaration. The analyzed IR leaves out the size parameters of a declaration, so the \
-         bindings cannot bind a struct at two sizes"
+         declaration. The analyzed IR prints each size parameter of a declaration as a fixed \
+         size, so the bindings cannot bind a struct that takes a size parameter at another size"
     )
 }
 
