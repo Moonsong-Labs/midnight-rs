@@ -440,8 +440,8 @@ mod merkle_paths {
 
     use compact_bindgen::midnight_contract::runtime::{MerkleTreePath, MerkleTreePathEntry, Value};
     use compact_bindgen::{
-        AlignedValue, Bytes, InvalidBuiltinDecode, MerkleTreeDigest, TransientFr, ValueSlice,
-        Vector,
+        Aligned, AlignedValue, Bytes, InvalidBuiltinDecode, MerkleTreeDigest, TransientFr,
+        ValueSlice, Vector,
     };
     use conformance::corpus::{corpus_dir, golden, read_json};
     use conformance::state_json::aligned_value_from_json;
@@ -523,13 +523,18 @@ mod merkle_paths {
 
     #[test]
     fn a_path_at_each_depth_encodes_as_the_runtime() {
+        let recorded = recorded_witness_result(PROVE_FIELD);
+        assert_eq!(AlignedValue::from(field_path()), recorded);
         assert_eq!(
-            AlignedValue::from(field_path()),
-            recorded_witness_result(PROVE_FIELD)
+            MerkleTreePath::<2, TransientFr>::alignment(),
+            recorded.alignment
         );
+
+        let recorded = recorded_witness_result(PROVE_TAG);
+        assert_eq!(AlignedValue::from(tag_path()), recorded);
         assert_eq!(
-            AlignedValue::from(tag_path()),
-            recorded_witness_result(PROVE_TAG)
+            MerkleTreePath::<3, Bytes<32>>::alignment(),
+            recorded.alignment
         );
     }
 
