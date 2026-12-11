@@ -80,16 +80,3 @@ fn mainnet_has_no_hrp_network_suffix() {
         "a testnet address must not be accepted by a mainnet wallet"
     );
 }
-
-/// The network is the HRP's *last* segment, not its third: upstream builds the
-/// HRP as `mn_shield-addr_<network>`, so a network name containing `_` produces
-/// more than three underscore-separated pieces.
-#[test]
-fn custom_network_names_may_contain_underscores() {
-    let network: Network = "custom_devnet".parse().unwrap();
-    let addr = seed().shielded_address(network.clone());
-    assert!(
-        parse_shielded_recipient(&addr, network).is_ok(),
-        "an address derived for `custom_devnet` must parse under that network"
-    );
-}

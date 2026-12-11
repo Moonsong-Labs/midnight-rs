@@ -4,9 +4,6 @@
 //!   wallet, balances Dust fees, proves, and returns a [`DeployResult`].
 //! - `deployed_state` reads the deployed contract at the block that applied
 //!   the deploy.
-//!
-//! Prefer the high-level [`crate::Contract::deploy`] / [`crate::DeployBuilder`]
-//! over calling these directly.
 
 use std::time::Duration;
 
@@ -21,7 +18,7 @@ use crate::state::fetch_state;
 
 /// A deploy, built and proven, before its submit.
 #[derive(Debug)]
-pub struct DeployResult {
+pub(crate) struct DeployResult {
     /// The contract's on-chain address.
     pub address: ContractAddress,
     /// The signed deploy transaction, which carries the reservation of the
@@ -54,7 +51,7 @@ impl DeployResult {
 /// Returns [`ContractError::Provider`] when the chain refuses `ttl`, when the
 /// wallet cannot spend a coin of the offer or holds too little of a token
 /// that the offer pays, when the fee balancing fails, or when proving fails.
-pub async fn deploy_funded<W: MidnightWallet>(
+pub(crate) async fn deploy_funded<W: MidnightWallet>(
     initial_state: &ContractState<InMemoryDB>,
     provider: &MidnightProvider<W>,
     shielded_offer: Option<ShieldedOffer>,

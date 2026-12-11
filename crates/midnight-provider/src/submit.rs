@@ -18,7 +18,7 @@ use tracing::warn;
 
 use crate::ProviderError;
 use crate::node_error::{code_in, name_of};
-use crate::provider::{FollowDriver, QUERY_TIMEOUT};
+use crate::provider::{FollowDriver, QUERY_TIMEOUT, query_within};
 
 type AtBlock = subxt::client::OnlineClientAtBlockImpl<subxt::SubstrateConfig>;
 type Status = TransactionStatus<subxt::SubstrateConfig, AtBlock>;
@@ -658,14 +658,13 @@ pub(crate) async fn prepare_bytes(
         vec![subxt::dynamic::Value::from_bytes(tx_bytes)],
     );
 
-    let tx_client = tokio::time::timeout(QUERY_TIMEOUT, client.tx())
-        .await
-        .map_err(|_| {
-            ProviderError::Rpc(format!(
-                "tx client: the node gave no answer within {QUERY_TIMEOUT:?}"
-            ))
-        })?
-        .map_err(|e| ProviderError::Rpc(format!("tx client: {e}")))?;
+    let tx_client = query_within(QUERY_TIMEOUT, async {
+        client
+            .tx()
+            .await
+            .map_err(|e| ProviderError::Rpc(format!("tx client: {e}")))
+    })
+    .await?;
     let tx = tx_client
         .create_unsigned(&call)
         .map_err(|e| ProviderError::Rpc(format!("create unsigned: {e}")))?;

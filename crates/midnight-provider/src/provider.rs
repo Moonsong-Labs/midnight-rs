@@ -714,7 +714,7 @@ impl<W: Send + Sync> midnight_types::chain_pin::SyncSource for MidnightProvider<
 
 /// The answer to a node `query`, or [`ProviderError::Rpc`] when the node
 /// gives none within `bound`.
-async fn query_within<T>(
+pub(crate) async fn query_within<T>(
     bound: Duration,
     query: impl Future<Output = Result<T, ProviderError>>,
 ) -> Result<T, ProviderError> {

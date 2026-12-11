@@ -1,7 +1,6 @@
 mod client;
 mod endpoint;
 mod error;
-pub mod queries;
 pub mod subscription;
 #[cfg(feature = "test-util")]
 pub mod testutil;

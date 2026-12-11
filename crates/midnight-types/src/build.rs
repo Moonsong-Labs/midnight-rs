@@ -14,8 +14,8 @@ use midnight_helpers::{
 };
 
 pub use crate::builder::{
-    Cover, Funding, PreparedTransfer, TransferBuilder, balance_external, chain_time,
-    execution_context, prepare_no_validate,
+    Cover, DUST_FEE_SEGMENT, Funding, PreparedTransfer, TransferBuilder, balance_external,
+    chain_time, execution_context, prepare_no_validate,
 };
 use crate::request::{RequestKind, TransactionRequest};
 use crate::stage::FinalizedTx;

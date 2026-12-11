@@ -1412,7 +1412,7 @@ fn args_binding(arguments: &[crate::ir::Argument]) -> TokenStream {
 /// Every generated path that reads the circuit's result defines and calls
 /// `__decode`, so all of them read it the same way.
 pub(super) fn circuit_decode(circuit: &Circuit) -> (TokenStream, TokenStream) {
-    if super::circuit_calls::is_void_type(circuit.result_type()) {
+    if circuit.result_type().is_unit() {
         let decode = quote! {
             fn __decode(
                 _: midnight_contract::runtime::Value,

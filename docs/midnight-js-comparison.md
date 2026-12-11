@@ -89,7 +89,7 @@ let merged = merge_transactions(&[mine, counterparty_bytes])?;
 provider.send_transaction(TransactionRequest::sponsor(merged)).await?;
 ```
 
-**Segment constraint.** `Transaction::merge` rejects two inputs that both carry an intent at the same segment. A contract call and an unshielded (UTXO) transfer put their action at the fallible segment (1), so at most one input may carry a segment-1 intent. A fee-less *shielded* transfer carries no intent (pure Zswap) and merges freely. So the practical multi-party shape is "one party pays": the contributors fill fee-less (`without_fee`), one party sponsors with `TransactionRequest::sponsor` (next section), and its fee intent rides a segment that the merge leaves free.
+**Segment constraint.** `Transaction::merge` rejects two inputs that both carry an intent at the same segment. The rustdoc of [`merge_transactions`](../crates/midnight-provider/src/pipeline.rs) gives the segment of each kind of build. Both SDKs give each contract call a random segment (midnight-js with `Transaction.fromPartsRandomized`). In `withContractScopedTransaction`, midnight-js moves a colliding segment before it proves the calls. midnight-rs merges proven transactions, so a collision fails the merge. The practical multi-party shape is "one party pays": the contributors fill fee-less (`without_fee`), and one party sponsors with `TransactionRequest::sponsor` (next section).
 
 One subtlety that shapes both SDKs: a bare proven *offer* cannot be merged, only a whole transaction carries the binding randomness the merge needs, and proving discards the per-input randomness a loose offer would require. So the artifacts exchanged are always full transactions, not offers.
 
@@ -131,7 +131,7 @@ let swap = merge_transactions(&[a_half.into_bytes(), b_half.into_bytes()])?;
 sponsor.send_transaction(TransactionRequest::sponsor(swap)).await?;
 ```
 
-Because each half carries only a guaranteed Zswap offer and no intent, two halves merge without the segment-1 collision above, and the sponsor's fee intent rides its own segment. The two halves must carry exactly mirrored `(token, amount)` pairs or the merge won't balance; the builder can't enforce the counterparty's side. See [`examples/shielded-swap`](../examples/shielded-swap) for the end-to-end flow.
+Because each half carries only a guaranteed Zswap offer and no intent, two halves merge with no segment collision, and the sponsor's fee intent rides its own segment. The two halves must carry exactly mirrored `(token, amount)` pairs or the merge won't balance; the builder can't enforce the counterparty's side. See [`examples/shielded-swap`](../examples/shielded-swap) for the end-to-end flow.
 
 ### Spending your own coin in a call, and coin discovery
 

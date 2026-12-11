@@ -134,7 +134,7 @@ Addresses are deterministic per `(seed, network)` and include the network suffix
 let network: Network = env::var("MIDNIGHT_NETWORK")?.parse()?;
 ```
 
-The parse gives the variant of a known name (`Network::Preprod`, `Network::Mainnet` and the others), and `Network::Other` for any other valid name, for example the name of a custom devnet. A valid name has 1 to 68 characters, each a lowercase ASCII letter, a digit, `-` or `_`. Such a name is safe in an address prefix and in the storage path. The parse refuses any other name with `InvalidNetworkName`.
+The parse gives the variant of a known name (`Network::Preprod`, `Network::Mainnet` and the others), and `Network::Other` for any other valid name, for example the name of a custom devnet. A valid name has 1 to 68 characters, each a lowercase ASCII letter, a digit or `-`. Such a name is safe in an address prefix and in the storage path. A name has no `_`, because `_` separates the segments of the address prefix, and other wallets read the network from the third segment. The parse refuses any other name with `InvalidNetworkName`.
 
 `Network::Mainnet` produces bech32 HRPs without a `_<name>` suffix (`mn_addr1...`, `mn_shield-addr1...`, `mn_dust1...`), matching the upstream convention; all other variants get the suffix.
 

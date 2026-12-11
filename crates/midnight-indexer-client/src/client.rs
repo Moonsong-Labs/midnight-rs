@@ -5,13 +5,24 @@ use tracing::{debug, warn};
 
 use crate::endpoint::IndexerEndpoint;
 use crate::error::IndexerError;
-use crate::queries;
 use crate::types::*;
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The most bytes of an undecodable response body that the warning logs.
 const LOGGED_BODY_BYTES: usize = 512;
+
+/// Fetch a block by optional offset (hash or height). Returns latest if no offset.
+const BLOCK_QUERY: &str = r#"
+    query BlockQuery($offset: BlockOffset) {
+        block(offset: $offset) {
+            hash
+            height
+            timestamp
+            ledgerParameters
+        }
+    }
+"#;
 
 pub struct IndexerClient {
     http: reqwest::Client,
@@ -84,7 +95,7 @@ impl IndexerClient {
         offset: Option<BlockOffset>,
     ) -> Result<Option<Block>, IndexerError> {
         let vars = BlockQueryVars { offset };
-        let data: BlockQueryData = self.execute(queries::BLOCK_QUERY, vars).await?;
+        let data: BlockQueryData = self.execute(BLOCK_QUERY, vars).await?;
         Ok(data.block)
     }
 }
