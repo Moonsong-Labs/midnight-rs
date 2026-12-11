@@ -10,7 +10,7 @@ use midnight_typed_state::{Aligned, AlignedValue};
 use compact_analyzed_ir::{Curve, Type, uint_byte_width};
 use num_bigint::BigUint;
 
-use crate::conversions::value_to_u128;
+use crate::conversions::{value_to_biguint, value_to_fr, value_to_u128};
 use crate::error::InterpreterError;
 use crate::foreign::{Curve25519Point, ForeignField, Secp256k1Point, Secp256r1Point, encode_as};
 use crate::value::Value;
@@ -164,12 +164,8 @@ pub fn slice_atoms(av: &AlignedValue, range: Range<usize>) -> Option<AlignedValu
 }
 
 /// Check `n` against a `Uint` bound.
-///
-/// A `Value::Integer` is a `u128`, so a bound wider than `u128` cannot be
-/// exceeded by any representable value; it saturates for the comparison.
-pub(crate) fn check_uint_range(n: u128, maxval: &BigUint) -> Result<(), InterpreterError> {
-    let max = u128::try_from(maxval).unwrap_or(u128::MAX);
-    if n > max {
+pub(crate) fn check_uint_range(n: &BigUint, maxval: &BigUint) -> Result<(), InterpreterError> {
+    if n > maxval {
         return Err(InterpreterError::TypeError(format!(
             "integer {n} out of range for Uint with maxval {maxval}"
         )));
@@ -247,18 +243,16 @@ pub fn encode_typed(val: &Value, ty: &Type) -> Result<AlignedValue, InterpreterE
             _ => Err(unsupported()),
         },
         Type::Unsigned(maxval) => {
-            let n = value_to_u128(val).ok_or_else(unsupported)?;
-            check_uint_range(n, maxval)?;
-            bytes_aligned_value(n.to_le_bytes().to_vec(), uint_byte_width(maxval))
+            let n = value_to_biguint(val).ok_or_else(unsupported)?;
+            check_uint_range(&n, maxval)?;
+            bytes_aligned_value(n.to_bytes_le(), uint_byte_width(maxval))
         }
         Type::Field(field) => match (ForeignField::of(field), val) {
             (Some(foreign), _) => foreign.encode(val),
             (None, Value::AlignedValue(av)) => Ok(av.clone()),
-            (None, Value::Integer(n)) => {
-                use midnight_transient_crypto::curve::Fr;
-                // Exact u128 → Fr conversion — see `value_to_fr`.
-                Ok(AlignedValue::from(Fr::from(*n)))
-            }
+            (None, Value::Integer(_) | Value::BigInteger(_)) => value_to_fr(val)
+                .map(AlignedValue::from)
+                .ok_or_else(unsupported),
             (None, _) => Err(unsupported()),
         },
         Type::Bytes(length) => match val {

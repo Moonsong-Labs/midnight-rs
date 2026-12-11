@@ -82,7 +82,7 @@ PARSER_FIXTURE_DIR := crates/compact/analyzed-ir/tests/fixtures
 # `contract/index.js` against the canonical @midnight-ntwrk/compact-runtime.
 CONFORMANCE_FIXTURES := bboard containers curve25519 defaults events indexing keccak kernel \
                         loops nested ops peers scopes secp256k1 secp256r1 sha512 shadowing slices \
-                        structs tiny trees vectors
+                        structs tiny trees vectors wide_uint
 CONFORMANCE_DIR := tests/conformance
 # The source file of the interpreter's native check, which holds COMPACT_NATIVES.
 NATIVES_TEST := crates/compact/interpreter/src/lib.rs
