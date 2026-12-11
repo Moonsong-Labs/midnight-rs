@@ -77,8 +77,8 @@ midnight-core                    meta-crate; re-exports the public API
   │     │                        to ledger 9, in ledger 8 types
   │     └── storage.rs           generation-based atomic persistence
   │
-  ├── midnight-private-state     per-contract private state + maintenance signing keys,
-  │                              with password-encrypted export/import
+  ├── midnight-private-state     per-contract private state, with password-encrypted
+  │                              export/import
   │
   ├── midnight-indexer-client    GraphQL client + subscriptions for the wallet sync,
   │                              Contract::latest_events, and Contract::indexer_events_at

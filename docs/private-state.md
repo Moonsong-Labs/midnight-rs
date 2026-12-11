@@ -69,7 +69,9 @@ pub trait PrivateStateProvider: Send + Sync {
     async fn forget(&self, address: &str) -> Result<(), PrivateStateError>;
     async fn forget_all(&self) -> Result<(), PrivateStateError>;
 
-    // ... signing-key + encrypted export/import methods (unchanged in spirit) ...
+    /// Encrypted export and import of the journal.
+    async fn export_private_states(&self, opts: &ExportOptions) -> Result<EncryptedExport, PrivateStateError>;
+    async fn import_private_states(&self, data: &EncryptedExport, opts: &ImportOptions) -> Result<ImportResult, PrivateStateError>;
 }
 ```
 
@@ -77,7 +79,7 @@ The `data` field on a snapshot is opaque `Vec<u8>`. The caller owns the encoding
 
 ### Filesystem default: `FsPrivateStateProvider`
 
-A store belongs to one wallet. `FsPrivateStateProvider::for_wallet(base, wallet_address)` puts the store root at `<base>/<sha256(wallet_address)>`, so two wallets on one machine never share a journal or a signing key. Give the wallet's unshielded address: `Wallet::unshielded_address` of the synced wallet, or `Seed::unshielded_address(network)` before a sync. Its bech32 prefix names the network, so each network also gets its own store. `FsPrivateStateProvider::with_default_dir(wallet_address)` uses `~/.midnight/private-state/` as the base. `FsPrivateStateProvider::new(root)` takes the store root directly, and that root also belongs to one wallet.
+A store belongs to one wallet. `FsPrivateStateProvider::for_wallet(base, wallet_address)` puts the store root at `<base>/<sha256(wallet_address)>`, so two wallets on one machine never share a journal. Give the wallet's unshielded address: `Wallet::unshielded_address` of the synced wallet, or `Seed::unshielded_address(network)` before a sync. Its bech32 prefix names the network, so each network also gets its own store. `FsPrivateStateProvider::with_default_dir(wallet_address)` uses `~/.midnight/private-state/` as the base. `FsPrivateStateProvider::new(root)` takes the store root directly, and that root also belongs to one wallet.
 
 Under the store root, one directory per contract address, one file per snapshot:
 
@@ -90,16 +92,13 @@ Under the store root, one directory per contract address, one file per snapshot:
         address.txt                                    # plaintext address marker (export reads this)
         <020-padded-unix-nanos>-<extrinsic_hash>.json  # one per snapshot
           { status, extrinsicHash, blockHeight?, blockHash?, dependsOn?, data: base64 }
-    signing-keys/
-      <sha256(address)>.json
-        { address, data: base64 }
 ```
 
-`forget_all`, `clear_signing_keys`, `export_private_states` and `export_signing_keys` act on the store of one wallet. They do not touch the store of another wallet under the same base.
+`forget_all` and `export_private_states` act on the store of one wallet. They do not touch the store of another wallet under the same base.
 
 Every change to a journal, `forget` and `forget_all` included, holds an exclusive lock on `<root>/journal.lock`. So stores on one root, in one process or in several, never interleave their changes. A call that waits for the lock blocks its thread. Where the platform or the filesystem has no file lock, the store makes the change without it. Then only clones of one store wait for each other, and only for changes to one address.
 
-On Unix, the store creates its directories with mode 0700 and its files with mode 0600, so no other local user can read the private state or the signing keys. An existing directory keeps its mode. Other platforms keep their default permissions.
+On Unix, the store creates its directories with mode 0700 and its files with mode 0600, so no other local user can read the private state. An existing directory keeps its mode. Other platforms keep their default permissions.
 
 Snapshot filenames begin with a 020-padded nanosecond timestamp purely for human inspection (a directory listing reads in append-time order). The journal head is derived from the `dependsOn` graph: the head is the snapshot no other snapshot depends on. Filename order is not load-bearing, since an export/import round-trip rewrites timestamps. Snapshots carry the producing tx's `extrinsic_hash` plus a `dependsOn` link to the previous snapshot at that address; `mark_failed` / `rollback_from` walk that graph to cascade-drop dependents. Writes go to a `.tmp` sibling, which is synced to disk and `rename`d into place, and on Unix the directory is synced after the rename. So a crash or a power loss never leaves a half-written file.
 
