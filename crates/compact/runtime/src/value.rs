@@ -12,7 +12,9 @@ use crate::error::InterpreterError;
 pub enum Value {
     Bool(bool),
     Integer(u128),
-    /// An integer above `u128::MAX`: a Compact `Uint` wider than 128 bits.
+    /// An integer above `u128::MAX`: a value of a Compact `Uint` wider than
+    /// 128 bits, or an integer literal, which a consumer encodes as a `Field`
+    /// or a `Uint`.
     /// `Value::from` a [`BigUint`] gives an [`Integer`](Value::Integer) for a
     /// smaller one.
     BigInteger(BigUint),
@@ -42,7 +44,7 @@ impl Value {
     /// declared width, so inventing a width is a wrong digest. Encode it
     /// through [`crate::compact_types::encode_typed`], which takes the type. A
     /// `Value::BigInteger` above `u128::MAX` is an error for the same reason:
-    /// the bound of its `Uint` gives its width.
+    /// its declared type, a `Field` or a `Uint`, gives its encoding.
     ///
     /// This returns a `Result` so that a struct cannot collapse to the empty
     /// value and make a commitment bind to nothing.

@@ -92,9 +92,9 @@ pub(crate) fn value_to_type_conversion(ty: &Type, context: &str) -> TokenStream 
     match ty {
         Type::Alias { ty: inner, .. } => value_to_type_conversion(inner, context),
         // The interpreter holds a value in more than one form. A literal is an
-        // `Integer` or a `Bool`, a ledger read or a struct field is an
-        // `AlignedValue`, and a vector or a tuple is a `Tuple`. So encode the
-        // value at its type first.
+        // `Integer`, a `BigInteger` or a `Bool`, a ledger read or a struct
+        // field is an `AlignedValue`, and a vector or a tuple is a `Tuple`. So
+        // encode the value at its type first.
         _ => {
             let model_imports = model_imports();
             let rust_ty = type_to_tokens(ty);
