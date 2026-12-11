@@ -108,9 +108,7 @@ impl<const BITS: u32> From<Uint<BITS>> for Value {
 /// Therefore: values that fit `u64` keep the 8-byte alignment, so every
 /// existing encoding (witness transcript outputs, circuit-argument
 /// flattening, type-less ledger pushes) stays byte-for-byte identical.
-/// Values above `u64::MAX` are encoded at the 16-byte width, which is the
-/// width the type-aware encoder picks for every `Uint` bound that can hold
-/// such a value.
+/// Values above `u64::MAX` are encoded at the 16-byte width.
 fn integer_fallback_aligned(n: u128) -> AlignedValue {
     match u64::try_from(n) {
         Ok(small) => AlignedValue::from(small),

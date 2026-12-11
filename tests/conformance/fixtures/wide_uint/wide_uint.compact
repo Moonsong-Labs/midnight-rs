@@ -108,9 +108,26 @@ export circuit hash(a: Uint<248>, acct: Account): Bytes<32> {
   return h;
 }
 
-// A witness result reaches the prover at its declared width.
+// A witness result above 2^128 - 1 reaches the prover at its declared width.
 export circuit from_witness(): Uint<200> {
   const s = secret_amount();
   widest = disclose(s);
   return disclose(s);
+}
+
+// A literal is a Uint bounded by its own value. compactc adds no cast where the
+// declared type has that bound, as in the return of max_owner and the else
+// branch of owner_from_branch. The cell still takes the width of Uint<160>.
+circuit max_owner(): Uint<160> {
+  return 1461501637330902918203684832716283019655932542975;
+}
+
+export circuit owner_from_call(): Uint<160> {
+  owner = max_owner();
+  return owner;
+}
+
+export circuit owner_from_branch(flag: Boolean): Uint<160> {
+  owner = disclose(flag) ? 5 : 1461501637330902918203684832716283019655932542975;
+  return owner;
 }

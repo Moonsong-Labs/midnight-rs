@@ -555,23 +555,16 @@ fn const_index(expr: &ir::Expr) -> Option<usize> {
 
 /// A quoted literal's value.
 ///
-/// The literal carries no type: an integer is a field element, which is the
-/// widest numeric domain, unless it fits `u128`, which is the form the rest
-/// of the interpreter carries a small number in.
+/// An integer literal carries no type, so it stays a number, as in the TS
+/// runtime. Each consumer encodes it at the type it has there: a `Field`, or
+/// a `Uint` of any width.
 fn eval_literal(literal: &ir::Literal) -> Result<Value, InterpreterError> {
     match literal {
         ir::Literal::Bool(b) => Ok(Value::Bool(*b)),
-        ir::Literal::Int(n) => {
-            if let Ok(small) = u128::try_from(n) {
-                return Ok(Value::Integer(small));
-            }
-            use midnight_transient_crypto::curve::Fr;
-            let fr = n
-                .to_biguint()
-                .and_then(|n| Fr::from_le_bytes(&n.to_bytes_le()))
-                .ok_or_else(|| InterpreterError::TypeError(format!("invalid Field literal {n}")))?;
-            Ok(Value::AlignedValue(AlignedValue::from(fr)))
-        }
+        ir::Literal::Int(n) => n
+            .to_biguint()
+            .map(Value::from)
+            .ok_or_else(|| InterpreterError::TypeError(format!("negative integer literal {n}"))),
         ir::Literal::Bytes(bytes) => Ok(Value::AlignedValue(bytes_aligned_value(
             bytes.clone(),
             bytes.len(),
@@ -1346,10 +1339,8 @@ fn eval_witness_call(
         if let WitnessOutcome::Value(v) = outcome? {
             let typed = encode_typed(&v, result_type)
                 .map_err(|e| InterpreterError::Witness(format!("witness `{name}` result: {e}")))?;
-            // Capture the witness's private value as a private transcript
-            // output, in call order, for the prover. A value with no type-free
-            // encoding, such as a Uint above 2^128 - 1, takes its declared
-            // one, which the TS runtime gives every witness result.
+            // The prover reads each result. A value with no type-free encoding,
+            // such as a Uint above 2^128 - 1, takes its declared one.
             ctx.private_transcript_outputs
                 .push(v.try_to_aligned_value().unwrap_or(typed));
             return Ok(v);
