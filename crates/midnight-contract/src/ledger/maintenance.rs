@@ -13,8 +13,7 @@ use midnight_typed_state::{ContractState, InMemoryDB};
 use midnight_types::convert::IntoLedger;
 use midnight_types::{MidnightWallet, TxEnvelope};
 
-use super::call::INTENT_SEGMENT;
-use super::deploy::{assembled, with_single_action};
+use super::deploy::{INTENT_SEGMENT, assembled, with_single_action};
 
 use crate::error::ContractError;
 use crate::maintenance::OpSpec;

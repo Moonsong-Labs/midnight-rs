@@ -1100,12 +1100,13 @@ async fn prepare_with_ttl(
     Ok(PreparedTransfer::new(tx_info, tx, dust_spends))
 }
 
-/// The first segment [`fee_segment`] offers a fee intent.
+/// The first segment that [`balance_external`] offers the fee intent of a
+/// cover.
 ///
-/// A build puts its own intents at the low segments, and a later merge may
-/// need those, so the fee starts high. Dust balances across segments, so
+/// A build puts its own intents below this segment, and a later merge may
+/// need those, so the fee starts here. Dust balances across segments, so
 /// which one it lands on does not matter for the fee itself.
-const DUST_FEE_SEGMENT: u16 = 0xFEED;
+pub const DUST_FEE_SEGMENT: u16 = 0xFEED;
 
 /// The first segment from [`DUST_FEE_SEGMENT`] up that `external` leaves
 /// free. A merge refuses two intents at one segment, and a transaction that
