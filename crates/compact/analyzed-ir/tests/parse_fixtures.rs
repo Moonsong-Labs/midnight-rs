@@ -197,32 +197,28 @@ fn walk(e: &Expr, f: &mut impl FnMut(&Expr)) {
 }
 
 /// `List.head` and `Map.insertDefault` are the operations whose VM code
-/// carries a type where a value usually sits, and an addition.
+/// carries a type where a value usually sits.
 #[test]
 fn adt_default_operands_carry_types() {
     let ir = fixture("crates/compact/analyzed-ir/tests/fixtures/adt-defaults");
-    let mut saw_add = false;
     let mut saw_null = false;
-    let mut saw_max_sizeof = false;
     let mut saw_adt = false;
 
-    fn walk(o: &Operand, add: &mut bool, null: &mut bool, max: &mut bool, adt: &mut bool) {
+    fn walk(o: &Operand, null: &mut bool, adt: &mut bool) {
         match o {
             Operand::Add(a, b) => {
-                *add = true;
-                walk(a, add, null, max, adt);
-                walk(b, add, null, max, adt);
+                walk(a, null, adt);
+                walk(b, null, adt);
             }
             Operand::Null(Type::Unsigned(_) | Type::Adt { .. }) => *null = true,
-            Operand::MaxSizeof(Type::Unsigned(_)) => *max = true,
             Operand::StateValue(StateValue::Adt(v, Type::Adt { .. })) => {
                 *adt = true;
-                walk(v, add, null, max, adt);
+                walk(v, null, adt);
             }
-            Operand::ValueToInt(x) | Operand::LeafHash(x) => walk(x, add, null, max, adt),
+            Operand::ValueToInt(x) | Operand::LeafHash(x) => walk(x, null, adt),
             Operand::AlignedConcat(xs) | Operand::List(xs) => {
                 for x in xs {
-                    walk(x, add, null, max, adt);
+                    walk(x, null, adt);
                 }
             }
             _ => {}
@@ -231,19 +227,11 @@ fn adt_default_operands_carry_types() {
 
     each_ledger_instruction(&ir, &mut |i| {
         for (_, o) in &i.args {
-            walk(
-                o,
-                &mut saw_add,
-                &mut saw_null,
-                &mut saw_max_sizeof,
-                &mut saw_adt,
-            );
+            walk(o, &mut saw_null, &mut saw_adt);
         }
     });
 
-    assert!(saw_add, "no `+` operand");
     assert!(saw_null, "no typed `null` operand");
-    assert!(saw_max_sizeof, "no typed `max-sizeof` operand");
     assert!(saw_adt, "no typed `state-value ADT` operand");
 }
 
@@ -257,7 +245,7 @@ fn a_source_level_addition_is_not_a_vm_addition() {
         (public-ledger %f.1 write (0) write (ttuple)
           (instructions
             (push (value (+ (tunsigned 255) (var-ref %a.2) (var-ref %b.3))))
-            (concat (n (+ 2 (max-sizeof (tunsigned 255))))))
+            (concat (n (+ 2 (value->int (stack))))))
           (var-ref %a.2))))"#;
     let ir = parse_str(src).expect("parses");
     let mut kinds = Vec::new();

@@ -451,9 +451,8 @@ pub fn default_value(ty: &Type) -> Result<Value, InterpreterError> {
         // A curve point is two field atoms, its affine x and y, and its default
         // is the curve identity. Taking the opaque default instead gives a
         // single `Compress` atom, which reads back as the wrong alignment
-        // wherever the type's own alignment is what is wanted: `max-sizeof`
-        // sizes a `List` read's `concat` from it, and `(null <type>)` builds
-        // that read's empty answer.
+        // wherever the type's own alignment is what is wanted: `(null <type>)`
+        // builds the empty answer of a `List` read from it.
         Type::Point(Curve::Jubjub) => Ok(Value::AlignedValue(AlignedValue::from(
             midnight_transient_crypto::curve::EmbeddedGroupAffine::identity(),
         ))),

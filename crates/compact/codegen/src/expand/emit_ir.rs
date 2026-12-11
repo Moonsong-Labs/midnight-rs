@@ -352,10 +352,6 @@ fn operand(o: &Operand) -> TokenStream {
             let t = type_ref(t);
             quote! { __ir::Operand::Null(#t) }
         }
-        Operand::MaxSizeof(t) => {
-            let t = type_ref(t);
-            quote! { __ir::Operand::MaxSizeof(#t) }
-        }
         Operand::Add(a, b) => {
             let a = bx(operand(a));
             let b = bx(operand(b));

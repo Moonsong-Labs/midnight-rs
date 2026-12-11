@@ -76,7 +76,6 @@
        [(VM+) `(+ ,(vm-value->sexp (field v 'x)) ,(vm-value->sexp (field v 'y)))]
        [(VMvalue->int) `(value->int ,(vm-value->sexp (field v 'x)))]
        [(VMnull) `(null ,(Type (field v 'x)))]
-       [(VMmax-sizeof) `(max-sizeof ,(Type (field v 'x)))]
        [(VMleaf-hash) `(leaf-hash ,(vm-value->sexp (field v 'x)))]
        [(VMcoin-commit)
         `(coin-commit ,(vm-value->sexp (field v 'coin))
@@ -120,13 +119,15 @@
 (define (path-value pe)
   (if (record? pe) (Expr (field pe 'expr)) (make-align pe 1)))
 
-(define (expand-ops src path-elt* adt-formal* adt-arg* var-name* expr* result-type vm-code)
+(define (expand-ops src path-elt* adt-formal* adt-arg* popeq-name* popeq-type* var-name* expr*
+                    result-type vm-code)
   (instructions->sexp
     (expand-vm-code src
       (map path-value path-elt*)
       #f
       (cons (cons 'result_type result-type)
-        (append (map cons adt-formal* adt-arg*)
+        (append (map cons popeq-name* popeq-type*)
+                (map cons adt-formal* adt-arg*)
                 (map (lambda (vn ex) (cons (id-sym vn) (Expr ex))) var-name* expr*)))
       (field vm-code 'code))))
 
@@ -282,6 +283,7 @@
           ,(Type (field adt-op 'type))
           (instructions ,@(expand-ops (field expr 'src) path-elt*
                                       (field adt-op 'adt-formal*) (field adt-op 'adt-arg*)
+                                      (field adt-op 'popeq-name*) (field adt-op 'popeq-type*)
                                       (field adt-op 'var-name*) expr*
                                       (field adt-op 'type) (field adt-op 'vm-code)))
           ,@(map E expr*)))]
@@ -348,23 +350,25 @@
     (set! expand-vm-code (cdr (assq 'expand-vm-code compiler)))
     (set! make-align (cdr (assq 'align compiler)))
     (set! unparse (caddr (assq 'analyzed stage*)))
-    (let* ([ir (cadr (assq 'analyzed stage*))]
-           [export-name* (field ir 'export-name*)]
-           [name* (field ir 'name*)]
-           ;; Collect the id records: id-uniq is assigned on first print, so
-           ;; printing one here would renumber the whole artifact.
-           [proof-id* (fold-left
-                        (lambda (acc en n)
-                          (if (memq en proof-circuit-name*) (cons n acc) acc))
-                        '() export-name* name*)]
-           [sexp `(analyzed-ir
-                    (compiler-version ,(cdr (assq 'compiler-version compiler)))
-                    (language-version ,(cdr (assq 'language-version compiler)))
-                    (runtime-version ,(cdr (assq 'runtime-version compiler)))
-                    (exports ,@(map (lambda (en n) `(,en . ,(id->sym n))) export-name* name*))
-                    (contract-types ,@(map Type (field ir 'contract-type*)))
-                    ,@(map (lambda (pelt) (Pelt pelt proof-id*)) (field ir 'pelt*)))])
-      (parameterize ([print-brackets #f])
+    ;; A block local is a gensym. Cover id->sym and the print alike, or a binder
+    ;; and its references get different names.
+    (parameterize ([print-gensym #f] [print-brackets #f])
+      (let* ([ir (cadr (assq 'analyzed stage*))]
+             [export-name* (field ir 'export-name*)]
+             [name* (field ir 'name*)]
+             ;; Collect the id records: id-uniq is assigned on first print, so
+             ;; printing one here would renumber the whole artifact.
+             [proof-id* (fold-left
+                          (lambda (acc en n)
+                            (if (memq en proof-circuit-name*) (cons n acc) acc))
+                          '() export-name* name*)]
+             [sexp `(analyzed-ir
+                      (compiler-version ,(cdr (assq 'compiler-version compiler)))
+                      (language-version ,(cdr (assq 'language-version compiler)))
+                      (runtime-version ,(cdr (assq 'runtime-version compiler)))
+                      (exports ,@(map (lambda (en n) `(,en . ,(id->sym n))) export-name* name*))
+                      (contract-types ,@(map Type (field ir 'contract-type*)))
+                      ,@(map (lambda (pelt) (Pelt pelt proof-id*)) (field ir 'pelt*)))])
         (call-with-output-file (string-append target-directory "/compiler/analyzed-ir.sexp")
           (lambda (op) (pretty-print sexp op))
           'replace)))))

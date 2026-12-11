@@ -4,7 +4,7 @@ import CompactStandardLibrary;
 export ledger items: List<Uint<64>>;
 export ledger table: Map<Uint<64>, Counter>;
 
-// `head` expands its concat count to `(+ 2 (max-sizeof t))`.
+// `head` pushes `(state-value cell (null t))` for an empty list.
 export circuit peek(): Maybe<Uint<64>> {
   return items.head();
 }

@@ -437,8 +437,6 @@ pub enum Operand {
     ValueToInt(Box<Operand>),
     /// `(null type)`: the default instance of a type.
     Null(Type),
-    /// `(max-sizeof type)`: the maximum serialized size of a type's value.
-    MaxSizeof(Type),
     /// `(+ x y)`.
     Add(Box<Operand>, Box<Operand>),
     /// `(leaf-hash x)`.

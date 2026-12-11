@@ -489,7 +489,7 @@ fn check_operand(o: &ir::Operand) -> Result<(), ArtifactError> {
     match o {
         Expr(e) => check_expr(e),
         ValueToInt(x) | LeafHash(x) => check_operand(x),
-        Null(t) | MaxSizeof(t) => check_type(t),
+        Null(t) => check_type(t),
         CoinCommit(a, b) | Add(a, b) => {
             check_operand(a)?;
             check_operand(b)
