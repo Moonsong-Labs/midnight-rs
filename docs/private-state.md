@@ -69,7 +69,9 @@ pub trait PrivateStateProvider: Send + Sync {
     async fn forget(&self, address: &str) -> Result<(), PrivateStateError>;
     async fn forget_all(&self) -> Result<(), PrivateStateError>;
 
-    // ... signing-key + encrypted export/import methods (unchanged in spirit) ...
+    /// Encrypted export and import of the journal.
+    async fn export_private_states(&self, opts: &ExportOptions) -> Result<EncryptedExport, PrivateStateError>;
+    async fn import_private_states(&self, data: &EncryptedExport, opts: &ImportOptions) -> Result<ImportResult, PrivateStateError>;
 }
 ```
 
@@ -77,7 +79,7 @@ The `data` field on a snapshot is opaque `Vec<u8>`. The caller owns the encoding
 
 ### Filesystem default: `FsPrivateStateProvider`
 
-A store belongs to one wallet. `FsPrivateStateProvider::for_wallet(base, wallet_address)` puts the store root at `<base>/<sha256(wallet_address)>`, so two wallets on one machine never share a journal or a signing key. Give the wallet's unshielded address: `Wallet::unshielded_address` of the synced wallet, or `Seed::unshielded_address(network)` before a sync. Its bech32 prefix names the network, so each network also gets its own store. `FsPrivateStateProvider::with_default_dir(wallet_address)` uses `~/.midnight/private-state/` as the base. `FsPrivateStateProvider::new(root)` takes the store root directly, and that root also belongs to one wallet.
+A store belongs to one wallet. `FsPrivateStateProvider::for_wallet(base, wallet_address)` puts the store root at `<base>/<sha256(wallet_address)>`, so two wallets on one machine never share a journal. Give the wallet's unshielded address: `Wallet::unshielded_address` of the synced wallet, or `Seed::unshielded_address(network)` before a sync. Its bech32 prefix names the network, so each network also gets its own store. `FsPrivateStateProvider::with_default_dir(wallet_address)` uses `~/.midnight/private-state/` as the base. `FsPrivateStateProvider::new(root)` takes the store root directly, and that root also belongs to one wallet.
 
 Under the store root, one directory per contract address, one file per snapshot:
 
@@ -90,24 +92,13 @@ Under the store root, one directory per contract address, one file per snapshot:
         address.txt                                    # plaintext address marker (export reads this)
         <020-padded-unix-nanos>-<extrinsic_hash>.json  # one per snapshot
           { status, extrinsicHash, blockHeight?, blockHash?, dependsOn?, data: base64 }
-    signing-keys/
-      <sha256(address)>.json
-        { address, data: base64 }
 ```
 
-`forget_all`, `clear_signing_keys`, `export_private_states` and `export_signing_keys` act on the store of one wallet. They do not touch the store of another wallet under the same base.
+`forget_all` and `export_private_states` act on the store of one wallet. They do not touch the store of another wallet under the same base.
 
 Every change to a journal, `forget` and `forget_all` included, holds an exclusive lock on `<root>/journal.lock`. So stores on one root, in one process or in several, never interleave their changes. A call that waits for the lock blocks its thread. Where the platform or the filesystem has no file lock, the store makes the change without it. Then only clones of one store wait for each other, and only for changes to one address.
 
-On Unix, the store creates its directories with mode 0700 and its files with mode 0600, so no other local user can read the private state or the signing keys. An existing directory keeps its mode. Other platforms keep their default permissions.
-
-A store from before the per-wallet layout sits directly under the base, as `<base>/states/` and `<base>/signing-keys/`. No store reads it, and `with_default_dir` logs a warning when it finds one. The SDK does not move it, because nothing tells which wallet wrote it. To keep that private state, move both directories into the store root of the wallet that wrote them, before that wallet writes to its new store:
-
-```sh
-root=~/.midnight/private-state/$(printf '%s' "$WALLET_ADDRESS" | shasum -a 256 | cut -d' ' -f1)
-mkdir -p "$root" && chmod 700 "$root"
-mv ~/.midnight/private-state/states ~/.midnight/private-state/signing-keys "$root"/
-```
+On Unix, the store creates its directories with mode 0700 and its files with mode 0600, so no other local user can read the private state. An existing directory keeps its mode. Other platforms keep their default permissions.
 
 Snapshot filenames begin with a 020-padded nanosecond timestamp purely for human inspection (a directory listing reads in append-time order). The journal head is derived from the `dependsOn` graph: the head is the snapshot no other snapshot depends on. Filename order is not load-bearing, since an export/import round-trip rewrites timestamps. Snapshots carry the producing tx's `extrinsic_hash` plus a `dependsOn` link to the previous snapshot at that address; `mark_failed` / `rollback_from` walk that graph to cascade-drop dependents. Writes go to a `.tmp` sibling, which is synced to disk and `rename`d into place, and on Unix the directory is synced after the rename. So a crash or a power loss never leaves a half-written file.
 
@@ -122,7 +113,7 @@ State is stored **plaintext at rest**. Encryption is applied on export, which is
 When a `PrivateStateProvider` is attached, a circuit call does the work around execution in the steps below. The generated `.send()` does steps 1 to 4 and returns a `PendingCall`. Its `get_receipt` does steps 5 and 6:
 
 1. **Load.** `store.head_with_extrinsic(address)` returns both the witness baseline and the previous snapshot's `extrinsic_hash` (captured for the new snapshot's `depends_on`) in a single read, so a concurrent `append_pending` can't produce a torn read where the two come from different journal versions.
-2. **Execute.** Each `call_witness` receives `&mut WitnessContext`; witnesses read and mutate the buffer in place.
+2. **Execute.** Each `call_witness` receives `&mut WitnessContext`. A witness reads the buffer with `private_state` and replaces it with `set_private_state`.
 3. **Prepare.** `provider.prepare(result)` builds the unsigned extrinsic for the proven tx locally from the node's metadata *without submitting it*, exposing the `extrinsic_hash` the tx will have once it lands. The node validates the tx only at submit. The `PreparedTx` holds the reservation of the build, so a call that stops before its submit hands its inputs back to the wallet. `send_call_with` then decodes the circuit's result, so a result that does not decode stops the call before the append.
 4. **Append pending.** *Before* the tx reaches the mempool, the post-call buffer is written as a `Pending` snapshot keyed by that `extrinsic_hash`. Recording first closes the window where a crash between submit and append would leave a tx on the wire with no journal entry, so the next call would build on a stale baseline. `append_pending` also rejects a write whose `depends_on` is no longer the journal's leaf (`JournalConflict`), which together with the journal lock stops two concurrent calls on the same contract from branching the journal.
 

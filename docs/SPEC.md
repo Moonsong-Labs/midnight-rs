@@ -66,8 +66,8 @@ midnight-core                    meta-crate; re-exports the public API
   │     ├── local.rs             Wallet: the identity, and the synced state behind its own locks
   │     ├── background.rs        BackgroundSync: Wallet::sync_in_background syncs until the handle drops
   │     ├── sync.rs              Wallet::from_seed(seed) → WalletBuilder → sync(source), pinned
-  │     ├── wallet.rs            WalletState { state }, and the sync that builds it
-  │     ├── state.rs             the synced state, and the plan and commit of a resync or a rescan
+  │     ├── state.rs             WalletState: the synced state, the sync that builds it, and the
+  │     │                        plan and commit of a resync or a rescan
   │     ├── balance.rs           the balances and the spendable shielded coins
   │     ├── pending.rs           pending reservations, in a book behind a std mutex
   │     ├── builds.rs            Wallet's MidnightWallet impl
@@ -77,8 +77,8 @@ midnight-core                    meta-crate; re-exports the public API
   │     │                        to ledger 9, in ledger 8 types
   │     └── storage.rs           generation-based atomic persistence
   │
-  ├── midnight-private-state     per-contract private state + maintenance signing keys,
-  │                              with password-encrypted export/import
+  ├── midnight-private-state     per-contract private state, with password-encrypted
+  │                              export/import
   │
   ├── midnight-indexer-client    GraphQL client + subscriptions for the wallet sync,
   │                              Contract::latest_events, and Contract::indexer_events_at

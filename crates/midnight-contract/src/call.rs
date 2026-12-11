@@ -53,7 +53,7 @@ pub struct ShieldedInputs {
     reason = "one value for each input of the circuit's `Env`, as the callers hold them"
 )]
 pub(crate) fn run_call(
-    circuit: &compact_codegen::ir::Circuit,
+    circuit: &compact_analyzed_ir::Circuit,
     program: &interpreter::Program<'_>,
     state: &ContractState<InMemoryDB>,
     block_time: Timestamp,
@@ -98,7 +98,7 @@ pub(crate) fn verify_ops(
 /// The call's input: `args` encoded at the types that `circuit` declares for
 /// them.
 pub(crate) fn call_input(
-    circuit: &compact_codegen::ir::Circuit,
+    circuit: &compact_analyzed_ir::Circuit,
     args: &[(&str, runtime::Value)],
 ) -> Result<AlignedValue, ContractError> {
     Ok(interpreter::encode_circuit_input(args, &circuit.arguments)?)

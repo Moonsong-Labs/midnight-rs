@@ -7,7 +7,7 @@ use std::ops::Range;
 
 use midnight_typed_state::{Aligned, AlignedValue};
 
-use compact_codegen::ir::{Curve, Type, uint_byte_width};
+use compact_analyzed_ir::{Curve, Type, uint_byte_width};
 use num_bigint::BigUint;
 
 use crate::conversions::value_to_u128;
@@ -163,18 +163,18 @@ pub fn slice_atoms(av: &AlignedValue, range: Range<usize>) -> Option<AlignedValu
     })
 }
 
-/// Check `n` against a `Uint` bound and return the bound as a `u128`.
+/// Check `n` against a `Uint` bound.
 ///
 /// A `Value::Integer` is a `u128`, so a bound wider than `u128` cannot be
 /// exceeded by any representable value; it saturates for the comparison.
-pub(crate) fn check_uint_range(n: u128, maxval: &BigUint) -> Result<u128, InterpreterError> {
+pub(crate) fn check_uint_range(n: u128, maxval: &BigUint) -> Result<(), InterpreterError> {
     let max = u128::try_from(maxval).unwrap_or(u128::MAX);
     if n > max {
         return Err(InterpreterError::TypeError(format!(
             "integer {n} out of range for Uint with maxval {maxval}"
         )));
     }
-    Ok(max)
+    Ok(())
 }
 
 /// Build a single-atom `AlignedValue` with `Bytes<length>` alignment from raw
@@ -388,16 +388,15 @@ pub fn encode_typed(val: &Value, ty: &Type) -> Result<AlignedValue, InterpreterE
                 .collect::<Result<_, _>>()?;
             Ok(AlignedValue::concat(parts.iter()))
         }
-        // An enum encodes as its declaration index in a single byte. The
-        // compiler derives the width from the highest index, so this holds for
-        // every enum up to 256 variants. A single-variant enum lowers to
-        // `Uint<0..1>`, whose width was 0 until LFDT-Minokawa/compact#626 gave
-        // it one byte; one byte is the post-fix width, so no special case.
         // Rejected at load by `artifact::check_type`, so reaching one here
         // means a consumer built a type the artifact could not express.
         Type::Adt { .. } | Type::TypeVar(_) | Type::Unknown => Err(InterpreterError::TypeError(
             format!("cannot encode a value as the non-executable type {ty:?}"),
         )),
+        // An enum encodes as its declaration index in a single byte. The
+        // compiler derives the width from the highest index, so this holds for
+        // every enum up to 256 variants. A single-variant enum lowers to
+        // `Uint<0..1>`, which is one byte wide too, so it needs no special case.
         Type::Enum { .. } => match val {
             Value::Integer(n) => {
                 let idx = u8::try_from(*n).map_err(|_| {

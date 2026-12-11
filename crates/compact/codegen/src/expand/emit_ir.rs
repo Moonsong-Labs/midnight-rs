@@ -3,8 +3,7 @@
 //! Generated bindings carry each circuit's definition, the witnesses and the
 //! natives as typed constructor expressions, so the Rust compiler checks the
 //! embedding and nothing parses at run time. Every emitter expects the alias
-//! `__ir` for `midnight_contract::compact_codegen::ir` in scope at the splice
-//! site.
+//! `__ir` for `midnight_contract::ir` in scope at the splice site.
 
 use proc_macro2::TokenStream;
 use quote::quote;

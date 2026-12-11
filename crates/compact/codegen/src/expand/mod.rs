@@ -86,7 +86,7 @@ impl<'a> EmitCtxt<'a> {
                 Aligned, AlignedValue, Alignment, Bytes, ContractMaintenanceAuthority,
                 ContractState, EmbeddedGroupAffine, InMemoryDB, InvalidBuiltinDecode,
                 ListAccessor, MapAccessor, MerkleTree, MerkleTreeAccessor, SetAccessor,
-                StateError, StateValue, StorageArray, StorageHashMap, TransientFr, Uint,
+                StateError, StateValue, StorageHashMap, TransientFr, Uint,
                 ValueSlice, Vector,
                 cell_as, get_field_path, hex, serde, serde_json, tagged_deserialize,
             };

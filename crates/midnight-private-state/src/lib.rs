@@ -1,9 +1,9 @@
-//! Per-contract private state and signing-key storage.
+//! Per-contract private state storage.
 //!
 //! Some Compact contracts use stateful witnesses: the value a witness feeds
 //! the circuit depends on data kept off-chain between calls. This crate
 //! provides a durable, contract-scoped journal of private-state snapshots,
-//! one per submitted transaction, plus a per-contract signing-key slot.
+//! one per submitted transaction.
 //!
 //! Each snapshot is keyed by the transaction that produced it
 //! (`extrinsic_hash`) and, once the chain finalizes that transaction, by the
@@ -23,15 +23,14 @@ use serde::{Deserialize, Serialize};
 
 pub use fs::FsPrivateStateProvider;
 
-/// Maximum number of records (snapshots or signing keys) a single export may
-/// contain. A guard against memory-exhaustion on import.
+/// Maximum number of snapshots a single export may contain. A guard against
+/// memory-exhaustion on import.
 pub(crate) const MAX_EXPORT_ENTRIES: usize = 10_000;
 
 /// Minimum length of an export password, in characters.
 const MIN_PASSWORD_LEN: usize = 16;
 
 const FORMAT_STATES: &str = "midnight-rs-private-state-journal-export-v1";
-const FORMAT_KEYS: &str = "midnight-rs-signing-key-export-v1";
 
 /// Errors surfaced by a [`PrivateStateProvider`].
 #[derive(Debug, thiserror::Error)]
@@ -266,8 +265,8 @@ impl ImportResult {
     }
 }
 
-/// Encrypted, JSON-serializable envelope shared between private-state and
-/// signing-key exports. The `format` tag distinguishes the two.
+/// Encrypted, JSON-serializable envelope of a private-state export. The
+/// `format` tag names the export format.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EncryptedExport {
     pub format: String,
@@ -275,8 +274,7 @@ pub struct EncryptedExport {
     pub ciphertext: String,
 }
 
-/// A journaled key-value store for contract private state and a per-contract
-/// signing-key slot.
+/// A journaled key-value store for contract private state.
 ///
 /// Private states form a per-address append-only journal: each circuit call
 /// records a [`Snapshot`] tagged with the transaction that produced it.
@@ -284,9 +282,6 @@ pub struct EncryptedExport {
 /// baseline. The journal supports rollback (cascading through `depends_on`)
 /// so a reorg or post-finalization failure can unwind dependent pending
 /// snapshots.
-///
-/// Signing keys are a flat per-address slot, since Compact contracts have at
-/// most one signing key per address.
 #[async_trait]
 pub trait PrivateStateProvider: Send + Sync {
     /// Append a new pending snapshot. `extrinsic_hash` is the unique tx id;
@@ -380,21 +375,8 @@ pub trait PrivateStateProvider: Send + Sync {
     /// Drop every snapshot for every address.
     async fn forget_all(&self) -> Result<(), PrivateStateError>;
 
-    /// Store the signing `key` for `address`, replacing any existing value.
-    async fn set_signing_key(&self, address: &str, key: &[u8]) -> Result<(), PrivateStateError>;
-
-    /// Fetch the signing key for `address`, or `None` if unset.
-    async fn get_signing_key(&self, address: &str) -> Result<Option<Vec<u8>>, PrivateStateError>;
-
-    /// Remove the signing key for `address`. A no-op if it does not exist.
-    async fn remove_signing_key(&self, address: &str) -> Result<(), PrivateStateError>;
-
-    /// Remove every signing key.
-    async fn clear_signing_keys(&self) -> Result<(), PrivateStateError>;
-
     /// Export the full snapshot journal (every address, every snapshot) as
-    /// a password-encrypted envelope. Signing keys are never included; export
-    /// them separately via [`Self::export_signing_keys`].
+    /// a password-encrypted envelope.
     async fn export_private_states(
         &self,
         opts: &ExportOptions,
@@ -403,20 +385,6 @@ pub trait PrivateStateProvider: Send + Sync {
     /// Restore a snapshot journal from an envelope produced by
     /// [`Self::export_private_states`].
     async fn import_private_states(
-        &self,
-        data: &EncryptedExport,
-        opts: &ImportOptions,
-    ) -> Result<ImportResult, PrivateStateError>;
-
-    /// Export all signing keys as a password-encrypted envelope.
-    async fn export_signing_keys(
-        &self,
-        opts: &ExportOptions,
-    ) -> Result<EncryptedExport, PrivateStateError>;
-
-    /// Import signing keys from an envelope produced by
-    /// [`Self::export_signing_keys`].
-    async fn import_signing_keys(
         &self,
         data: &EncryptedExport,
         opts: &ImportOptions,

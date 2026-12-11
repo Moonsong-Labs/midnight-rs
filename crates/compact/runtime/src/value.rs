@@ -75,13 +75,13 @@ impl Value {
 /// midnight-transient-crypto), so `Bytes{8}` and `Bytes{16}` encodings of the
 /// same number hash differently.
 ///
-/// Therefore: values that fit `u64` keep the historical 8-byte alignment so
-/// every existing encoding (witness transcript outputs, circuit-argument
+/// Therefore: values that fit `u64` keep the 8-byte alignment, so every
+/// existing encoding (witness transcript outputs, circuit-argument
 /// flattening, type-less ledger pushes) stays byte-for-byte identical.
-/// Values above `u64::MAX` are encoded at the 16-byte width — the width the
-/// type-aware encoder picks for every `Uint` bound that can hold such a
-/// value — instead of being silently truncated as before.
-pub fn integer_fallback_aligned(n: u128) -> AlignedValue {
+/// Values above `u64::MAX` are encoded at the 16-byte width, which is the
+/// width the type-aware encoder picks for every `Uint` bound that can hold
+/// such a value.
+fn integer_fallback_aligned(n: u128) -> AlignedValue {
     match u64::try_from(n) {
         Ok(small) => AlignedValue::from(small),
         Err(_) => AlignedValue::from(n),

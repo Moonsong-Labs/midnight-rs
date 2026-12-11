@@ -11,7 +11,6 @@
 //! them whole; a consumer that wants the source-level name calls
 //! [`ir::Ident::name`].
 
-use std::collections::HashMap;
 use std::path::Path;
 
 use crate::types::{
@@ -65,17 +64,15 @@ pub fn load_str(text: &str) -> Result<ContractInfo, Box<dyn std::error::Error>> 
 
 /// The whole artifact as the crate's typed model.
 fn from_program(artifact: &ir::AnalyzedIr) -> Result<ContractInfo, ArtifactError> {
-    let cx = Context::new(artifact);
-
     let mut circuits = Vec::new();
-    for (export_name, id) in &artifact.exports {
-        let Some(c) = cx.circuits.get(id.0.as_str()) else {
+    for (export_name, _) in &artifact.exports {
+        let Some(c) = artifact.circuit(export_name) else {
             continue; // an exported ledger field
         };
         check_circuit(c)?;
         circuits.push(Circuit {
             name: export_name.clone(),
-            def: (*c).clone(),
+            def: c.clone(),
         });
     }
 
@@ -112,7 +109,7 @@ fn from_program(artifact: &ir::AnalyzedIr) -> Result<ContractInfo, ArtifactError
         Some(decl) => decl
             .fields
             .iter()
-            .map(|f| cx.ledger_field(f))
+            .map(ledger_field)
             .collect::<Result<Vec<_>, _>>()?,
         None => Vec::new(),
     };
@@ -156,119 +153,84 @@ fn lower_constructor(c: &ir::Constructor) -> ir::Circuit {
     }
 }
 
-struct Context<'a> {
-    /// Full id text -> the circuit definition.
-    circuits: HashMap<&'a str, &'a ir::Circuit>,
-}
-
-impl<'a> Context<'a> {
-    fn new(artifact: &'a ir::AnalyzedIr) -> Self {
-        Context {
-            circuits: artifact
-                .circuits()
-                .map(|c| (c.name.0.as_str(), c))
-                .collect(),
+fn ledger_field(f: &ir::LedgerBinding) -> Result<LedgerField, ArtifactError> {
+    let index = if f.path.len() == 1 {
+        FieldIndex::Single(as_usize(f.path[0], "a ledger index")?)
+    } else {
+        FieldIndex::Path(
+            f.path
+                .iter()
+                .map(|i| as_usize(*i, "a ledger index"))
+                .collect::<Result<Vec<_>, _>>()?,
+        )
+    };
+    let ir::Type::Adt { name, args } = f.ty.resolved() else {
+        return unsupported("a ledger field whose type is not a storage kind");
+    };
+    // `Type::Unknown` has no value, and the generated accessors and cell
+    // defaults read or build a value of each type that a field holds.
+    if holds_unknown(&f.ty) {
+        return unsupported(&format!(
+            "ledger field `{}` of an unknown type",
+            f.name.name()
+        ));
+    }
+    let kind = name.strip_prefix("__compact_").unwrap_or(name);
+    let checked_arg = |i: usize, check: fn(&ir::Type) -> Result<(), ArtifactError>| match &args[i] {
+        ir::AdtArg::Type(t) => check(t).map(|()| t.clone()),
+        ir::AdtArg::Nat(n) => unsupported(&format!("a numeric type argument {n}")),
+    };
+    let arg_ty = |i: usize| checked_arg(i, check_type);
+    let arg_nat = |i: usize| -> Result<u64, ArtifactError> {
+        match &args[i] {
+            ir::AdtArg::Nat(n) => Ok(*n),
+            ir::AdtArg::Type(_) => unsupported("a type where a depth was expected"),
+        }
+    };
+    let mut field = LedgerField {
+        name: f.name.name().to_string(),
+        index,
+        storage: match kind {
+            "Cell" => StorageKind::Cell,
+            "Counter" => StorageKind::Counter,
+            "Map" => StorageKind::Map,
+            "Set" => StorageKind::Set,
+            "List" => StorageKind::List,
+            "MerkleTree" => StorageKind::MerkleTree,
+            "HistoricMerkleTree" => StorageKind::HistoricMerkleTree,
+            other => return unsupported(&format!("ledger storage kind {other}")),
+        },
+        exported: f.exported,
+        element_type: None,
+        key: None,
+        value: None,
+        depth: None,
+    };
+    match field.storage {
+        StorageKind::Cell | StorageKind::Set | StorageKind::List => {
+            field.element_type = Some(arg_ty(0)?);
+        }
+        StorageKind::Counter => {}
+        StorageKind::Map => {
+            field.key = Some(arg_ty(0)?);
+            field.value = Some(checked_arg(1, check_map_value)?);
+        }
+        StorageKind::MerkleTree | StorageKind::HistoricMerkleTree => {
+            field.depth = Some(arg_nat(0)?);
+            field.element_type = Some(arg_ty(1)?);
         }
     }
-
-    fn ledger_field(&self, f: &ir::LedgerBinding) -> Result<LedgerField, ArtifactError> {
-        let index = if f.path.len() == 1 {
-            FieldIndex::Single(as_usize(f.path[0], "a ledger index")?)
-        } else {
-            FieldIndex::Path(
-                f.path
-                    .iter()
-                    .map(|i| as_usize(*i, "a ledger index"))
-                    .collect::<Result<Vec<_>, _>>()?,
-            )
-        };
-        let ir::Type::Adt { name, args } = f.ty.resolved() else {
-            return unsupported("a ledger field whose type is not a storage kind");
-        };
-        // `Type::Unknown` has no value, and the generated accessors and cell
-        // defaults read or build a value of each type that a field holds.
-        if holds_unknown(&f.ty) {
-            return unsupported(&format!(
-                "ledger field `{}` of an unknown type",
-                f.name.name()
-            ));
-        }
-        let kind = name.strip_prefix("__compact_").unwrap_or(name);
-        let checked_arg =
-            |i: usize, check: fn(&ir::Type) -> Result<(), ArtifactError>| match &args[i] {
-                ir::AdtArg::Type(t) => check(t).map(|()| t.clone()),
-                ir::AdtArg::Nat(n) => unsupported(&format!("a numeric type argument {n}")),
-            };
-        let arg_ty = |i: usize| checked_arg(i, check_type);
-        let arg_nat = |i: usize| -> Result<u64, ArtifactError> {
-            match &args[i] {
-                ir::AdtArg::Nat(n) => Ok(*n),
-                ir::AdtArg::Type(_) => unsupported("a type where a depth was expected"),
-            }
-        };
-        let mut field = LedgerField {
-            name: f.name.name().to_string(),
-            index,
-            storage: match kind {
-                "Cell" => StorageKind::Cell,
-                "Counter" => StorageKind::Counter,
-                "Map" => StorageKind::Map,
-                "Set" => StorageKind::Set,
-                "List" => StorageKind::List,
-                "MerkleTree" => StorageKind::MerkleTree,
-                "HistoricMerkleTree" => StorageKind::HistoricMerkleTree,
-                other => return unsupported(&format!("ledger storage kind {other}")),
-            },
-            exported: f.exported,
-            element_type: None,
-            key: None,
-            value: None,
-            depth: None,
-        };
-        match field.storage {
-            StorageKind::Cell | StorageKind::Set | StorageKind::List => {
-                field.element_type = Some(arg_ty(0)?);
-            }
-            StorageKind::Counter => {}
-            StorageKind::Map => {
-                field.key = Some(arg_ty(0)?);
-                field.value = Some(checked_arg(1, check_map_value)?);
-            }
-            StorageKind::MerkleTree | StorageKind::HistoricMerkleTree => {
-                field.depth = Some(arg_nat(0)?);
-                field.element_type = Some(arg_ty(1)?);
-            }
-        }
-        Ok(field)
-    }
+    Ok(field)
 }
-
-// -- free helpers -------------------------------------------------------
 
 /// Refuse a type no consumer can handle, naming it, so that a bad artifact
 /// fails at load and not mid-execution.
-fn check_type(t: &ir::Type) -> Result<(), ArtifactError> {
-    unsupported_type(t).map_or(Ok(()), |what| unsupported(&what))
-}
-
-/// The construct in `t` that the interpreter cannot execute, or `None` when
-/// it can execute every part of `t`.
-///
-/// An ADT or a type variable is not a value type at all. The search goes
-/// through vectors, aliases, tuples and struct fields, and the description
-/// names the first such construct that it finds.
 ///
 /// [`load`] refuses an artifact that holds such a type, except an inner `Map`
 /// as the value of a ledger `Map`.
-pub fn unsupported_type(t: &ir::Type) -> Option<String> {
-    match t {
-        ir::Type::Adt { name, .. } => Some(format!("ADT type {name} in a value position")),
-        ir::Type::TypeVar(v) => Some(format!("type variable {v}")),
-        ir::Type::Vector { ty, .. } | ir::Type::Alias { ty, .. } => unsupported_type(ty),
-        ir::Type::Tuple(types) => types.iter().find_map(unsupported_type),
-        ir::Type::Struct { fields, .. } => fields.iter().find_map(|(_, t)| unsupported_type(t)),
-        _ => None,
-    }
+fn check_type(t: &ir::Type) -> Result<(), ArtifactError> {
+    t.unsupported_part()
+        .map_or(Ok(()), |what| unsupported(&what))
 }
 
 /// Refuse a type that the interpreter cannot run as the value of a ledger

@@ -12,7 +12,7 @@ use tokio::task::JoinHandle;
 use tracing::warn;
 
 use crate::keys::RoleKeys;
-use crate::wallet::WalletState;
+use crate::storage::{load_chain_pin, snapshot_path, wallet_storage_id};
 use crate::{Seed, Wallet};
 
 /// Progress updates emitted during wallet sync.
@@ -428,10 +428,11 @@ impl WalletBuilder {
         // Take the pin this sync carries before the check and the replay; see
         // `require_same_chain`.
         let chain_pin = current_pin(source).await;
+        let wallet_id = wallet_storage_id(&address);
         if let Some(dir) = storage_dir.as_deref()
-            && let Some(stored) = WalletState::stored_chain_pin(dir, network.clone(), &address)?
+            && let Some(stored) = load_chain_pin(dir, network.as_str(), &wallet_id)?
         {
-            let snapshot = WalletState::snapshot_path(dir, network.clone(), &address);
+            let snapshot = snapshot_path(dir, network.as_str(), &wallet_id);
             require_same_chain(source, &stored, Some(&snapshot)).await?;
         }
 
@@ -493,7 +494,7 @@ mod tests {
 
     use super::*;
     use crate::generation::Generation;
-    use crate::storage::{StoredMetadata, read_metadata, save_snapshot, wallet_storage_id};
+    use crate::storage::{StoredMetadata, read_metadata, save_snapshot};
 
     /// Never dialed: these tests stop at `prepare`.
     const INDEXER_URL: &str = "http://127.0.0.1:1";

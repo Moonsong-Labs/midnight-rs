@@ -253,16 +253,6 @@ pub(crate) fn encode_to_aligned_value(expr: &TokenStream, ty: &Type) -> TokenStr
 /// Generates a `TokenStream` for the `Alignment` expression of a given type.
 /// Used by `Aligned` impls for structs.
 pub(crate) fn alignment_expr(ty: &Type) -> TokenStream {
-    match ty {
-        Type::Struct { .. } | Type::Enum { .. } => {
-            let rust_type = type_to_tokens(ty);
-            quote! { <#rust_type as Aligned>::alignment() }
-        }
-        Type::Alias { ty: inner, .. } => alignment_expr(inner),
-        Type::Contract { .. } => alignment_expr(&Type::contract_address()),
-        _ => {
-            let rust_type = type_to_tokens(ty);
-            quote! { <#rust_type as Aligned>::alignment() }
-        }
-    }
+    let rust_type = type_to_tokens(ty);
+    quote! { <#rust_type as Aligned>::alignment() }
 }
