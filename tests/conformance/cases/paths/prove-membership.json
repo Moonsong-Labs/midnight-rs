@@ -1,0 +1,79 @@
+{
+  "fixture": "paths",
+  "constructor": { "args": [], "witnesses": { "field_path": [], "tag_path": [] } },
+  "steps": [
+    { "circuit": "add_field", "args": [{ "field": "5" }] },
+    { "circuit": "add_field", "args": [{ "field": "6" }] },
+    { "circuit": "add_tag", "args": [{ "bytes": "1111111111111111111111111111111111111111111111111111111111111111" }] },
+    { "circuit": "add_tag", "args": [{ "bytes": "2222222222222222222222222222222222222222222222222222222222222222" }] },
+    { "circuit": "add_tag", "args": [{ "bytes": "3333333333333333333333333333333333333333333333333333333333333333" }] },
+    {
+      "circuit": "prove_field",
+      "args": [],
+      "witnesses": {
+        "field_path": [
+          {
+            "struct": [
+              { "leaf": { "field": "6" } },
+              {
+                "path": {
+                  "vector": [
+                    {
+                      "struct": [
+                        { "sibling": { "struct": [{ "field": { "field": "245575371497685937755108231627436313849107982824391705448540990469028652070" } }] } },
+                        { "goes_left": { "bool": false } }
+                      ]
+                    },
+                    {
+                      "struct": [
+                        { "sibling": { "struct": [{ "field": { "field": "0" } }] } },
+                        { "goes_left": { "bool": true } }
+                      ]
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "circuit": "prove_tag",
+      "args": [],
+      "witnesses": {
+        "tag_path": [
+          {
+            "struct": [
+              { "leaf": { "bytes": "3333333333333333333333333333333333333333333333333333333333333333" } },
+              {
+                "path": {
+                  "vector": [
+                    {
+                      "struct": [
+                        { "sibling": { "struct": [{ "field": { "field": "0" } }] } },
+                        { "goes_left": { "bool": true } }
+                      ]
+                    },
+                    {
+                      "struct": [
+                        { "sibling": { "struct": [{ "field": { "field": "45316093884998496125169594911201274125459485304768011109370463849278303848386" } }] } },
+                        { "goes_left": { "bool": false } }
+                      ]
+                    },
+                    {
+                      "struct": [
+                        { "sibling": { "struct": [{ "field": { "field": "0" } }] } },
+                        { "goes_left": { "bool": true } }
+                      ]
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

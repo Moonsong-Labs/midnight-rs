@@ -106,7 +106,8 @@ fn run_case_file(case_path: &Path, fixture_name: &str, case_name: &str) {
         let context = format!("{fixture_name}/{case_name} step {i} ({circuit})");
         let args_tagged: Vec<Json> = step["args"].as_array().cloned().unwrap_or_default();
         let witnesses =
-            ScriptedWitnesses::from_json(step.get("witnesses")).expect("witness script parses");
+            ScriptedWitnesses::from_json(step.get("witnesses"), &fixture.info.witnesses)
+                .expect("witness script parses");
 
         if let Some(substring) = step.get("error") {
             let substring = substring.as_str().expect("step error is a string");
