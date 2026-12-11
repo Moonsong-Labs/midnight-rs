@@ -8,7 +8,8 @@ use crate::types::{Circuit, LedgerField, StorageKind};
 
 use super::helpers::{make_ident, to_pascal_case};
 use super::types::{
-    MAX_TUPLE_LEN, alignment_expr, encode_to_aligned_value, library_struct, type_to_tokens,
+    MAX_TUPLE_LEN, alignment_expr, encode_to_aligned_value, is_merkle_tree_digest, library_struct,
+    type_to_tokens,
 };
 
 pub(crate) fn emit_data_types(
@@ -79,10 +80,11 @@ fn collect_types(
     refuse_collisions: bool,
 ) {
     match node {
+        Type::Struct { name, fields } if is_merkle_tree_digest(name, fields) => {}
         Type::Struct { name, fields } => {
-            if let Some((_, args)) = library_struct(name, fields) {
-                for arg in args {
-                    collect_types(arg, emitted, tokens, refuse_collisions);
+            if library_struct(name, fields).is_some() {
+                for (_, field_ty) in fields {
+                    collect_types(field_ty, emitted, tokens, refuse_collisions);
                 }
                 return;
             }

@@ -1,14 +1,15 @@
-//! Types of Compact's standard library: the generic structs [`Maybe`] and
-//! [`Either`], and the event [`Misc`].
+//! Types of Compact's standard library: the generic structs [`Maybe`],
+//! [`Either`] and [`MerkleTreePath`], the path's [`MerkleTreePathEntry`], and
+//! the event [`Misc`].
 //!
-//! Generated bindings use `Maybe` and `Either` for every instantiation. One
+//! Generated bindings use the generic structs for every instantiation. One
 //! generated struct per Compact struct name cannot hold two instantiations of
 //! it.
 
 use midnight_onchain_runtime::ops::{LogEventType, VersionedLogItem};
 use midnight_typed_state::{
-    Aligned, AlignedValue, Alignment, Bytes, InMemoryDB, InvalidBuiltinDecode, ValueSlice,
-    cell_value,
+    Aligned, AlignedValue, Alignment, Bytes, InMemoryDB, InvalidBuiltinDecode, MerkleTreeDigest,
+    ValueSlice, Vector, cell_value,
 };
 
 /// Compact's `Maybe<T>`: a `value` that is present when `is_some` is true.
@@ -49,6 +50,26 @@ pub struct Either<A, B> {
     pub right: B,
 }
 
+/// Compact's `MerkleTreePathEntry`: one level of a [`MerkleTreePath`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct MerkleTreePathEntry {
+    /// The digest of the other child at this level.
+    pub sibling: MerkleTreeDigest,
+    /// Whether the node on the path is the left child, so that `sibling` is
+    /// the right one.
+    pub goes_left: bool,
+}
+
+/// Compact's `MerkleTreePath<n, T>`: a leaf of a tree of depth `N`, with one
+/// entry for each level from the leaf up to the root.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct MerkleTreePath<const N: usize, T> {
+    /// The leaf value itself, not its hash.
+    pub leaf: T,
+    /// The levels in order: the leaf's level first, the root's children last.
+    pub path: Vector<N, MerkleTreePathEntry>,
+}
+
 impl<T: Aligned> Aligned for Maybe<T> {
     fn alignment() -> Alignment {
         Alignment::concat([&bool::alignment(), &T::alignment()])
@@ -58,6 +79,21 @@ impl<T: Aligned> Aligned for Maybe<T> {
 impl<A: Aligned, B: Aligned> Aligned for Either<A, B> {
     fn alignment() -> Alignment {
         Alignment::concat([&bool::alignment(), &A::alignment(), &B::alignment()])
+    }
+}
+
+impl Aligned for MerkleTreePathEntry {
+    fn alignment() -> Alignment {
+        Alignment::concat([&MerkleTreeDigest::alignment(), &bool::alignment()])
+    }
+}
+
+impl<const N: usize, T: Aligned> Aligned for MerkleTreePath<N, T> {
+    fn alignment() -> Alignment {
+        Alignment::concat([
+            &T::alignment(),
+            &Vector::<N, MerkleTreePathEntry>::alignment(),
+        ])
     }
 }
 
@@ -88,6 +124,31 @@ where
     }
 }
 
+impl From<MerkleTreePathEntry> for AlignedValue {
+    fn from(entry: MerkleTreePathEntry) -> AlignedValue {
+        AlignedValue::concat([
+            &AlignedValue::from(entry.sibling),
+            &<AlignedValue as From<bool>>::from(entry.goes_left),
+        ])
+    }
+}
+
+impl<const N: usize, T> From<MerkleTreePath<N, T>> for AlignedValue
+where
+    AlignedValue: From<T>,
+{
+    fn from(path: MerkleTreePath<N, T>) -> AlignedValue {
+        let parts: Vec<AlignedValue> = std::iter::once(AlignedValue::from(path.leaf))
+            .chain(
+                path.path
+                    .into_iter()
+                    .map(<AlignedValue as From<MerkleTreePathEntry>>::from),
+            )
+            .collect();
+        AlignedValue::concat(&parts)
+    }
+}
+
 impl<T> TryFrom<&ValueSlice> for Maybe<T>
 where
     T: Aligned + for<'a> TryFrom<&'a ValueSlice, Error = InvalidBuiltinDecode>,
@@ -114,6 +175,27 @@ where
             left,
             right,
         })
+    }
+}
+
+impl TryFrom<&ValueSlice> for MerkleTreePathEntry {
+    type Error = InvalidBuiltinDecode;
+
+    fn try_from(value: &ValueSlice) -> Result<Self, InvalidBuiltinDecode> {
+        let (sibling, goes_left): (MerkleTreeDigest, bool) = value.try_into()?;
+        Ok(Self { sibling, goes_left })
+    }
+}
+
+impl<const N: usize, T> TryFrom<&ValueSlice> for MerkleTreePath<N, T>
+where
+    T: Aligned + for<'a> TryFrom<&'a ValueSlice, Error = InvalidBuiltinDecode>,
+{
+    type Error = InvalidBuiltinDecode;
+
+    fn try_from(value: &ValueSlice) -> Result<Self, InvalidBuiltinDecode> {
+        let (leaf, path): (T, Vector<N, MerkleTreePathEntry>) = value.try_into()?;
+        Ok(Self { leaf, path })
     }
 }
 

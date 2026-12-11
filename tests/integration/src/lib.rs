@@ -18,9 +18,8 @@ compact_bindgen::contract!(
     ManyFields,
     "../fixtures/compiled/many-fields/compiler/analyzed-ir.sexp"
 );
-// A Zerocash witness returns a `MerkleTreePath`, whose `path` field is a
-// `Vector<32, MerkleTreePathEntry>`. The generated struct for it needs the
-// `Aligned` / `TryFrom<&ValueSlice>` impls for a vector of a compound type.
+// A Zerocash witness returns a `MerkleTreePath` whose leaf is a struct of the
+// contract.
 compact_bindgen::contract!(
     Zerocash,
     "../fixtures/compiled/zerocash/compiler/analyzed-ir.sexp"
@@ -60,6 +59,10 @@ compact_bindgen::contract!(
 compact_bindgen::contract!(
     Trees,
     "../conformance/fixtures/trees/compiler/analyzed-ir.sexp"
+);
+compact_bindgen::contract!(
+    Paths,
+    "../conformance/fixtures/paths/compiler/analyzed-ir.sexp"
 );
 compact_bindgen::contract!(
     Kernel,
@@ -421,6 +424,160 @@ mod golden_encodings {
             .expect("the returned address decodes");
 
         assert_eq!(AlignedValue::from(address), sent);
+    }
+}
+
+// ===================================================================
+// Merkle paths: witness paths at two depths against the canonical runtime
+// ===================================================================
+
+/// The `paths/prove-membership` conformance case: one witness returns a path
+/// of depth 2 to a `Field` leaf, another a path of depth 3 to a `Bytes<32>`
+/// leaf, and each circuit checks its path against a tree.
+#[cfg(test)]
+mod merkle_paths {
+    use std::time::UNIX_EPOCH;
+
+    use compact_bindgen::midnight_contract::runtime::{MerkleTreePath, MerkleTreePathEntry, Value};
+    use compact_bindgen::{
+        AlignedValue, Bytes, InvalidBuiltinDecode, MerkleTreeDigest, TransientFr, ValueSlice,
+        Vector,
+    };
+    use conformance::corpus::{corpus_dir, golden, read_json};
+    use conformance::state_json::aligned_value_from_json;
+    use conformance::tagged::to_interpreter_value;
+    use serde_json::Value as Json;
+
+    use crate::paths;
+
+    /// The step of the case that proves a `Field` leaf.
+    const PROVE_FIELD: usize = 5;
+    /// The step of the case that proves a `Bytes<32>` leaf.
+    const PROVE_TAG: usize = 6;
+
+    fn case() -> Json {
+        read_json(&corpus_dir().join("cases/paths/prove-membership.json"))
+    }
+
+    /// The value that a tagged case value spells, through the decoder of `T`.
+    fn tagged_value<T>(tagged: &Json) -> T
+    where
+        T: for<'a> TryFrom<&'a ValueSlice, Error = InvalidBuiltinDecode>,
+    {
+        match to_interpreter_value(tagged) {
+            Ok(Value::AlignedValue(av)) => T::try_from(&*av.value).expect("the value decodes"),
+            other => panic!("not an encoded value: {other:?}"),
+        }
+    }
+
+    /// The field `name` of a tagged struct.
+    fn struct_field<'a>(tagged: &'a Json, name: &str) -> &'a Json {
+        tagged["struct"]
+            .as_array()
+            .expect("a struct")
+            .iter()
+            .find_map(|entry| entry.get(name))
+            .unwrap_or_else(|| panic!("the struct has no field {name}"))
+    }
+
+    /// The path that the case scripts for `witness` at `step`.
+    fn scripted_path<const N: usize, T>(step: usize, witness: &str) -> MerkleTreePath<N, T>
+    where
+        T: for<'a> TryFrom<&'a ValueSlice, Error = InvalidBuiltinDecode>,
+    {
+        let tagged = &case()["steps"][step]["witnesses"][witness][0];
+        let entries: Vec<MerkleTreePathEntry> = struct_field(tagged, "path")["vector"]
+            .as_array()
+            .expect("a vector")
+            .iter()
+            .map(|entry| MerkleTreePathEntry {
+                sibling: MerkleTreeDigest(tagged_value(struct_field(
+                    struct_field(entry, "sibling"),
+                    "field",
+                ))),
+                goes_left: struct_field(entry, "goes_left")["bool"]
+                    .as_bool()
+                    .expect("a bool"),
+            })
+            .collect();
+        MerkleTreePath {
+            leaf: tagged_value(struct_field(tagged, "leaf")),
+            path: Vector(entries.try_into().expect("one entry per level")),
+        }
+    }
+
+    fn field_path() -> MerkleTreePath<2, TransientFr> {
+        scripted_path(PROVE_FIELD, "field_path")
+    }
+
+    fn tag_path() -> MerkleTreePath<3, Bytes<32>> {
+        scripted_path(PROVE_TAG, "tag_path")
+    }
+
+    /// The witness result that the canonical runtime recorded at `step`.
+    fn recorded_witness_result(step: usize) -> AlignedValue {
+        let golden = golden("paths", "prove-membership");
+        aligned_value_from_json(&golden["steps"][step]["privateTranscriptOutputs"][0])
+            .expect("the golden value decodes")
+    }
+
+    #[test]
+    fn a_path_at_each_depth_encodes_as_the_runtime() {
+        assert_eq!(
+            AlignedValue::from(field_path()),
+            recorded_witness_result(PROVE_FIELD)
+        );
+        assert_eq!(
+            AlignedValue::from(tag_path()),
+            recorded_witness_result(PROVE_TAG)
+        );
+    }
+
+    struct CasePaths;
+
+    impl paths::Witnesses for CasePaths {
+        type PrivateState = ();
+
+        fn field_path(
+            &self,
+            _: &mut (),
+        ) -> Result<MerkleTreePath<2, TransientFr>, paths::WitnessError> {
+            Ok(field_path())
+        }
+
+        fn tag_path(
+            &self,
+            _: &mut (),
+        ) -> Result<MerkleTreePath<3, Bytes<32>>, paths::WitnessError> {
+            Ok(tag_path())
+        }
+    }
+
+    /// The generated bindings encode each witness path, and the tree check of
+    /// each circuit passes only when the interpreter reads the path the case
+    /// spells.
+    #[test]
+    fn witness_paths_at_two_depths_pass_the_tree_checks() {
+        let mut simulator = paths::Simulator::new(paths::PathsInitialState::default(), UNIX_EPOCH)
+            .with_witnesses(&CasePaths);
+        for step in &case()["steps"].as_array().expect("steps")[..PROVE_FIELD] {
+            let leaf = &step["args"][0];
+            match step["circuit"].as_str() {
+                Some("add_field") => simulator.add_field(tagged_value(leaf)),
+                Some("add_tag") => simulator.add_tag(tagged_value(leaf)),
+                other => panic!("the case adds leaves first, not {other:?}"),
+            }
+            .expect("the leaf goes in");
+        }
+
+        assert_eq!(
+            simulator
+                .prove_field()
+                .expect("the field path is in the tree"),
+            field_path()
+        );
+        let root = simulator.prove_tag().expect("the tag path is in the tree");
+        assert_eq!(simulator.ledger().tags().expect("tags").root(), Some(root));
     }
 }
 
