@@ -8,6 +8,3 @@ rust-version.workspace = true
 
 [dependencies]
 num-bigint = { workspace = true }
-
-[dev-dependencies]
-num-bigint = { workspace = true }

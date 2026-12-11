@@ -1,15 +1,5 @@
-//! Contract maintenance / governance.
-//!
-//! A contract's on-chain `maintenance_authority` is a k-of-n committee that
-//! controls verifier-key rotation and authority replacement. This SDK does not
-//! hold any signing key: you set the committee (verifying keys) at deploy, and
-//! every maintenance op is signed externally — you get the bytes to sign, the
-//! committee members sign them with their own keys, and you submit the
-//! transaction with the collected signatures. See
-//! `docs/contract-maintenance-governance.md` for the protocol model.
-
 use midnight_helpers::TransactionSignature;
-use midnight_onchain_runtime::state::{ContractMaintenanceVerifyingKey, EntryPointBuf};
+use midnight_onchain_runtime::state::ContractMaintenanceVerifyingKey;
 use midnight_provider::PendingTx;
 use midnight_serialize::{Deserializable, Serializable};
 use midnight_typed_state::{ContractMaintenanceAuthority, ContractState, InMemoryDB};
@@ -177,57 +167,21 @@ impl ContractMaintenanceSignature {
 }
 
 // ---------------------------------------------------------------------------
-// Preconditions, checked against the fetched on-chain state.
-// ---------------------------------------------------------------------------
-
-/// Entry-point key for a circuit name, as stored in `ContractState.operations`.
-fn entry_point(circuit: &str) -> EntryPointBuf {
-    circuit.as_bytes().into()
-}
-
-/// Validate a sequence of verifier-key operations against the on-chain state,
-/// simulating each in order so a batch is checked the way the ledger applies it.
-///
-/// `ops` is `(circuit, is_insert)` in submission order. Insert requires the
-/// circuit absent (it never replaces); remove requires it present. An entry
-/// with neither a v2 nor a v3 key counts as absent. Because the effects are
-/// simulated, `remove("x")` then `insert("x", ..)` in one batch is valid even
-/// though the lone insert would not be.
-fn validate_vk_sequence(
-    state: &ContractState<InMemoryDB>,
-    ops: &[(&str, bool)],
-) -> Result<(), ContractError> {
-    let mut presence: std::collections::HashMap<&str, bool> = std::collections::HashMap::new();
-    for &(circuit, is_insert) in ops {
-        let present = match presence.get(circuit) {
-            Some(p) => *p,
-            None => state
-                .operations
-                .get(&entry_point(circuit))
-                .is_some_and(|op| op.v2.is_some() || op.v3.is_some()),
-        };
-        if is_insert && present {
-            return Err(ContractError::Maintenance(format!(
-                "circuit '{circuit}' already has a verifier key; remove it before inserting"
-            )));
-        }
-        if !is_insert && !present {
-            return Err(ContractError::Maintenance(format!(
-                "circuit '{circuit}' has no verifier key to remove"
-            )));
-        }
-        // Simulate the effect for later steps in the batch.
-        presence.insert(circuit, is_insert);
-    }
-    Ok(())
-}
-
-// ---------------------------------------------------------------------------
 // Public API: Contract::at(..).maintenance()
 // ---------------------------------------------------------------------------
 
 /// Builder for one maintenance transaction. Obtained via
 /// [`Contract::maintenance`](crate::Contract::maintenance).
+///
+/// A contract's on-chain maintenance authority is a k-of-n committee. It
+/// controls verifier-key rotation and authority replacement. You set the
+/// committee (its verifying keys) at deploy with
+/// [`DeployBuilder::with_maintenance_authority`](crate::DeployBuilder::with_maintenance_authority).
+/// The SDK keeps no signing key. The committee members sign the bytes of
+/// [`PreparedMaintenance::data_to_sign`] with their own keys, and
+/// [`PreparedMaintenance::send`] submits the update with the collected
+/// signatures. See `docs/contract-maintenance-governance.md` for the protocol
+/// model.
 ///
 /// Chain one or more operations — they are applied **in order, atomically** in a
 /// single signed update — then call [`Self::prepare`]. Common batch: rotate a
@@ -328,19 +282,6 @@ impl<'a, P> ContractMaintenance<'a, P> {
         // at submission.
         let state = crate::state::fetch_state(provider, address_hex, None).await?;
         let counter = state.maintenance_authority.counter;
-
-        // Validate the verifier-key steps as a sequence (replace steps don't
-        // touch the operations map).
-        let vk_ops: Vec<(&str, bool)> = self
-            .specs
-            .iter()
-            .filter_map(|s| match s {
-                OpSpec::Insert { circuit, .. } => Some((circuit.as_str(), true)),
-                OpSpec::Remove { circuit } => Some((circuit.as_str(), false)),
-                OpSpec::Replace { .. } => None,
-            })
-            .collect();
-        validate_vk_sequence(&state, &vk_ops)?;
 
         // At most one ReplaceAuthority per update (a later one would silently
         // overwrite an earlier one on apply), and each new committee must be
@@ -485,34 +426,6 @@ impl<'a, P> PreparedMaintenance<'a, P> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use midnight_typed_state::{StateValue, StorageHashMap};
-
-    fn empty_state() -> ContractState<InMemoryDB> {
-        ContractState::new(
-            StateValue::Array(vec![].into()),
-            StorageHashMap::new(),
-            ContractMaintenanceAuthority::default(),
-        )
-    }
-
-    fn state_with_operation(
-        name: &str,
-        op: midnight_onchain_runtime::state::ContractOperation,
-    ) -> ContractState<InMemoryDB> {
-        let mut state = empty_state();
-        state.operations = state.operations.insert(entry_point(name), op);
-        state
-    }
-
-    fn state_with_circuit(name: &str) -> ContractState<InMemoryDB> {
-        let mut key = Vec::new();
-        midnight_serialize::tagged_serialize(
-            &*midnight_helpers::mn_ledger::dust::SPEND_VK,
-            &mut key,
-        )
-        .unwrap();
-        state_with_operation(name, crate::ledger::state::operation(name, &key).unwrap())
-    }
 
     fn schnorr_member() -> ContractMaintenanceVerifyingKey {
         ContractMaintenanceVerifyingKey::Schnorr(
@@ -598,57 +511,6 @@ mod tests {
         assert_eq!(
             parse_maintenance_key(uncompressed.as_bytes()).unwrap(),
             ContractMaintenanceVerifyingKey::ECDSA(ecdsa)
-        );
-    }
-
-    #[test]
-    fn validate_single_insert_and_remove() {
-        // insert: ok when absent, err when present
-        assert!(validate_vk_sequence(&empty_state(), &[("increment", true)]).is_ok());
-        assert!(
-            validate_vk_sequence(&state_with_circuit("increment"), &[("increment", true)]).is_err(),
-            "inserting an already-defined circuit should error"
-        );
-        // remove: ok when present, err when absent
-        assert!(
-            validate_vk_sequence(&state_with_circuit("increment"), &[("increment", false)]).is_ok()
-        );
-        assert!(
-            validate_vk_sequence(&empty_state(), &[("increment", false)]).is_err(),
-            "removing a non-existent circuit should error"
-        );
-    }
-
-    /// The ledger refuses a removal from an entry with no key at apply, after
-    /// it takes the fee. It accepts an insert into that entry.
-    #[test]
-    fn an_entry_with_no_key_counts_as_absent() {
-        let keyless = state_with_operation(
-            "increment",
-            midnight_onchain_runtime::state::ContractOperation::new(None, None),
-        );
-        assert!(validate_vk_sequence(&keyless, &[("increment", false)]).is_err());
-        assert!(validate_vk_sequence(&keyless, &[("increment", true)]).is_ok());
-    }
-
-    #[test]
-    fn validate_batch_simulates_effects_in_order() {
-        let present = state_with_circuit("increment");
-        // remove then insert the same circuit: valid as a batch (rotation).
-        assert!(
-            validate_vk_sequence(&present, &[("increment", false), ("increment", true)]).is_ok(),
-            "remove-then-insert of the same circuit should be valid"
-        );
-        // insert then remove a fresh circuit: valid.
-        assert!(validate_vk_sequence(&empty_state(), &[("new", true), ("new", false)]).is_ok());
-        // inserting the same circuit twice: the second fails (now present).
-        assert!(
-            validate_vk_sequence(&empty_state(), &[("x", true), ("x", true)]).is_err(),
-            "double insert should error on the second"
-        );
-        // removing twice: the second fails (now absent).
-        assert!(
-            validate_vk_sequence(&present, &[("increment", false), ("increment", false)]).is_err()
         );
     }
 }

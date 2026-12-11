@@ -43,7 +43,7 @@ TRANSFER_AMOUNT=100 cargo run --release -p example-wallet-sync
 - `Wallet::from_seed(seed.clone()).with_network(&network).sync_with_progress(&provider, &indexer_url)`: `SyncProgress` events from a `SyncProgressReceiver`, then `with_wallet(&wallet)` to attach a borrow. The sync checks a persisted snapshot's chain pin.
 - `wallet.balance()`: the three asset legs (shielded coins, unshielded UTXOs, Dust)
 - `provider.send_transaction(TransactionRequest::register_dust())`: registers one tNIGHT UTXO for Dust generation
-- `provider.send_transaction(TransactionRequest::unshielded(NIGHT, amount, seed.unshielded_recipient()))`: an unshielded self-transfer
+- `provider.send_transaction(TransactionRequest::transfer([Payment::Unshielded { token: NIGHT, amount, to: seed.unshielded_recipient() }]))`: an unshielded self-transfer
 - `PendingTx::extrinsic_hash` and `PendingTx::get_receipt`: the submission lifecycle
 
 For the API reference, see [`docs/wallet.md`](../../docs/wallet.md).

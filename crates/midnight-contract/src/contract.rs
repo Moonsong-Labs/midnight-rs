@@ -1152,7 +1152,8 @@ impl<P> Contract<P> {
     }
 
     /// Maintenance / governance operations for this contract (verifier-key
-    /// rotation, authority replacement). See [`crate::maintenance`].
+    /// rotation, authority replacement). See
+    /// [`ContractMaintenance`](crate::ContractMaintenance).
     ///
     /// Operations are signed externally by the committee members set at deploy
     /// via [`DeployBuilder::with_maintenance_authority`]; the SDK holds no key.
@@ -1236,7 +1237,7 @@ impl<P> Contract<P> {
     #[doc(hidden)]
     pub async fn simulate_with(
         &self,
-        circuit: &compact_codegen::ir::Circuit,
+        circuit: &compact_analyzed_ir::Circuit,
         program: &compact_interpreter::Program<'_>,
         args: &[(&str, crate::runtime::Value)],
         witnesses: &dyn crate::runtime::WitnessProvider,
@@ -1250,7 +1251,7 @@ impl<P> Contract<P> {
 
     async fn simulate_with_inner(
         &self,
-        circuit: &compact_codegen::ir::Circuit,
+        circuit: &compact_analyzed_ir::Circuit,
         program: &compact_interpreter::Program<'_>,
         args: &[(&str, crate::runtime::Value)],
         witnesses: &dyn crate::runtime::WitnessProvider,
@@ -1341,7 +1342,7 @@ impl<P> Contract<P> {
     )]
     pub async fn without_fee_call_with(
         &self,
-        circuit: &compact_codegen::ir::Circuit,
+        circuit: &compact_analyzed_ir::Circuit,
         program: &compact_interpreter::Program<'_>,
         circuit_name: &str,
         args: &[(&str, crate::runtime::Value)],
@@ -1374,7 +1375,7 @@ impl<P> Contract<P> {
     )]
     async fn without_fee_call_with_inner(
         &self,
-        circuit: &compact_codegen::ir::Circuit,
+        circuit: &compact_analyzed_ir::Circuit,
         program: &compact_interpreter::Program<'_>,
         circuit_name: &str,
         args: &[(&str, crate::runtime::Value)],
@@ -1450,7 +1451,7 @@ impl<P> Contract<P> {
     /// verifier key against the state.
     async fn run_for_build(
         &self,
-        circuit: &compact_codegen::ir::Circuit,
+        circuit: &compact_analyzed_ir::Circuit,
         program: &compact_interpreter::Program<'_>,
         circuit_name: &str,
         args: &[(&str, crate::runtime::Value)],
@@ -1511,7 +1512,7 @@ impl<P> Contract<P> {
     async fn build_call(
         &self,
         ran: RanCall,
-        circuit: &compact_codegen::ir::Circuit,
+        circuit: &compact_analyzed_ir::Circuit,
         circuit_name: &str,
         args: &[(&str, crate::runtime::Value)],
         coin_encryption_keys: &[crate::ShieldedRecipient],
@@ -1609,7 +1610,7 @@ impl<P> Contract<P> {
     )]
     pub async fn send_call_with<T>(
         &self,
-        circuit: &compact_codegen::ir::Circuit,
+        circuit: &compact_analyzed_ir::Circuit,
         program: &compact_interpreter::Program<'_>,
         circuit_name: &str,
         args: &[(&str, crate::runtime::Value)],

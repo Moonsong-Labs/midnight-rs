@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use midnight_helpers::midnight_serialize::tagged_deserialize;
 use midnight_helpers::{DefaultDB, FinalizedTransaction};
-use midnight_provider::{MidnightProvider, NodeApi, TransactionRequest};
+use midnight_provider::{MidnightProvider, NodeApi, Payment, TransactionRequest};
 use midnight_types::NIGHT;
 
 /// Long enough for a build, its proof and its inclusion, and well short of
@@ -77,7 +77,14 @@ async fn a_transfer_with_a_short_ttl_lands() {
 
     // A transfer that pays its own fee: its intent and its fee intent are one.
     let paid = provider
-        .fill(TransactionRequest::unshielded(NIGHT, 1, recipient).with_ttl(TTL))
+        .fill(
+            TransactionRequest::transfer([Payment::Unshielded {
+                token: NIGHT,
+                amount: 1,
+                to: recipient,
+            }])
+            .with_ttl(TTL),
+        )
         .await
         .expect("build a transfer with a short TTL")
         .into_bytes();

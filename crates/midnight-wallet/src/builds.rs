@@ -17,7 +17,7 @@ use crate::Wallet;
 use crate::pending;
 
 /// Reserve what `prepared` spends in `wallet`'s book.
-fn reserve(wallet: &mut crate::state::Wallet, prepared: &PreparedTransfer) -> SpentInputs {
+fn reserve(wallet: &mut crate::state::WalletState, prepared: &PreparedTransfer) -> SpentInputs {
     wallet.reserve_pending(
         prepared
             .dust_spends()
@@ -37,7 +37,7 @@ fn reserve(wallet: &mut crate::state::Wallet, prepared: &PreparedTransfer) -> Sp
 /// The funding view leaves such a coin out, so a check against that view
 /// could not tell it from a coin that the wallet does not own.
 fn refuse_reserved(
-    wallet: &crate::state::Wallet,
+    wallet: &crate::state::WalletState,
     pins: &[midnight_types::Nullifier],
 ) -> Result<(), WalletError> {
     let held = wallet.reserved_shielded_nullifiers();
@@ -57,7 +57,7 @@ fn refuse_reserved(
 /// the one write lock the caller holds, so two fundings cannot draw the same
 /// input. On an error, nothing is reserved.
 async fn fund(
-    wallet: &mut crate::state::Wallet,
+    wallet: &mut crate::state::WalletState,
     fill: Fill,
 ) -> Result<(Funded, SpentInputs), WalletError> {
     let prepared = match fill {
@@ -108,7 +108,7 @@ impl MidnightWallet for Wallet {
         self.sync(chain).await?;
         let (funded, spent) = {
             let mut guard = self.state().write().await;
-            fund(guard.state_mut(), build::fill_of(tx)).await?
+            fund(&mut guard, build::fill_of(tx)).await?
         };
         let reservation = pending::reservation(self.pending(), spent);
         Ok(build::funded(funded, reservation))

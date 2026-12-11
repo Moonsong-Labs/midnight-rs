@@ -117,22 +117,6 @@ impl PrivateStateProvider for RefusesSnapshots {
         self.0.forget_all().await
     }
 
-    async fn set_signing_key(&self, address: &str, key: &[u8]) -> Result<(), PrivateStateError> {
-        self.0.set_signing_key(address, key).await
-    }
-
-    async fn get_signing_key(&self, address: &str) -> Result<Option<Vec<u8>>, PrivateStateError> {
-        self.0.get_signing_key(address).await
-    }
-
-    async fn remove_signing_key(&self, address: &str) -> Result<(), PrivateStateError> {
-        self.0.remove_signing_key(address).await
-    }
-
-    async fn clear_signing_keys(&self) -> Result<(), PrivateStateError> {
-        self.0.clear_signing_keys().await
-    }
-
     async fn export_private_states(
         &self,
         opts: &ExportOptions,
@@ -146,21 +130,6 @@ impl PrivateStateProvider for RefusesSnapshots {
         opts: &ImportOptions,
     ) -> Result<ImportResult, PrivateStateError> {
         self.0.import_private_states(data, opts).await
-    }
-
-    async fn export_signing_keys(
-        &self,
-        opts: &ExportOptions,
-    ) -> Result<EncryptedExport, PrivateStateError> {
-        self.0.export_signing_keys(opts).await
-    }
-
-    async fn import_signing_keys(
-        &self,
-        data: &EncryptedExport,
-        opts: &ImportOptions,
-    ) -> Result<ImportResult, PrivateStateError> {
-        self.0.import_signing_keys(data, opts).await
     }
 }
 

@@ -36,19 +36,30 @@ pub enum CoinSelection {
     SmallestFirst,
 }
 
+/// One payment of a [`TransactionRequest::transfer`]: an amount of a token
+/// to one recipient.
+///
+/// `amount` counts the token in its smallest unit, such as STAR for NIGHT.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Payment {
+    /// A shielded output of `amount` of `token` to `to`.
+    Shielded {
+        token: ShieldedTokenType,
+        amount: u128,
+        to: ShieldedRecipient,
+    },
+    /// An unshielded output of `amount` of `token` to `to`.
+    Unshielded {
+        token: UnshieldedTokenType,
+        amount: u128,
+        to: UnshieldedRecipient,
+    },
+}
+
 /// The transaction that a [`TransactionRequest`] names.
 #[derive(Debug)]
 pub(crate) enum RequestKind {
-    Shielded {
-        token_type: ShieldedTokenType,
-        amount: u128,
-        recipient: ShieldedRecipient,
-    },
-    Unshielded {
-        token_type: UnshieldedTokenType,
-        amount: u128,
-        recipient: UnshieldedRecipient,
-    },
+    Transfer(Vec<Payment>),
     ShieldedSwap {
         give_token: ShieldedTokenType,
         give_amount: u128,
@@ -82,47 +93,62 @@ impl TransactionRequest {
         }
     }
 
-    /// Send `amount` of `token` to `to`. Change returns to this wallet.
+    /// Pay each of `payments` in one transaction. Change returns to this
+    /// wallet.
     ///
-    /// `amount` may span several coins. The wallet selects the coins up
-    /// front, in the order of [`Self::with_coin_selection`], and the remainder
-    /// returns to it as a change output. So a payment is bounded by the
-    /// wallet's total balance in `token`, not by its largest coin. A transfer
-    /// of the whole balance to this wallet's own address joins it into one
-    /// coin.
+    /// The shielded payments go in one Zswap offer, with an output for each.
+    /// The unshielded payments go in one unshielded offer, in the intent at
+    /// segment 1, with an output for each. The transaction pays one Dust fee,
+    /// unless [`Self::without_fee`] leaves it to another wallet.
     ///
-    /// Read `to` from a shielded address with
+    /// For each token, the wallet selects inputs up front, in the order of
+    /// [`Self::with_coin_selection`], until they cover the sum of that
+    /// token's payments. The remainder returns to it as one change output for
+    /// the token. So a payment is bounded by the wallet's total balance in
+    /// its token, not by its largest coin or UTXO. A shielded transfer of the
+    /// whole balance to this wallet's own address joins it into one coin.
+    ///
+    /// When an unshielded payment pays NIGHT, the unshielded offer goes in
+    /// the fallible part of the transaction, as the TypeScript wallet SDK
+    /// sends it. So one transfer can spend many NIGHT UTXOs. The fallible
+    /// offer fails, for example, when another transaction spent one of its
+    /// UTXOs first. The transaction then still pays the fee and the shielded
+    /// payments, and drops every unshielded payment. The wait for the
+    /// finalized verdict returns `NotApplied::PartialSuccess`, and it hands
+    /// the UTXOs of the unshielded offer back to the wallet. To retry, pay
+    /// only the unshielded payments again. A transfer with no NIGHT payment
+    /// applies whole or not at all.
+    ///
+    /// Read a shielded recipient from a shielded address with
     /// [`parse_shielded_recipient`](crate::address::parse_shielded_recipient),
-    /// or derive it from a seed with
-    /// [`Seed::shielded_recipient`](crate::hd::Seed::shielded_recipient).
-    pub fn shielded(token: ShieldedTokenType, amount: u128, to: ShieldedRecipient) -> Self {
-        Self::paid(RequestKind::Shielded {
-            token_type: token,
-            amount,
-            recipient: to,
-        })
-    }
-
-    /// Send `amount` of `token` to `to`. Change returns to this wallet.
-    ///
-    /// A NIGHT transfer goes in the fallible unshielded offer, as the
-    /// TypeScript wallet SDK sends it. So one transfer can spend many NIGHT
-    /// UTXOs. The fallible offer fails, for example, when another transaction
-    /// spent one of its UTXOs first. The transaction then still pays the fee
-    /// and drops the payment. The wait for the finalized verdict returns
-    /// `NotApplied::PartialSuccess`, and it hands the transfer's UTXOs back to
-    /// the wallet. A transfer of any other token applies whole or not at all.
-    ///
-    /// Read `to` from an unshielded address with
-    /// [`parse_unshielded_recipient`](crate::address::parse_unshielded_recipient),
-    /// or derive it from a seed with
+    /// and an unshielded one from an unshielded address with
+    /// [`parse_unshielded_recipient`](crate::address::parse_unshielded_recipient).
+    /// Derive either from a seed with
+    /// [`Seed::shielded_recipient`](crate::hd::Seed::shielded_recipient) or
     /// [`Seed::unshielded_recipient`](crate::hd::Seed::unshielded_recipient).
-    pub fn unshielded(token: UnshieldedTokenType, amount: u128, to: UnshieldedRecipient) -> Self {
-        Self::paid(RequestKind::Unshielded {
-            token_type: token,
-            amount,
-            recipient: to,
-        })
+    ///
+    /// The fill fails with [`WalletError::Transfer`](crate::WalletError::Transfer)
+    /// when `payments` is empty.
+    ///
+    /// ```
+    /// use midnight_types::{
+    ///     NIGHT, Payment, ShieldedRecipient, ShieldedTokenType, TransactionRequest,
+    ///     UnshieldedRecipient,
+    /// };
+    ///
+    /// fn payroll(
+    ///     token: ShieldedTokenType,
+    ///     alice: ShieldedRecipient,
+    ///     bob: UnshieldedRecipient,
+    /// ) -> TransactionRequest {
+    ///     TransactionRequest::transfer([
+    ///         Payment::Shielded { token, amount: 10, to: alice },
+    ///         Payment::Unshielded { token: NIGHT, amount: 5, to: bob },
+    ///     ])
+    /// }
+    /// ```
+    pub fn transfer(payments: impl IntoIterator<Item = Payment>) -> Self {
+        Self::paid(RequestKind::Transfer(payments.into_iter().collect()))
     }
 
     /// One half of a two-party swap: give `give_amount` of `give`, receive
@@ -242,9 +268,9 @@ impl TransactionRequest {
     /// [`WalletError::TtlOutOfRange`](crate::WalletError::TtlOutOfRange) when
     /// `ttl` is under one second or longer than `global_ttl`. It fails with
     /// [`WalletError::TtlWithoutIntent`](crate::WalletError::TtlWithoutIntent)
-    /// for a fee-less shielded transfer or a swap half, which carry no intent
-    /// to hold a TTL. A sponsor keeps the TTL of the transaction that it pays
-    /// for, so its fill fails with
+    /// for a fee-less transfer with no unshielded payment, or a swap half,
+    /// which carry no intent to hold a TTL. A sponsor keeps the TTL of the
+    /// transaction that it pays for, so its fill fails with
     /// [`WalletError::Transfer`](crate::WalletError::Transfer).
     pub fn with_ttl(mut self, ttl: Duration) -> Self {
         self.ttl = Some(ttl);
@@ -259,10 +285,10 @@ impl TransactionRequest {
     /// default never spends. Nothing caps how many inputs it draws, so use it
     /// for a deliberate consolidation, not for an ordinary payment.
     ///
-    /// The order applies to the coins of a shielded transfer and of a swap
-    /// half, and to the UTXOs of an unshielded transfer. Two draws do not read
-    /// it: a Dust registration picks its tNIGHT UTXO by the Dust that the UTXO
-    /// can generate, and the fee draws on the wallet's Dust.
+    /// The order applies to the coins and the UTXOs of a transfer, and to the
+    /// coins of a swap half. Two draws do not read it: a Dust registration
+    /// picks its tNIGHT UTXO by the Dust that the UTXO can generate, and the
+    /// fee draws on the wallet's Dust.
     pub fn with_coin_selection(mut self, selection: CoinSelection) -> Self {
         self.coin_selection = selection;
         self

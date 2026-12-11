@@ -14,8 +14,8 @@ use midnight_helpers::{
 };
 
 pub use crate::builder::{
-    Cover, Funding, PreparedTransfer, TransferBuilder, balance_external, chain_time,
-    execution_context, prepare_no_validate,
+    Cover, DUST_FEE_SEGMENT, Funding, PreparedTransfer, TransferBuilder, balance_external,
+    chain_time, execution_context, prepare_no_validate,
 };
 use crate::request::{RequestKind, TransactionRequest};
 use crate::stage::FinalizedTx;
@@ -98,12 +98,13 @@ impl std::fmt::Debug for ContractPart {
 ///
 /// # Errors
 ///
-/// [`WalletError::Transfer`] for a request that its kind refuses (see
-/// [`TransactionRequest::without_fee`] and [`TransactionRequest::with_ttl`]),
-/// for sponsored bytes that are no transaction, and for a covered contract
-/// part that the ledger refuses, before its proof. A sponsor decodes its
-/// bytes before it awaits `chain_context`. [`WalletError::TtlOutOfRange`]
-/// for a covered contract part whose TTL the chain refuses, before its proof.
+/// [`WalletError::Transfer`] for a transfer with no payment, for a request
+/// that its kind refuses (see [`TransactionRequest::without_fee`] and
+/// [`TransactionRequest::with_ttl`]), for sponsored bytes that are no
+/// transaction, and for a covered contract part that the ledger refuses,
+/// before its proof. A sponsor decodes its bytes before it awaits
+/// `chain_context`. [`WalletError::TtlOutOfRange`] for a covered contract
+/// part whose TTL the chain refuses, before its proof.
 /// [`WalletError::Proving`] when the proof of a covered contract part fails.
 /// The error of `chain_context`.
 pub async fn fill<E: From<WalletError>>(
@@ -160,9 +161,13 @@ pub async fn fill<E: From<WalletError>>(
     Ok(FilledTx(fill))
 }
 
-/// Refuse a modifier that the kind of `request` cannot honour.
+/// Refuse a transfer that pays nobody, and a modifier that the kind of
+/// `request` cannot honour.
 fn refuse_unsupported(request: &TransactionRequest) -> Result<(), WalletError> {
     let refusal = match (&request.kind, request.pays_fee, request.ttl) {
+        (RequestKind::Transfer(payments), _, _) if payments.is_empty() => {
+            "a transfer needs at least one payment"
+        }
         (RequestKind::RegisterDust { .. }, false, _) => {
             "a Dust registration pays its own fee, so it cannot be built without one"
         }
@@ -465,5 +470,25 @@ mod tests {
 
         assert!(refuse_unsupported(&TransactionRequest::register_dust()).is_ok());
         assert!(refuse_unsupported(&TransactionRequest::sponsor(Vec::new())).is_ok());
+    }
+
+    /// A transfer with no payment would still spend Dust on its fee, and pay
+    /// nobody.
+    #[test]
+    fn a_transfer_that_pays_nobody_is_refused() {
+        let refused = refuse_unsupported(&TransactionRequest::transfer([]));
+        assert!(
+            matches!(refused, Err(WalletError::Transfer(_))),
+            "{refused:?}"
+        );
+
+        let night = crate::Payment::Unshielded {
+            token: crate::NIGHT,
+            amount: 1,
+            to: crate::hd::Seed::from_bytes(&[1; 32])
+                .unwrap()
+                .unshielded_recipient(),
+        };
+        assert!(refuse_unsupported(&TransactionRequest::transfer([night])).is_ok());
     }
 }

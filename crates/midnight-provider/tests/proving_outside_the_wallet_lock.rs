@@ -33,7 +33,7 @@ use midnight_helpers::{
     CostModel, DefaultDB, LocalProofServer, ProofProvider, ProvenTransaction, Resolver, StdRng,
     UnprovenTransaction,
 };
-use midnight_provider::{MidnightProvider, Prover, ProviderError, TransactionRequest};
+use midnight_provider::{MidnightProvider, Payment, Prover, ProviderError, TransactionRequest};
 use midnight_types::{HashOutput, NIGHT, ShieldedTokenType, UnshieldedRecipient, build};
 use midnight_wallet::{FundedTx, MidnightWallet, Wallet, WalletError};
 use tokio::sync::Notify;
@@ -57,7 +57,11 @@ async fn fund_night_self_transfer(
         .expect("the chain context")
         .context;
     let filled = build::fill(
-        TransactionRequest::unshielded(NIGHT, 1, recipient),
+        TransactionRequest::transfer([Payment::Unshielded {
+            token: NIGHT,
+            amount: 1,
+            to: recipient,
+        }]),
         std::future::ready(Ok::<_, WalletError>(context)),
         prover,
     )
@@ -133,7 +137,11 @@ async fn the_wallet_is_readable_while_a_build_proves() {
         let provider = provider.clone();
         tokio::spawn(async move {
             provider
-                .fill(TransactionRequest::shielded(night(), 1, recipient))
+                .fill(TransactionRequest::transfer([Payment::Shielded {
+                    token: night(),
+                    amount: 1,
+                    to: recipient,
+                }]))
                 .await
         })
     };
@@ -295,7 +303,11 @@ async fn a_failed_proof_hands_the_reserved_coins_back() {
     let broken = provider.with_prover(Prover::custom(Arc::new(BrokenProver)));
 
     let outcome = broken
-        .fill(TransactionRequest::shielded(night(), 1, recipient))
+        .fill(TransactionRequest::transfer([Payment::Shielded {
+            token: night(),
+            amount: 1,
+            to: recipient,
+        }]))
         .await;
 
     // Match the proving failure specifically. Any earlier error (coin

@@ -18,7 +18,7 @@ use midnight_typed_state::{
     StorageArray, StorageHashMap,
 };
 
-use compact_codegen::ir::{self, Type};
+use compact_analyzed_ir::{self as ir, Type};
 use num_bigint::{BigInt, BigUint};
 
 // Runtime primitives used by the tree-walk. Public callers reach these
@@ -317,10 +317,9 @@ pub fn execute(
 /// Refuse a type the interpreter cannot execute, naming it.
 ///
 /// [`execute`] is public and runs circuits that no artifact supplied, so this
-/// check runs again at run time (the rule is
-/// `compact_codegen::artifact::unsupported_type`).
+/// check runs again at run time.
 fn check_type(ty: &Type) -> Result<(), InterpreterError> {
-    compact_codegen::artifact::unsupported_type(ty)
+    ty.unsupported_part()
         .map_or(Ok(()), |what| Err(InterpreterError::Unsupported(what)))
 }
 
@@ -1807,6 +1806,11 @@ fn is_truthy(val: &Value) -> bool {
 /// kernel read of the context, such as `kernel.self()`'s
 /// `dup{n:2} idx[0] popeq`, returns the `Env` value and lands in the
 /// transcript the proving key expects).
+///
+/// The result is every read of the query, concatenated in order, as
+/// compact-runtime's `queryLedgerState` returns it, or `Void` with no read.
+/// An operation with more than one `popeq`, such as `List.head`, reads its
+/// result in parts.
 fn exec_ledger_query(
     ctx: &mut ExecContext,
     instructions: &[ir::Instruction],
@@ -1868,11 +1872,11 @@ fn exec_ledger_query(
         }
     }
 
-    // Return the last read value if any, otherwise void
-    let result = reads
-        .last()
-        .cloned()
-        .map_or(Value::Void, Value::AlignedValue);
+    let result = if reads.is_empty() {
+        Value::Void
+    } else {
+        Value::AlignedValue(AlignedValue::concat(&reads))
+    };
     ctx.reads.extend(reads);
     Ok(result)
 }
@@ -1989,16 +1993,12 @@ fn u64_arg(i: &ir::Instruction, name: &str) -> Result<u64, InterpreterError> {
     count_operand(&i.op, name, operand(i, name)?)
 }
 
-/// Resolve an instruction operand that counts stack slots or bytes.
-///
-/// The ledger DSL sizes a `concat` from the element type it holds, so the
-/// operand is not always a literal: a `List` read emits
-/// `(n (+ 2 (max-sizeof <element type>)))`.
+/// Resolve an instruction operand that counts stack slots or bytes: a
+/// literal, or a deferred VM `(+ x y)` of counts.
 fn count_operand(op: &ir::OpName, name: &str, o: &ir::Operand) -> Result<u64, InterpreterError> {
     match o {
         ir::Operand::Int(n) => u64::try_from(n)
             .map_err(|_| InterpreterError::TypeError(format!("{op}: {name} out of range"))),
-        ir::Operand::MaxSizeof(ty) => max_sizeof(ty),
         ir::Operand::Add(left, right) => count_operand(op, name, left)?
             .checked_add(count_operand(op, name, right)?)
             .ok_or_else(|| InterpreterError::TypeError(format!("{op}: {name} out of range"))),
@@ -2006,19 +2006,6 @@ fn count_operand(op: &ir::OpName, name: &str, o: &ir::Operand) -> Result<u64, In
             "{op}: {name} is not a count: {other:?}"
         ))),
     }
-}
-
-/// `(max-sizeof type)`: the largest FAB encoding a value of this type takes.
-///
-/// The canonical runtime computes it as `maxAlignedSize(descriptor.alignment())`.
-/// A FAB alignment belongs to the type rather than to any one value, so the
-/// default value at that type carries the alignment to measure.
-fn max_sizeof(ty: &Type) -> Result<u64, InterpreterError> {
-    use midnight_transient_crypto::fab::AlignmentExt;
-    let encoded = encode_typed(&default_value(ty)?, ty)?;
-    u64::try_from(encoded.alignment.max_aligned_size()).map_err(|_| {
-        InterpreterError::TypeError(format!("max-sizeof of {ty:?} does not fit a u64"))
-    })
 }
 
 fn u8_arg(i: &ir::Instruction, name: &str) -> Result<u8, InterpreterError> {
@@ -2256,12 +2243,9 @@ fn reduce_operand(o: &ir::Operand) -> VmArg<'_> {
         }
         O::StateValue(ir::StateValue::Null) => VmArg::Null,
         O::StateValue(_) => VmArg::State,
-        O::Null(_)
-        | O::MaxSizeof(_)
-        | O::Add(..)
-        | O::LeafHash(_)
-        | O::CoinCommit(..)
-        | O::AlignedConcat(_) => VmArg::Vm(o),
+        O::Null(_) | O::Add(..) | O::LeafHash(_) | O::CoinCommit(..) | O::AlignedConcat(_) => {
+            VmArg::Vm(o)
+        }
         O::Expr(e) => VmArg::Expr(e),
         O::List(_) => VmArg::List,
     }

@@ -196,7 +196,7 @@ mod tests {
         // The aad (e.g. the export format tag) is authenticated: decrypting with
         // a different aad fails even with the correct password.
         let (salt, ct) = encrypt(PW, b"states", b"secret bytes").unwrap();
-        let err = decrypt(PW, b"signing-keys", &salt, &ct).unwrap_err();
+        let err = decrypt(PW, b"other", &salt, &ct).unwrap_err();
         assert!(matches!(err, PrivateStateError::Decrypt));
     }
 

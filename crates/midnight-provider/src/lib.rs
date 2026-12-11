@@ -21,13 +21,13 @@ pub use submit::{NotApplied, PendingTx, PreparedTx, SubmitError, TransactionRece
 pub use types::TransactionHash;
 
 // Re-export the types that `MidnightProvider`'s own signatures name, so a
-// caller of the provider needs no separate dep for them. `CoinSelection` comes
-// with them: a `TransactionRequest` method takes it, and no other facade path
-// reaches it. The implementation types (`Wallet`, `WalletBuilder`) live in
-// midnight-wallet; this crate never names them.
+// caller of the provider needs no separate dep for them. `CoinSelection` and
+// `Payment` come with them: `TransactionRequest` methods take them, and no
+// other facade path reaches them. The implementation types (`Wallet`,
+// `WalletBuilder`) live in midnight-wallet; this crate never names them.
 pub use midnight_types::{
-    BlockHash, CoinSelection, ExtrinsicHash, MidnightWallet, TransactionRequest, TxEnvelope,
-    WalletError,
+    BlockHash, CoinSelection, ExtrinsicHash, MidnightWallet, Payment, TransactionRequest,
+    TxEnvelope, WalletError,
 };
 
 // Re-export the private-state types so callers configure

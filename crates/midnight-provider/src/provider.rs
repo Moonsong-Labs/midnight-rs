@@ -255,9 +255,7 @@ impl<W> MidnightProvider<W> {
         self
     }
 
-    /// Attach a [`PrivateStateProvider`] for per-contract private state (and an
-    /// optional per-contract signing-key slot; contract governance signs
-    /// externally and does not use it).
+    /// Attach a [`PrivateStateProvider`] for per-contract private state.
     ///
     /// Optional: contracts whose witnesses are stateless never need it. When
     /// attached, a circuit call loads the contract's private state before
@@ -716,7 +714,7 @@ impl<W: Send + Sync> midnight_types::chain_pin::SyncSource for MidnightProvider<
 
 /// The answer to a node `query`, or [`ProviderError::Rpc`] when the node
 /// gives none within `bound`.
-async fn query_within<T>(
+pub(crate) async fn query_within<T>(
     bound: Duration,
     query: impl Future<Output = Result<T, ProviderError>>,
 ) -> Result<T, ProviderError> {

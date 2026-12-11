@@ -11,7 +11,7 @@ mod common;
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use midnight_provider::{MidnightProvider, ProviderError, TransactionRequest};
+use midnight_provider::{MidnightProvider, Payment, ProviderError, TransactionRequest};
 use midnight_types::NIGHT;
 use midnight_wallet::{DustBalance, Network, Seed, Wallet, WalletError, parse_dust_address};
 
@@ -64,7 +64,11 @@ async fn a_registration_to_another_dust_address_funds_that_wallet() {
 
     let funder = common::synced_provider(&node_url, &indexer_url, common::DEV_WALLET_SEED).await;
     funder
-        .send_transaction(TransactionRequest::unshielded(NIGHT, SEND, cold_recipient))
+        .send_transaction(TransactionRequest::transfer([Payment::Unshielded {
+            token: NIGHT,
+            amount: SEND,
+            to: cold_recipient,
+        }]))
         .await
         .expect("fund the cold address")
         .get_receipt()
@@ -109,7 +113,14 @@ async fn a_registration_to_another_dust_address_funds_that_wallet() {
     );
 
     let fee_less = cold
-        .fill(TransactionRequest::unshielded(NIGHT, SEND, cold_recipient).without_fee())
+        .fill(
+            TransactionRequest::transfer([Payment::Unshielded {
+                token: NIGHT,
+                amount: SEND,
+                to: cold_recipient,
+            }])
+            .without_fee(),
+        )
         .await
         .expect("build the fee-less transfer")
         .into_bytes();

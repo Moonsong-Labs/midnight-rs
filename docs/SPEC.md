@@ -66,8 +66,8 @@ midnight-core                    meta-crate; re-exports the public API
   │     ├── local.rs             Wallet: the identity, and the synced state behind its own locks
   │     ├── background.rs        BackgroundSync: Wallet::sync_in_background syncs until the handle drops
   │     ├── sync.rs              Wallet::from_seed(seed) → WalletBuilder → sync(source), pinned
-  │     ├── wallet.rs            WalletState { state }, and the sync that builds it
-  │     ├── state.rs             the synced state, and the plan and commit of a resync or a rescan
+  │     ├── state.rs             WalletState: the synced state, the sync that builds it, and the
+  │     │                        plan and commit of a resync or a rescan
   │     ├── balance.rs           the balances and the spendable shielded coins
   │     ├── pending.rs           pending reservations, in a book behind a std mutex
   │     ├── builds.rs            Wallet's MidnightWallet impl
@@ -77,8 +77,8 @@ midnight-core                    meta-crate; re-exports the public API
   │     │                        to ledger 9, in ledger 8 types
   │     └── storage.rs           generation-based atomic persistence
   │
-  ├── midnight-private-state     per-contract private state + maintenance signing keys,
-  │                              with password-encrypted export/import
+  ├── midnight-private-state     per-contract private state, with password-encrypted
+  │                              export/import
   │
   ├── midnight-indexer-client    GraphQL client + subscriptions for the wallet sync,
   │                              Contract::latest_events, and Contract::indexer_events_at
@@ -419,13 +419,13 @@ Contract::indexer_events_at(indexer_url, block_hash)   → Option<Vec<ContractEv
 
 `None` means that the indexer does not hold the block. The indexer holds finalized blocks only and trails the node, so a later read can give the events. For a block that the chain does not finalize, `None` stays. A read that the indexer refuses or fails gives `ContractError::Indexer`, with the `retryable` rule of `latest_events`.
 
-### Transfer (shielded / unshielded / swap / register dust / sponsor)
+### Transfer (payments / swap / register dust / sponsor)
 
 A `TransactionRequest` names the transaction as data: a constructor, then the modifiers `without_fee`, `with_ttl` and `with_coin_selection`. The provider needs a wallet (`W: MidnightWallet`) to fill it. `send_transaction` fills and sends; `fill` stops at the signed `TxEnvelope`:
 
 ```
-TransactionRequest::shielded(token_type, amount, recipient)      // a typed recipient; no work yet
-                    unshielded(token_type, amount, recipient)
+TransactionRequest::transfer(payments)                           // Payment::Shielded / Payment::Unshielded,
+                                                                 // each with a typed recipient; no work yet
                     shielded_swap(give_token, give_amount, receive_token, receive_amount)   // fee-less
                     register_dust() / register_dust_to(dust_key)
                     sponsor(tx_bytes)                            // pay the fee of another party's tx
@@ -433,14 +433,15 @@ TransactionRequest::shielded(token_type, amount, recipient)      // a typed reci
 
   ↓ provider.send_transaction(request).await? (or provider.fill(request).await? to stop before the send)
 
-build::fill(request, chain_context, prover)   // refuse without_fee on register_dust and sponsor,
-                                     // and a TTL on sponsor; then node queries for the network,
-                                     // the ledger parameters and the best block's time
+build::fill(request, chain_context, prover)   // refuse a transfer with no payment, without_fee on
+                                     // register_dust and sponsor, and a TTL on sponsor; then node
+                                     // queries for the network, the ledger parameters and the
+                                     // best block's time
   ↓
 MidnightWallet::fund_transaction(chain, filled)   // the wallet's sync, then one hold of the wallet
   funding (the funding view, with the wallet's Dust time; evicts expired pending)
   TransferBuilder::prepare(request), or for a sponsor balance_external with Cover::Fee
-    └─ select inputs from the funding view
+    └─ select inputs from the funding view, per token for the sum of its payments
     └─ a placeholder signature for each unshielded input and Dust registration
     └─ balance Dust fees (speculative_spend loop, mock proofs only)
     └─ prepare_no_validate

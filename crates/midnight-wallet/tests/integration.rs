@@ -7,7 +7,7 @@
 //!   MIDNIGHT_NODE_URL=ws://127.0.0.1:9944 MIDNIGHT_INDEXER_URL=http://127.0.0.1:8088 \
 //!     cargo test -p midnight-wallet --test integration -- --show-output
 
-use midnight_provider::{MidnightProvider, TransactionRequest};
+use midnight_provider::{MidnightProvider, Payment, TransactionRequest};
 use midnight_wallet::{Seed, Wallet};
 
 const DEFAULT_SHIELDED_TOKEN: midnight_wallet::ShieldedTokenType =
@@ -106,7 +106,11 @@ async fn build_shielded_transfer_arbitrary_token_id() {
     );
 
     let tx_bytes = provider
-        .fill(TransactionRequest::shielded(coin.token_type, 1, recipient))
+        .fill(TransactionRequest::transfer([Payment::Shielded {
+            token: coin.token_type,
+            amount: 1,
+            to: recipient,
+        }]))
         .await
         .expect("shielded transfer of arbitrary token id should build (proofs + serialize)")
         .into_bytes();
@@ -159,11 +163,11 @@ async fn shielded_transfer_pays_the_recipient_the_requested_amount() {
         .collect();
 
     let pending = provider
-        .send_transaction(TransactionRequest::shielded(
-            DEFAULT_SHIELDED_TOKEN,
-            AMOUNT,
-            recipient,
-        ))
+        .send_transaction(TransactionRequest::transfer([Payment::Shielded {
+            token: DEFAULT_SHIELDED_TOKEN,
+            amount: AMOUNT,
+            to: recipient,
+        }]))
         .await
         .expect("shielded transfer should build + submit");
     pending.get_receipt().await.expect("get_receipt");
@@ -258,11 +262,11 @@ async fn shielded_transfer_spans_multiple_coins() {
     // One more than the biggest coin: satisfiable only by combining coins.
     let amount = largest + 1;
     let tx_bytes = provider
-        .fill(TransactionRequest::shielded(
-            DEFAULT_SHIELDED_TOKEN,
+        .fill(TransactionRequest::transfer([Payment::Shielded {
+            token: DEFAULT_SHIELDED_TOKEN,
             amount,
-            recipient,
-        ))
+            to: recipient,
+        }]))
         .await
         .unwrap_or_else(|e| {
             panic!(

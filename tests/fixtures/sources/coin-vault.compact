@@ -6,6 +6,6 @@ import CompactStandardLibrary;
 
 export ledger vault: QualifiedShieldedCoinInfo;
 
-constructor(coin: ShieldedCoinInfo) {
-  vault.writeCoin(disclose(coin), right<ZswapCoinPublicKey, ContractAddress>(kernel.self()));
+constructor(coin: ShieldedCoinInfo, owner: ContractAddress) {
+  vault.writeCoin(disclose(coin), right<ZswapCoinPublicKey, ContractAddress>(disclose(owner)));
 }

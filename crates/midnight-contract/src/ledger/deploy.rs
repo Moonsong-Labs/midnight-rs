@@ -12,8 +12,6 @@ use midnight_types::MidnightWallet;
 use midnight_types::build::ContractPart;
 use midnight_types::convert::{IntoLedger, IntoSdk};
 
-use super::call::INTENT_SEGMENT;
-
 use crate::ShieldedOffer;
 use crate::deploy::DeployResult;
 use crate::error::ContractError;
@@ -60,6 +58,10 @@ pub(crate) async fn deploy_funded<W: MidnightWallet>(
         transaction,
     })
 }
+
+/// The segment of the intent that a deploy or a maintenance update adds.
+pub(super) const INTENT_SEGMENT: midnight_helpers::SegmentId =
+    midnight_helpers::Segment::Fallible as midnight_helpers::SegmentId;
 
 /// `tx_info` with one intent, at [`INTENT_SEGMENT`], that holds `action`
 /// alone.

@@ -134,7 +134,7 @@ Addresses are deterministic per `(seed, network)` and include the network suffix
 let network: Network = env::var("MIDNIGHT_NETWORK")?.parse()?;
 ```
 
-The parse gives the variant of a known name (`Network::Preprod`, `Network::Mainnet` and the others), and `Network::Other` for any other valid name, for example the name of a custom devnet. A valid name has 1 to 68 characters, each a lowercase ASCII letter, a digit, `-` or `_`. Such a name is safe in an address prefix and in the storage path. The parse refuses any other name with `InvalidNetworkName`.
+The parse gives the variant of a known name (`Network::Preprod`, `Network::Mainnet` and the others), and `Network::Other` for any other valid name, for example the name of a custom devnet. A valid name has 1 to 68 characters, each a lowercase ASCII letter, a digit or `-`. Such a name is safe in an address prefix and in the storage path. A name has no `_`, because `_` separates the segments of the address prefix, and other wallets read the network from the third segment. The parse refuses any other name with `InvalidNetworkName`.
 
 `Network::Mainnet` produces bech32 HRPs without a `_<name>` suffix (`mn_addr1...`, `mn_shield-addr1...`, `mn_dust1...`), matching the upstream convention; all other variants get the suffix.
 
@@ -242,7 +242,11 @@ use std::time::Duration;
 wallet.sync(&*provider).await?;
 let before = wallet.balance().await.shielded_value(token);
 provider
-    .send_transaction(TransactionRequest::shielded(token, amount, recipient))
+    .send_transaction(TransactionRequest::transfer([Payment::Shielded {
+        token,
+        amount,
+        to: recipient,
+    }]))
     .await?
     .get_receipt()
     .await?;
@@ -385,30 +389,46 @@ The cold wallet gets no Dust of its own. Its registrations still pay their own f
 
 ## Transfers
 
-Two flavors, same shape. A `TransactionRequest` names the transfer, and `send_transaction` fills, funds, proves, signs and sends it in one step:
+`TransactionRequest::transfer` names a list of payments. Each payment is a `Payment::Unshielded` or a `Payment::Shielded`: an amount of a token to one recipient. `send_transaction` fills, funds, proves, signs and sends the transfer in one step:
 
 ```rust
 use midnight_core::NIGHT;
-use midnight_core::provider::TransactionRequest;
+use midnight_core::provider::{Payment, TransactionRequest};
 use midnight_core::wallet::parse_unshielded_recipient;
 
 let recipient = parse_unshielded_recipient(&recipient_address, &network)?;
 let pending = provider
-    .send_transaction(TransactionRequest::unshielded(NIGHT, amount_in_star, recipient))
+    .send_transaction(TransactionRequest::transfer([Payment::Unshielded {
+        token: NIGHT,
+        amount: amount_in_star,
+        to: recipient,
+    }]))
     .await?;
 pending.get_receipt().await?;
 ```
 
+One transfer can pay several recipients, in several tokens of both kinds:
+
 ```rust
 use midnight_core::wallet::parse_shielded_recipient;
 
-let recipient = parse_shielded_recipient(&recipient_shielded_address, &network)?;
+let alice = parse_shielded_recipient(&alice_shielded_address, &network)?;
+let bob = parse_shielded_recipient(&bob_shielded_address, &network)?;
+let carol = parse_unshielded_recipient(&carol_address, &network)?;
 let pending = provider
-    .send_transaction(TransactionRequest::shielded(token_type, amount, recipient))
+    .send_transaction(TransactionRequest::transfer([
+        Payment::Shielded { token: token_type, amount: 10, to: alice },
+        Payment::Shielded { token: token_type, amount: 20, to: bob },
+        Payment::Unshielded { token: NIGHT, amount: amount_in_star, to: carol },
+    ]))
     .await?;
 ```
 
-`recipient` is typed: an `UnshieldedRecipient`, the user address that an `mn_addr_*` address carries, or a `ShieldedRecipient`, the two public keys that an `mn_shield-addr_*` address carries. `parse_unshielded_recipient` and `parse_shielded_recipient` read one from an address string and check its network against `network`, the wallet's network (`wallet.network()`). A parse refuses an address of another network with `WalletError::AddressNetworkMismatch`, and a string that is not such an address with `WalletError::InvalidAddress`. The parse runs before the transfer, so a bad address costs no resync. To pay a wallet of your own, use `wallet.unshielded_recipient()` and `wallet.shielded_recipient()`, or the same methods of its `Seed`. `TransactionRequest::shielded` accepts any `ShieldedTokenType`; only `register_dust` is intrinsically NIGHT-specific. See [`tokens.md`](tokens.md) for the asset/ledger model. `send_transaction`:
+The shielded payments go in one Zswap offer, and the unshielded payments go in one unshielded offer in the intent at segment 1. The transaction pays one Dust fee. For each token, the wallet selects inputs that cover the sum of that token's payments, and returns one change output for the token. `TransactionRequest::transfer` takes the payments as an iterator, so a list of any length works. The fill refuses an empty list with `WalletError::Transfer`.
+
+When an unshielded payment pays NIGHT, the unshielded offer goes in the fallible part of the transaction, as the TypeScript wallet SDK sends it. If that part fails, for example because another transaction spent one of its UTXOs first, the chain still applies the shielded payments and the fee, and drops every unshielded payment. `get_receipt` then fails with `NotApplied::PartialSuccess`. To retry, send only the unshielded payments again. A send of the whole list pays the shielded recipients twice.
+
+Each recipient is typed: an `UnshieldedRecipient`, the user address that an `mn_addr_*` address carries, or a `ShieldedRecipient`, the two public keys that an `mn_shield-addr_*` address carries. `parse_unshielded_recipient` and `parse_shielded_recipient` read one from an address string and check its network against `network`, the wallet's network (`wallet.network()`). A parse refuses an address of another network with `WalletError::AddressNetworkMismatch`, and a string that is not such an address with `WalletError::InvalidAddress`. The parse runs before the transfer, so a bad address costs no resync. To pay a wallet of your own, use `wallet.unshielded_recipient()` and `wallet.shielded_recipient()`, or the same methods of its `Seed`. A payment takes any `ShieldedTokenType` or `UnshieldedTokenType`; only `register_dust` is intrinsically NIGHT-specific. See [`tokens.md`](tokens.md) for the asset/ledger model. `send_transaction`:
 
 1. Fills the transaction context from node queries: the node's network and ledger parameters, and the time of its best block.
 2. Hands it to the wallet's `fund_transaction`, which resyncs, then takes a write lock on the wallet, selects inputs from its local UTXO set, balances the Dust fee with a `speculative_spend` loop over mock proofs, and reserves the selected inputs so the next concurrent build can't re-pick the same coins.
@@ -421,27 +441,39 @@ Each intent of the transaction carries a TTL. The chain does not apply a transac
 ```rust
 use std::time::Duration;
 
-let request = TransactionRequest::unshielded(NIGHT, amount_in_star, recipient)
-    .with_ttl(Duration::from_secs(300));
+let request = TransactionRequest::transfer([Payment::Unshielded {
+    token: NIGHT,
+    amount: amount_in_star,
+    to: recipient,
+}])
+.with_ttl(Duration::from_secs(300));
 let pending = provider.send_transaction(request).await?;
 ```
 
-The TTL counts in whole seconds. A TTL under one second or longer than `global_ttl` fails the fill with `WalletError::TtlOutOfRange`, before it spends or proves anything. A fee-less shielded transfer (`without_fee`) and a shielded swap half are Zswap offers with no intent, so they cannot carry a TTL, and their fill fails with `WalletError::TtlWithoutIntent`. A sponsor keeps the TTL of the transaction that it pays for, so its fill refuses a TTL with `WalletError::Transfer`.
+The TTL counts in whole seconds. A TTL under one second or longer than `global_ttl` fails the fill with `WalletError::TtlOutOfRange`, before it spends or proves anything. A fee-less transfer (`without_fee`) with no unshielded payment and a shielded swap half are Zswap offers with no intent, so they cannot carry a TTL, and their fill fails with `WalletError::TtlWithoutIntent`. A sponsor keeps the TTL of the transaction that it pays for, so its fill refuses a TTL with `WalletError::Transfer`.
 
 The wallet draws the coins and UTXOs of a transfer largest first, which spends the fewest inputs. To spend small coins first, for example to consolidate them, call `.with_coin_selection(CoinSelection::SmallestFirst)` on the request. Its rustdoc gives the cost of that order and the requests that read it:
 
 ```rust
 use midnight_core::provider::CoinSelection;
 
-let request = TransactionRequest::shielded(token_type, amount, recipient)
-    .with_coin_selection(CoinSelection::SmallestFirst);
+let request = TransactionRequest::transfer([Payment::Shielded {
+    token: token_type,
+    amount,
+    to: recipient,
+}])
+.with_coin_selection(CoinSelection::SmallestFirst);
 ```
 
 To fill the transaction without a send, call `fill` in place of `send_transaction`. It returns the signed `TxEnvelope`, which carries the reservation of its inputs:
 
 ```rust
 let envelope = provider
-    .fill(TransactionRequest::shielded(token_type, amount, recipient))
+    .fill(TransactionRequest::transfer([Payment::Shielded {
+        token: token_type,
+        amount,
+        to: recipient,
+    }]))
     .await?;
 let pending = provider.send_tx_envelope(envelope).await?;
 ```
@@ -546,8 +578,7 @@ provider.with_wallet(&wallet)         or an Arc<Wallet>; provider.wallet() gives
       sync.wait_until(done)              wait until done holds for the balance (at the call and after each pass)
   wallet.watch_for_coins(coins, &provider)   claim coins with no usable ciphertext: register, then replay
   provider.send_transaction(request).await        fills, funds, proves, signs + sends → PendingTx
-      TransactionRequest::unshielded(...)         an unshielded transfer
-      TransactionRequest::shielded(...)           a shielded transfer
+      TransactionRequest::transfer(payments)      a transfer of shielded and unshielded payments
       TransactionRequest::register_dust()         registers one tNIGHT UTXO, self-funded
       TransactionRequest::register_dust_to(key)   the Dust goes to another wallet's Dust address
        │  provider.fill(request).await → TxEnvelope (no send)

@@ -48,11 +48,7 @@ pub struct Block {
     pub hash: String,
     pub height: i64,
     #[serde(default)]
-    pub protocol_version: Option<i64>,
-    #[serde(default)]
     pub timestamp: Option<i64>,
-    #[serde(default)]
-    pub author: Option<String>,
     #[serde(default)]
     pub ledger_parameters: Option<String>,
 }
