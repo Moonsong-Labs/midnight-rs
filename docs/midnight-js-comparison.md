@@ -76,7 +76,7 @@ Each step is a separate provider, so you can plug in a remote prover, a browser 
 ### midnight-rs: combined `fill` then `send`
 
 ```
-provider.fill(TransactionRequest::unshielded(...)).await
+provider.fill(TransactionRequest::transfer([...])).await
     │
     └─ internally:
        1. fill: the network, the ledger parameters and the TTL from node queries
@@ -127,13 +127,16 @@ One subtlety that shapes both SDKs: a bare proven *offer* cannot be merged, only
 
 **midnight-rs:** the same work is split across two calls, matching the two roles:
 
-- [`TransactionRequest::without_fee`](../crates/midnight-types/src/request.rs), the Party-1 side. A request with the fee turned off fills a proven, token-balanced transaction that pays no Dust. Dust is the general fee token, so `without_fee` is not shielded-specific: it applies to a shielded or an unshielded transfer, and a generated contract-call builder has its own `.without_fee()`. The result is a `TxEnvelope` that a send refuses (it is not valid alone); hand its bytes (`into_bytes`) to the payer. A contract call's `.without_fee()` refuses a call whose witnesses change the private state, with `ContractError::UnrecordedPrivateState`, because it records no snapshot. midnight-js returns the next private state from a build-only call (`createUnprovenCallTx` gives `private.nextPrivateState`). midnight-rs has no build-only stage for a call (see [Open gaps](#open-gaps)).
+- [`TransactionRequest::without_fee`](../crates/midnight-types/src/request.rs), the Party-1 side. A request with the fee turned off fills a proven, token-balanced transaction that pays no Dust. Dust is the general fee token, so `without_fee` is not shielded-specific: it applies to a transfer of shielded or unshielded payments, and a generated contract-call builder has its own `.without_fee()`. The result is a `TxEnvelope` that a send refuses (it is not valid alone); hand its bytes (`into_bytes`) to the payer. A contract call's `.without_fee()` refuses a call whose witnesses change the private state, with `ContractError::UnrecordedPrivateState`, because it records no snapshot. midnight-js returns the next private state from a build-only call (`createUnprovenCallTx` gives `private.nextPrivateState`). midnight-rs has no build-only stage for a call (see [Open gaps](#open-gaps)).
 - [`TransactionRequest::sponsor(bytes)`](../crates/midnight-types/src/request.rs), the Party-2 (payer) side. Takes the other party's proven, fee-less transaction and pays its Dust fees from *this* wallet. `send_transaction` sends the completed transaction. It hands the Dust back when the node never gets it, when the node rejects it, or when the chain applies no part of it. The fill draws Dust for the fee estimate and prices each round with a mock proof, until the Dust covers the (growing) fee. It then proves the fee intent once and merges it in. It is the same balancing loop a transfer runs, but against a finished external transaction and leaving its proofs untouched.
 
 ```rust,ignore
 // Party 1 (owns the coin, pays nothing): a fee-less transaction.
 let partial = alice
-    .fill(TransactionRequest::shielded(token, 5, alice_recipient).without_fee())
+    .fill(
+        TransactionRequest::transfer([Payment::Shielded { token, amount: 5, to: alice_recipient }])
+            .without_fee(),
+    )
     .await?
     .into_bytes();
 // Party 2 (pays all the fees):
@@ -176,7 +179,7 @@ A Midnight transaction has **two phases** that execute in order. midnight-js's g
 
 **Fallible phase.** Runs second. Covers contract calls, verifier-key updates, and other state mutations that the chain wants to record even on failure. If the fallible phase fails, the transaction **is included in a block** but its `TransactionResult` is `PartialSuccess` (or `Failure`) rather than `SucceedEntirely`. Fees are still paid; the partial mutation is **not** applied.
 
-midnight-rs and the wallet SDK that midnight-js uses both put a NIGHT transfer in the fallible unshielded offer. The time to dismiss counts the application of the guaranteed unshielded offer, and there each NIGHT input and output updates the Dust generation tree. So a guaranteed transfer of a few NIGHT UTXOs is refused. When the fallible offer of a NIGHT transfer fails, the transaction still pays the fee and drops the payment. A transfer of any other token stays in the guaranteed unshielded offer.
+midnight-rs and the wallet SDK that midnight-js uses both put a NIGHT transfer in the fallible unshielded offer. The time to dismiss counts the application of the guaranteed unshielded offer, and there each NIGHT input and output updates the Dust generation tree. So a guaranteed transfer of a few NIGHT UTXOs is refused. When the fallible offer of a transfer that pays NIGHT fails, the transaction still pays the fee and the shielded payments, and drops every unshielded payment. A transfer with no NIGHT payment keeps its unshielded offer guaranteed.
 
 Practical consequences for SDK callers:
 
@@ -189,7 +192,11 @@ Practical consequences for SDK callers:
 
 ```rust,ignore
 let pending = provider
-    .send_transaction(TransactionRequest::unshielded(NIGHT, 100, recipient))
+    .send_transaction(TransactionRequest::transfer([Payment::Unshielded {
+        token: NIGHT,
+        amount: 100,
+        to: recipient,
+    }]))
     .await?;
 pending.get_receipt().await?;
 ```
@@ -208,7 +215,7 @@ match pending.get_receipt().await {
 }
 ```
 
-What the events do not carry is which segment failed. Every transaction the SDK builds holds one fallible segment that can fail, so `PartialSuccess` is unambiguous there. A call, or a deploy with a shielded offer, pays its Dust fee in an intent of its own, at segment `0xFEED` or at the first free segment above it. A NIGHT transfer, a Dust registration, a deploy without a shielded offer or a maintenance update carries its Dust fee in its intent at segment 1. That intent also holds the unshielded payment, the registration or the contract action. A shielded transfer has no other intent, so its segment-1 intent holds the Dust actions alone. The ledger applies all Dust spends and registrations in the guaranteed phase, before any fallible segment, so they cannot fail with the fallible part. A merged multi-party transaction (`merge_transactions`, two `shielded_swap` halves) holds several fallible segments, and the SDK does not report which of them failed.
+What the events do not carry is which segment failed. Every transaction the SDK builds holds one fallible segment that can fail, so `PartialSuccess` is unambiguous there. A call, or a deploy with a shielded offer, pays its Dust fee in an intent of its own, at segment `0xFEED` or at the first free segment above it. A transfer with an unshielded payment, a Dust registration, a deploy without a shielded offer or a maintenance update carries its Dust fee in its intent at segment 1. That intent also holds the unshielded payments, the registration or the contract action. A transfer with no unshielded payment has no other intent, so its segment-1 intent holds the Dust actions alone. For a transfer that pays NIGHT, `PartialSuccess` means that its unshielded payments failed and its shielded payments applied. The ledger applies all Dust spends and registrations in the guaranteed phase, before any fallible segment, so they cannot fail with the fallible part. A merged multi-party transaction (`merge_transactions`, two `shielded_swap` halves) holds several fallible segments, and the SDK does not report which of them failed.
 
 When `get_receipt` fails with no verdict, the error is `ProviderError::Submission` carrying a typed [`SubmitError`](../crates/midnight-provider/src/submit.rs) instead of a string to parse. The variants encode the retry semantics: `Invalid` is a definitive node rejection (safe to rebuild and resubmit), and `Dropped` and `NodeError` are not (the tx may still be re-included; resubmitting the same inputs risks a double spend). `WatchStream` means that the watch subscription itself broke while the fate of the tx stayed unknown. `VerdictFetch` means that the tx is in a block, but the SDK could not read its outcome events.
 
@@ -291,7 +298,7 @@ midnight-rs: exposed via `Contract::maintenance()` on a contract handle, which r
 
 Some contracts use witnesses that are themselves stateful (counters, secret balances, etc.). midnight-js stores a private state through `PrivateStateProvider`, under the contract address and a `privateStateId` that the app chooses. It stores the signing key of the contract under the contract address. The `level-private-state-provider` package backs this with LevelDB, encrypts the private state at rest with a password from `privateStoragePasswordProvider`, and supports encrypted export / import.
 
-midnight-rs: the `midnight-private-state` crate has a `PrivateStateProvider` trait plus a filesystem default (`FsPrivateStateProvider`) that stores opaque per-contract private-state blobs and signing keys, with password-encrypted (Argon2id + AES-256-GCM) export/import. Unlike midnight-js, it stores the private state in plaintext at rest, and only the export is encrypted. Attach it with `MidnightProvider::with_private_state(...)`. See [`private-state.md`](./private-state.md).
+midnight-rs: the `midnight-private-state` crate has a `PrivateStateProvider` trait plus a filesystem default (`FsPrivateStateProvider`) that stores opaque per-contract private-state blobs, with password-encrypted (Argon2id + AES-256-GCM) export/import. It has no slot for a contract's signing key: contract maintenance signs with a key that the caller holds (see [`contract-maintenance-governance.md`](./contract-maintenance-governance.md)). Unlike midnight-js, it stores the private state in plaintext at rest, and only the export is encrypted. Attach it with `MidnightProvider::with_private_state(...)`. See [`private-state.md`](./private-state.md).
 
 Each change to a journal holds an exclusive lock on `<root>/journal.lock`, so several stores and several processes can share one root (see [the filesystem default](./private-state.md#filesystem-default-fsprivatestateprovider)). The midnight-js LevelDB store runs the operations on one database in call order within a process, and LevelDB refuses a second Node process.
 
@@ -329,7 +336,7 @@ This section lists what a program can do with the JavaScript tooling and cannot 
 
 #### Contracts
 
-- **Artifacts of compactc 0.37.** midnight-js 6.0.0 runs the JavaScript that compactc 0.37 writes, on compact-runtime 0.22. midnight-rs reads the analyzed IR that only a [fork of the compiler](../README.md#compile-a-contract) at 0.36.1 writes. `contract!` refuses an artifact of another compiler line. compact-runtime 0.22 also refuses the code of compactc 0.36. *Waits on:* an upstream change (a release compiler that writes the analyzed IR), or an open design decision to move the fork to 0.37.
+- **Artifacts of the release compiler.** midnight-rs reads the analyzed IR that only a [fork of the compiler](../README.md#compile-a-contract) at 0.37 writes, and `contract!` refuses an artifact of another compiler line. For every midnight-rs source that both accept, the fork writes the same ZKIR and contract JavaScript as upstream compactc 0.37. *Waits on:* an upstream change (a release compiler that writes the analyzed IR).
 - **Cross-contract calls.** midnight-js runs a circuit that calls another contract: `Ledger9CrossContractConfig` and the `contractModuleProvider` resolve each callee to its compiled module. midnight-rs generates bindings for such a circuit, but the interpreter refuses the call with `InterpreterError::Unsupported`. *Waits on:* an open design decision.
 - **Some ledger and data types.** midnight-js runs any contract that the compiler accepts. `contract!` refuses a ledger `Map` whose values are Counters, Sets, Lists or Merkle trees, and a `Uint` wider than 128 bits. *Waits on:* implementation work only.
 - **One generic struct at two types.** `contract!` refuses a contract that uses one generic struct at two types, such as `Pair<Field>` and `Pair<Bytes<32>>`. The analyzed IR names a struct without its type arguments. *Waits on:* implementation work in the compiler fork, which must write the type arguments.
@@ -342,7 +349,6 @@ This section lists what a program can do with the JavaScript tooling and cannot 
 
 - **Calls and deploys that are built but not proven.** midnight-js `createUnprovenCallTx` and `createUnprovenDeployTx` return the unproven transaction with its private state and its new coins, and store nothing. The wallet SDK gives the fee of a transaction before the submit, and proves an unproven transaction that the caller holds. midnight-rs proves inside `fill`, and gives no fee quote. A call's `.without_fee()` gives proven bytes, but refuses a call that changes the private state. *Waits on:* an open design decision on a build-only stage for calls and deploys.
 - **Several calls of one contract in one transaction.** midnight-js `withContractScopedTransaction` runs several calls of one contract in order, each on the state that the call before it left, and sends them as one transaction. midnight-rs gives each call a segment of its own, so calls built apart merge (see [Merging proven transactions](#merging-proven-transactions)). Each of those calls runs on the contract state from before the merge, so the calls of one contract cannot build on each other. *Waits on:* implementation work.
-- **Several recipients in one transfer.** The wallet SDK's `transferTransaction` pays a list of shielded and unshielded outputs. A `TransactionRequest` pays one recipient. *Waits on:* an open design decision on the shape of the request.
 - **Token deficits of a foreign transaction, and swaps with unshielded legs.** `balanceTx` covers the token deficits of a transaction that another party built, and `initSwap` takes unshielded legs. `TransactionRequest::sponsor` pays the Dust fee only, and `shielded_swap` takes shielded tokens only (see [the remaining gap](#balancing-someone-elses-transaction-one-party-pays-the-fees)). *Waits on:* an open design decision on how a payer states the terms that it agreed to. Tracked in [#401](https://github.com/Moonsong-Labs/midnight-rs/issues/401).
 - **A ledger check of a call before its proof.** midnight-js 6.0.0 checks with the ledger that a call transaction is well formed before the proof. midnight-rs builds the outputs of a call from the claims of the local run, and does not run that check. *Waits on:* a consumer.
 - **The verdict of a transaction that the process does not track.** midnight-js `watchForTxData` finds any transaction on the indexer. midnight-rs gets a verdict only through the `PendingTx` of the send. After a restart or a dropped handle, the SDK cannot tell whether the transaction landed. *Waits on:* a consumer of the node read of block bodies and events that it needs. Tracked in [#398](https://github.com/Moonsong-Labs/midnight-rs/issues/398).
@@ -395,4 +401,4 @@ This section lists what a program can do with the JavaScript tooling and cannot 
 - **midnight-js** — browser dApps, Node.js services, anywhere you want to plug a browser wallet, swap a remote prover, or fetch keys over HTTP. The provider split makes this natural.
 - **midnight-rs** — Rust services and CLIs, embedded / signing-server use cases, anywhere a typed `?`-everywhere experience matters more than runtime swappability.
 
-The two SDKs target the same chain, but they do not read the same compiler output. midnight-js 6.0.0 runs the output of compactc 0.37, and midnight-rs reads the analyzed IR of a [forked Compact compiler](../README.md#compile-a-contract) at 0.36.1. The two compilers can give other verifier keys to some circuits of one source. Where the keys differ, `findDeployedContract` refuses a contract that midnight-rs deployed. Before the proof, midnight-rs refuses a call to a contract that midnight-js deployed. midnight-rs also refuses a circuit that calls another contract (see [Open gaps](#open-gaps)).
+The two SDKs target the same chain and read the output of the same compiler line. midnight-js 6.0.0 runs the output of compactc 0.37, and midnight-rs reads the analyzed IR of a [forked Compact compiler](../README.md#compile-a-contract) at 0.37. For every midnight-rs source that both compilers accept, the fork writes the same ZKIR and contract JavaScript as upstream compactc 0.37. midnight-rs refuses a circuit that calls another contract (see [Open gaps](#open-gaps)).

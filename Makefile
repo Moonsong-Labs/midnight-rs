@@ -11,9 +11,14 @@ CARGO ?= cargo
 # build of the fork.
 #
 # After a change of COMPACT_REV:
-# 1. Run `make vendor-compact-runtime`. Then run
-#    `npm install ./ts-driver/vendor/compact-runtime.tgz` in tests/conformance,
-#    because a plain `npm install` keeps the lockfile entry of the old tarball.
+# 1. Find the upstream compiler tag that the fork commit builds on. Check that
+#    `git diff <tag> COMPACT_REV -- runtime` is empty. Pin
+#    @midnight-ntwrk/compact-runtime in tests/conformance/package.json to the
+#    version in runtime/package.json at that tag. Then run
+#    `npm install --package-lock-only` in tests/conformance. A release
+#    candidate tag names an -rc version, which upstream also publishes. If the
+#    diff is not empty, or npm has no release of that version yet, keep the
+#    old COMPACT_REV: the driver runs only a published runtime.
 # 2. Run `make goldens`, and fix any API drift in
 #    tests/conformance/ts-driver/driver.mjs. The fixtures, the contracts and the
 #    goldens carry COMPACT_REV in their fingerprints, so each target that needs
@@ -52,7 +57,8 @@ INDEXER_URL    := http://127.0.0.1:8088
 INDEXER_GQL    := $(INDEXER_URL)/api/v3/graphql
 PROOF_SERVER_URL := http://127.0.0.1:6300
 
-# The examples that `make examples` runs against the devnet.
+# The examples that CI builds with `make build-examples` and runs against the
+# devnet with `make examples`, in this order.
 EXAMPLES  := counter private-state contract-maintenance shielded-transfer combine-and-sponsor shielded-swap
 CONTRACTS := call-context counter events owned-counter receive-shielded secret-counter shielded-mint unshielded-payout
 # The fingerprint of contract $$c: its source under the compiler at COMPACT_REV.
@@ -76,16 +82,8 @@ PARSER_FIXTURE_DIR := crates/compact/analyzed-ir/tests/fixtures
 # `contract/index.js` against the canonical @midnight-ntwrk/compact-runtime.
 CONFORMANCE_FIXTURES := bboard containers curve25519 defaults events indexing inner keccak \
                         kernel loops nested ops peers scopes secp256k1 secp256r1 sha512 shadowing \
-                        slices structs tiny trees vectors
+                        slices structs tiny trees vectors wide_uint
 CONFORMANCE_DIR := tests/conformance
-# The runtime tarball the driver installs, which `vendor-compact-runtime` builds
-# from COMPACT_REV, and the file that names the revision it came from. The name
-# carries no version, so package.json never moves with the runtime.
-COMPACT_RUNTIME_TGZ := ts-driver/vendor/compact-runtime.tgz
-COMPACT_RUNTIME_REV := ts-driver/vendor/compact-runtime.rev
-# The fork sources that the runtime build reads: export-version.ss imports the
-# compiler's (field) library.
-COMPACT_RUNTIME_SRC := runtime compiler/json.ss compiler/utils.ss compiler/field.ss third_party/compiler/state-case.ss
 # The source file of the interpreter's native check, which holds COMPACT_NATIVES.
 NATIVES_TEST := crates/compact/interpreter/src/lib.rs
 
@@ -98,18 +96,17 @@ FIXTURES := $(foreach f,$(CONFORMANCE_FIXTURES),$(CONFORMANCE_DIR)/fixtures/$(f)
             $(foreach f,$(PARSER_FIXTURES),$(PARSER_FIXTURE_DIR)/$(f):$(PARSER_FIXTURE_DIR)/$(f)/$(f).compact)
 # The fingerprint of the fixture $$src, as CONTRACT_CKSUM is for a contract.
 FIXTURE_CKSUM = { echo $(COMPACT_REV); cat "$$src"; } | cksum
-# The fingerprint of the goldens: what the driver reads, under the compiler and
-# the runtime at COMPACT_REV. Make sorts the file list, so it is the same on
-# Linux and macOS.
+# The fingerprint of the goldens: what the driver reads, under the compiler at
+# COMPACT_REV and the runtime release that package-lock.json pins. Make sorts
+# the file list, so it is the same on Linux and macOS.
 GOLDENS_CKSUM = { echo $(COMPACT_REV); \
 	cat $(sort $(wildcard $(CONFORMANCE_DIR)/fixtures/*/*.compact $(CONFORMANCE_DIR)/cases/*/*.json)) \
 		$(CONFORMANCE_DIR)/ts-driver/driver.mjs $(CONFORMANCE_DIR)/package-lock.json; } | cksum
 
-.PHONY: help fmt fmt-check clippy doc check test build audit ci \
+.PHONY: help fmt fmt-check clippy doc check test build build-examples audit ci \
         dev-up dev-wait proof-server-wait dev-settle dev-down dev-status dev-logs \
         test-e2e test-e2e-node-restart examples e2e run-wallet-sync \
-        contracts compile-contracts fixtures goldens conformance \
-        vendor-compact-runtime check-natives
+        contracts compile-contracts fixtures goldens conformance check-natives
 
 help:
 	@echo "midnight-rs make targets:"
@@ -123,6 +120,7 @@ help:
 	@echo "    check         cargo check --workspace"
 	@echo "    test          cargo test --workspace"
 	@echo "    build         cargo build --workspace"
+	@echo "    build-examples  cargo build of $(EXAMPLES)"
 	@echo "    audit         cargo audit (fails on vulnerabilities; warnings allowed)"
 	@echo "    ci            fmt-check + clippy + doc + test + audit (the CI gates)"
 	@echo ""
@@ -146,7 +144,6 @@ help:
 	@echo "    fixtures            compile each test and conformance fixture whose output is missing or stale (needs Docker)"
 	@echo "    goldens             write the conformance goldens with the TS driver when stale (needs Node)"
 	@echo "    conformance         run the interpreter-vs-TS-runtime conformance gate"
-	@echo "    vendor-compact-runtime  build the driver's compact-runtime at COMPACT_REV (needs curl, Docker and Node)"
 	@echo "    check-natives       check the interpreter's native list against the compiler at COMPACT_REV (needs curl)"
 
 # ============================================================
@@ -177,6 +174,9 @@ test: contracts fixtures goldens
 
 build: contracts fixtures
 	$(CARGO) build --workspace
+
+build-examples: contracts
+	$(CARGO) build $(foreach ex,$(EXAMPLES),-p example-$(ex))
 
 # cargo audit checks the lockfile against the RustSec advisory database.
 # Exit code 0 means no vulnerabilities; the "unmaintained" warnings on
@@ -318,8 +318,7 @@ run-%: contracts
 examples: contracts
 	@for ex in $(EXAMPLES); do \
 		echo "=== example-$$ex ==="; \
-		$(MAKE) --no-print-directory dev-settle || exit 1; \
-		$(CARGO) run -p example-$$ex || exit 1; \
+		$(MAKE) --no-print-directory dev-settle run-$$ex || exit 1; \
 	done
 
 e2e: contracts dev-up
@@ -391,38 +390,6 @@ fixtures:
 		$(FIXTURE_CKSUM) > "$$dir/compiler/source.cksum"; \
 	done
 
-# Rebuild the runtime tarball the driver installs, from the runtime sources of
-# the fork at COMPACT_REV (needs curl, Docker and Node). The runtime that this
-# compactc targets is not published to npm. Its build writes src/version.ts
-# with the Chez Scheme of the compactc image, then runs tsc. The packed
-# manifest drops the build scripts, because `npm pack` runs them, and sorts its
-# keys, the order of the tarball that package-lock.json pins.
-vendor-compact-runtime:
-	@set -e; \
-	work="$(CURDIR)/target/compact-runtime"; \
-	rm -rf "$$work"; \
-	mkdir -p "$$work/src" "$$work/pack"; \
-	curl -fsSL 'https://github.com/RomarQ/compact/archive/$(COMPACT_REV).tar.gz' \
-		| tar -xz -C "$$work/src" --strip-components=1 \
-			$(addprefix compact-$(COMPACT_REV)/,$(COMPACT_RUNTIME_SRC)); \
-	cd "$$work/src/runtime"; \
-	npm ci --ignore-scripts --no-audit --no-fund --silent; \
-	docker run --rm --user $$(id -u):$$(id -g) -v "$$work/src:/src" -w /src/runtime \
-		-e CHEZSCHEMELIBDIRS=../compiler:../third_party/compiler $(COMPACTC_IMAGE) \
-		'/nix/store/*-chez-scheme-*/bin/scheme --script export-version.ss'; \
-	./node_modules/.bin/tsc -b; \
-	cp -R dist package.json README.md "$$work/pack/"; \
-	cd "$$work/pack"; \
-	node -e 'const fs = require("fs"); const sort = (v) => Array.isArray(v) ? v.map(sort) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sort(v[k])])) : v; const j = sort(JSON.parse(fs.readFileSync("package.json"))); delete j.scripts; delete j.devDependencies; fs.writeFileSync("package.json", JSON.stringify(j, null, 2) + "\n")'; \
-	version="$$(node -p 'require("./package.json").version')"; \
-	packed="$$(npm pack --silent --pack-destination "$$work")"; \
-	dest="$(CURDIR)/$(CONFORMANCE_DIR)/$(COMPACT_RUNTIME_TGZ)"; \
-	mkdir -p "$$(dirname "$$dest")"; \
-	mv "$$work/$$packed" "$$dest"; \
-	rm -rf "$$work"; \
-	echo "$(COMPACT_REV)" > "$(CURDIR)/$(CONFORMANCE_DIR)/$(COMPACT_RUNTIME_REV)"; \
-	echo "OK: compact-runtime $$version vendored"
-
 # Run the conformance gate: the Rust IR interpreter against the goldens
 # emitted by the canonical TS runtime (already part of `make test`; this
 # target is the focused loop).
@@ -433,12 +400,12 @@ conformance: fixtures goldens
 # canonical @midnight-ntwrk/compact-runtime (needs Node 22+). The target skips
 # when every case has a golden and the goldens carry the fingerprint of what
 # the driver reads. A checkout can delete tracked goldens and leave the ignored
-# fingerprint behind, hence the first check. It builds the runtime tarball only
-# when the tarball is missing or comes from another COMPACT_REV.
-# NB: the generated contract/index.js and the vendored runtime are a matched
-# pair. compactc writes its own --runtime-version into every index.js, and the
-# runtime refuses a mismatched minor. So after a change of COMPACT_REV, follow
-# the steps above COMPACT_REV.
+# fingerprint behind, hence the first check.
+# NB: the generated contract/index.js and the runtime release that
+# tests/conformance/package.json pins are a matched pair. compactc writes its
+# own --runtime-version into every index.js, and the runtime refuses a
+# mismatched minor. So after a change of COMPACT_REV, follow the steps above
+# COMPACT_REV.
 goldens: fixtures
 	@missing=; \
 	for c in $(wildcard $(CONFORMANCE_DIR)/cases/*/*.json); do \
@@ -447,9 +414,6 @@ goldens: fixtures
 	[ -z "$$missing" ] \
 		&& [ "$$($(GOLDENS_CKSUM))" = "$$(cat $(CONFORMANCE_DIR)/expected/source.cksum 2>/dev/null)" ] \
 		&& exit 0; \
-	[ -f $(CONFORMANCE_DIR)/$(COMPACT_RUNTIME_TGZ) ] \
-		&& [ "$$(cat $(CONFORMANCE_DIR)/$(COMPACT_RUNTIME_REV) 2>/dev/null)" = "$(COMPACT_REV)" ] \
-		|| $(MAKE) --no-print-directory vendor-compact-runtime || exit 1; \
 	rm -rf $(CONFORMANCE_DIR)/expected; \
 	( cd $(CONFORMANCE_DIR) && npm ci --silent && node ts-driver/driver.mjs ) || exit 1; \
 	$(GOLDENS_CKSUM) > $(CONFORMANCE_DIR)/expected/source.cksum; \

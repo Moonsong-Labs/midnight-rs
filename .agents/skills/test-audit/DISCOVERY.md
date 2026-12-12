@@ -25,7 +25,7 @@ grep -n -- '---- .* stdout ----' "$log"
 
 The log describes the code at the run's `headSha`. Compare it with the commit your branch starts from (`git merge-base HEAD <remote>/main`). If they differ, say so in the report.
 
-The log shows only the output of the two E2E targets and the example steps. `make test` hides the output of a passing test. A skip in the unit jobs is therefore not visible in CI. To see one, run the test locally without its precondition: `cargo test -p <crate> --lib -- --show-output` for a unit test, or `cargo test -p <crate> --test <file> -- --show-output` for an integration test. For a devnet test with no route, the missing route is the finding.
+The log shows only the output of the two E2E targets and of `make examples`. `make test` hides the output of a passing test. A skip in the unit jobs is therefore not visible in CI. To see one, run the test locally without its precondition: `cargo test -p <crate> --lib -- --show-output` for a unit test, or `cargo test -p <crate> --test <file> -- --show-output` for an integration test. For a devnet test with no route, the missing route is the finding.
 
 ## Routes
 
@@ -45,7 +45,7 @@ grep -n -- '--ignored' Makefile .github/workflows/*.yml
 
 # Examples, and the examples that CI runs
 ls examples
-grep -o -E 'run-[a-z-]+' .github/workflows/ci.yml
+make -n examples | grep 'cargo run'
 
 # Doc tests that never run
 git grep -n -E '^[[:space:]]*(///|//!)[[:space:]]*```[a-z,_]*ignore' -- '*.rs'

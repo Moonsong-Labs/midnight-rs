@@ -33,7 +33,7 @@ use compact_runtime::{
 use compact_runtime::{
     ArithOp, ForeignField, bytes_aligned_value, default_value, element_atom_range, element_count,
     element_type_at, encode_typed, ir_length, layout_from_fields, merkle_leaf_hash, slice_atoms,
-    try_builtin_typed, value_to_fr, value_to_u128,
+    try_builtin_typed, value_to_biguint, value_to_fr, value_to_u128,
 };
 
 /// Everything a circuit body needs from its program.
@@ -555,23 +555,16 @@ fn const_index(expr: &ir::Expr) -> Option<usize> {
 
 /// A quoted literal's value.
 ///
-/// The literal carries no type: an integer is a field element, which is the
-/// widest numeric domain, unless it fits `u128`, which is the form the rest
-/// of the interpreter carries a small number in.
+/// An integer literal carries no type, so it stays a number, as in the TS
+/// runtime. Each consumer encodes it at the type it has there: a `Field`, or
+/// a `Uint` of any width.
 fn eval_literal(literal: &ir::Literal) -> Result<Value, InterpreterError> {
     match literal {
         ir::Literal::Bool(b) => Ok(Value::Bool(*b)),
-        ir::Literal::Int(n) => {
-            if let Ok(small) = u128::try_from(n) {
-                return Ok(Value::Integer(small));
-            }
-            use midnight_transient_crypto::curve::Fr;
-            let fr = n
-                .to_biguint()
-                .and_then(|n| Fr::from_le_bytes(&n.to_bytes_le()))
-                .ok_or_else(|| InterpreterError::TypeError(format!("invalid Field literal {n}")))?;
-            Ok(Value::AlignedValue(AlignedValue::from(fr)))
-        }
+        ir::Literal::Int(n) => n
+            .to_biguint()
+            .map(Value::from)
+            .ok_or_else(|| InterpreterError::TypeError(format!("negative integer literal {n}"))),
         ir::Literal::Bytes(bytes) => Ok(Value::AlignedValue(bytes_aligned_value(
             bytes.clone(),
             bytes.len(),
@@ -709,10 +702,10 @@ fn eval_expr(ctx: &mut ExecContext, expr: &ir::Expr) -> Result<Value, Interprete
         E::Eq { ty, left, right } => Ok(Value::Bool(eval_equal(ctx, ty, left, right)?)),
         E::Neq { ty, left, right } => Ok(Value::Bool(!eval_equal(ctx, ty, left, right)?)),
 
-        E::Lt { left, right, .. } => eval_compare(ctx, left, right, u128::lt),
-        E::Le { left, right, .. } => eval_compare(ctx, left, right, u128::le),
-        E::Gt { left, right, .. } => eval_compare(ctx, left, right, u128::gt),
-        E::Ge { left, right, .. } => eval_compare(ctx, left, right, u128::ge),
+        E::Lt { left, right, .. } => eval_compare(ctx, left, right, BigUint::lt),
+        E::Le { left, right, .. } => eval_compare(ctx, left, right, BigUint::le),
+        E::Gt { left, right, .. } => eval_compare(ctx, left, right, BigUint::gt),
+        E::Ge { left, right, .. } => eval_compare(ctx, left, right, BigUint::ge),
 
         E::If { cond, then, els } => {
             let c = eval_expr(ctx, cond)?;
@@ -1096,7 +1089,8 @@ fn eval_expr(ctx: &mut ExecContext, expr: &ir::Expr) -> Result<Value, Interprete
 /// The value of a cast from `from` to `to`, by the target type.
 ///
 /// - To `Field`: a Field element, whatever numeric form the value has.
-/// - To a `Uint`: a [`Value::Integer`], checked against the bound of `to`.
+/// - To a `Uint`: a [`Value::Integer`], or a [`Value::BigInteger`] above
+///   `u128::MAX`, checked against the bound of `to`.
 /// - To an enum: the index of the variant as a [`Value::Integer`], checked
 ///   against the last variant.
 ///
@@ -1161,7 +1155,7 @@ fn cast_to_uint(val: &Value, from: &Type, maxval: &BigUint) -> Result<Value, Int
                 uint_type_name(maxval)
             )));
         }
-        return uint_value(n);
+        return Ok(Value::from(n));
     }
     let n = numeric_value(val)?;
     if n > *maxval {
@@ -1176,7 +1170,7 @@ fn cast_to_uint(val: &Value, from: &Type, maxval: &BigUint) -> Result<Value, Int
             ),
         }));
     }
-    uint_value(n)
+    Ok(Value::from(n))
 }
 
 /// A cast to the enum `name`, whose index selects one of `variants`.
@@ -1189,13 +1183,14 @@ fn cast_to_enum(val: &Value, name: &str, variants: &[String]) -> Result<Value, I
              {n} is greater than maximum enum value {last}"
         )));
     }
-    uint_value(n)
+    Ok(Value::from(n))
 }
 
 /// The number that a Field, Uint, enum or Boolean value holds.
 fn numeric_value(val: &Value) -> Result<BigUint, InterpreterError> {
     match val {
         Value::Integer(n) => Ok(BigUint::from(*n)),
+        Value::BigInteger(n) => Ok(n.clone()),
         Value::Bool(b) => Ok(BigUint::from(u8::from(*b))),
         other => {
             let av = other.try_to_aligned_value()?;
@@ -1207,21 +1202,6 @@ fn numeric_value(val: &Value) -> Result<BigUint, InterpreterError> {
             }
         }
     }
-}
-
-/// `n` as a [`Value::Integer`].
-fn uint_value(n: BigUint) -> Result<Value, InterpreterError> {
-    u128::try_from(&n)
-        .map(Value::Integer)
-        .map_err(|_| uint_above_u128(&n))
-}
-
-/// The refusal of a Uint above `u128::MAX`: the interpreter holds a Uint in a
-/// `u128`, as the bindings do.
-fn uint_above_u128(n: &BigUint) -> InterpreterError {
-    InterpreterError::Unsupported(format!(
-        "the Uint value {n} is above 2^128 - 1, and the interpreter holds a Uint in a u128"
-    ))
 }
 
 /// The name of the `Uint` whose largest value is `maxval`, as compactc's TS
@@ -1357,12 +1337,12 @@ fn eval_witness_call(
             w.call_witness(&mut wctx, name, &values)
         };
         if let WitnessOutcome::Value(v) = outcome? {
-            encode_typed(&v, result_type)
+            let typed = encode_typed(&v, result_type)
                 .map_err(|e| InterpreterError::Witness(format!("witness `{name}` result: {e}")))?;
-            // Capture the witness's private value as a private transcript
-            // output, in call order, for the prover.
+            // The prover reads each result. A value with no type-free encoding,
+            // such as a Uint above 2^128 - 1, takes its declared one.
             ctx.private_transcript_outputs
-                .push(v.try_to_aligned_value()?);
+                .push(v.try_to_aligned_value().unwrap_or(typed));
             return Ok(v);
         }
     }
@@ -1626,6 +1606,12 @@ fn eval_as_integer(ctx: &mut ExecContext, expr: &ir::Expr) -> Result<u128, Inter
         .ok_or_else(|| InterpreterError::TypeError(format!("expected integer, got {val:?}")))
 }
 
+fn eval_as_number(ctx: &mut ExecContext, expr: &ir::Expr) -> Result<BigUint, InterpreterError> {
+    let val = eval_expr(ctx, expr)?;
+    value_to_biguint(&val)
+        .ok_or_else(|| InterpreterError::TypeError(format!("expected integer, got {val:?}")))
+}
+
 fn eval_index(
     ctx: &mut ExecContext,
     expr: &ir::Expr,
@@ -1645,10 +1631,10 @@ fn eval_compare(
     ctx: &mut ExecContext,
     left: &ir::Expr,
     right: &ir::Expr,
-    cmp: fn(&u128, &u128) -> bool,
+    cmp: fn(&BigUint, &BigUint) -> bool,
 ) -> Result<Value, InterpreterError> {
-    let l = eval_as_integer(ctx, left)?;
-    let r = eval_as_integer(ctx, right)?;
+    let l = eval_as_number(ctx, left)?;
+    let r = eval_as_number(ctx, right)?;
     Ok(Value::Bool(cmp(&l, &r)))
 }
 
@@ -1668,9 +1654,7 @@ fn eval_equal(
 /// A foreign field result computes in that field. A `Field` result computes
 /// in `Fr`, as compactc's TS does, so it wraps at the field modulus. A `Uint`
 /// result is exact. compactc gives it a bound that holds every result, and
-/// asserts before a subtraction that the result is not negative. So an exact
-/// result fails only above `u128::MAX`, the largest Uint that the interpreter
-/// holds.
+/// asserts before a subtraction that the result is not negative.
 fn eval_arith(
     ctx: &mut ExecContext,
     ty: &Type,
@@ -1702,24 +1686,23 @@ fn eval_arith(
             Ok(Value::AlignedValue(AlignedValue::from(f)))
         }
         Type::Unsigned(_) => {
-            let to_u128 = |v: &Value| {
-                value_to_u128(v).ok_or_else(|| {
+            let to_number = |v: &Value| {
+                value_to_biguint(v).ok_or_else(|| {
                     InterpreterError::TypeError(format!("expected a Uint operand, got {v:?}"))
                 })
             };
-            let (l, r) = (to_u128(&lv)?, to_u128(&rv)?);
+            let (l, r) = (to_number(&lv)?, to_number(&rv)?);
             let n = match op {
-                ArithOp::Add => l
-                    .checked_add(r)
-                    .ok_or_else(|| uint_above_u128(&(BigUint::from(l) + BigUint::from(r)))),
-                ArithOp::Mul => l
-                    .checked_mul(r)
-                    .ok_or_else(|| uint_above_u128(&(BigUint::from(l) * BigUint::from(r)))),
-                ArithOp::Sub => l.checked_sub(r).ok_or_else(|| {
-                    InterpreterError::TypeError(format!("the Uint result of {l} - {r} is negative"))
-                }),
-            }?;
-            Ok(Value::Integer(n))
+                ArithOp::Add => l + r,
+                ArithOp::Mul => l * r,
+                ArithOp::Sub if l < r => {
+                    return Err(InterpreterError::TypeError(format!(
+                        "the Uint result of {l} - {r} is negative"
+                    )));
+                }
+                ArithOp::Sub => l - r,
+            };
+            Ok(Value::from(n))
         }
         other => Err(InterpreterError::TypeError(format!(
             "arithmetic on a value of type {other:?}"
@@ -1784,6 +1767,7 @@ fn is_truthy(val: &Value) -> bool {
     match val {
         Value::Bool(b) => *b,
         Value::Integer(n) => *n != 0,
+        Value::BigInteger(n) => *n != BigUint::ZERO,
         Value::Void => false,
         Value::AlignedValue(av) => {
             // Boolean cells coming back from `popeq` are encoded as a
@@ -2125,9 +2109,10 @@ fn operand_aligned(
             match (&val, inferred.as_ref()) {
                 // A struct or tuple has no type-free encoding, so it needs the
                 // declared one; an integer needs it for the right width.
-                (Value::Integer(_) | Value::Struct(_) | Value::Tuple(_), Some(ty)) => {
-                    encode_typed(&val, ty)
-                }
+                (
+                    Value::Integer(_) | Value::BigInteger(_) | Value::Struct(_) | Value::Tuple(_),
+                    Some(ty),
+                ) => encode_typed(&val, ty),
                 // The type-free encoding would concatenate the elements at
                 // guessed integer widths.
                 (Value::Tuple(_), None) => Err(InterpreterError::Unsupported(format!(
@@ -2368,26 +2353,6 @@ mod tests {
     /// Whether `a` equals `b` as values of type `ty`.
     fn equal_at(ty: &Type, a: &Value, b: &Value) -> bool {
         values_equal(a, b, ty).expect("both values encode at the type")
-    }
-
-    /// A Uint result above `u128::MAX` is refused, not wrapped. Only a bound
-    /// wider than 128 bits holds such a result.
-    #[test]
-    fn a_uint_sum_above_u128_is_refused() {
-        let wide = (BigUint::from(u128::MAX) * 2u32).to_string();
-        let err = eval(
-            ir::Expr::Add {
-                ty: uint(&wide),
-                left: Box::new(int(u128::MAX)),
-                right: Box::new(int(1)),
-            },
-            uint(&wide),
-        )
-        .expect_err("the sum does not fit in a u128");
-        assert!(
-            matches!(err, InterpreterError::Unsupported(_)),
-            "got {err:?}"
-        );
     }
 
     // -----------------------------------------------------------------------
