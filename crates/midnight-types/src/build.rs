@@ -93,14 +93,16 @@ impl std::fmt::Debug for ContractPart {
 /// A transfer or a sponsor executes on the context that `chain_context`
 /// gives, and proves with `prover`. A contract part carries its own context
 /// and prover, so its fill awaits neither. A covered contract part is proven
-/// here, with no fee and with the TTL of `request`.
+/// here, with no fee and with the TTL of `request`. The ledger checks its
+/// transaction first, with the checks that need no proof, signature or fee.
 ///
 /// # Errors
 ///
 /// [`WalletError::Transfer`] for a transfer with no payment, for a request
 /// that its kind refuses (see [`TransactionRequest::without_fee`] and
-/// [`TransactionRequest::with_ttl`]), and for sponsored bytes that are no
-/// transaction. A sponsor decodes its bytes before it awaits
+/// [`TransactionRequest::with_ttl`]), for sponsored bytes that are no
+/// transaction, and for a covered contract part that the ledger refuses,
+/// before its proof. A sponsor decodes its bytes before it awaits
 /// `chain_context`. [`WalletError::TtlOutOfRange`] for a covered contract
 /// part whose TTL the chain refuses, before its proof.
 /// [`WalletError::Proving`] when the proof of a covered contract part fails.
@@ -133,10 +135,9 @@ pub async fn fill<E: From<WalletError>>(
             // The fee of a user circuit is priced after its proof:
             // `mock_prove` refuses a user circuit, and a real proof on each
             // round of the fee loop would prove the circuit again.
-            let external = prepare_no_validate(*tx_info, None, request.ttl)
-                .await?
-                .prove()
-                .await?;
+            let prepared = prepare_no_validate(*tx_info, None, request.ttl).await?;
+            prepared.refuse_malformed()?;
+            let external = prepared.prove().await?;
             Fill::Sealed {
                 tx_info: Box::new(StandardTransactionInfo::new_from_context(
                     context, prover, None,
