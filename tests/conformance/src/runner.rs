@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
+use compact_codegen::ir::{Type, Witness};
 use compact_codegen::types::ContractInfo;
 use midnight_base_crypto::time::Timestamp;
 use midnight_coin_structure::coin::{
@@ -11,6 +12,7 @@ use midnight_coin_structure::coin::{
 use midnight_contract::interpreter;
 use midnight_contract::runtime::{
     ExecutionResult, InterpreterError, Value, WitnessContext, WitnessOutcome, WitnessProvider,
+    encode_typed,
 };
 use midnight_typed_state::{
     ContractMaintenanceAuthority, ContractState, InMemoryDB, StateValue, StorageHashMap,
@@ -25,13 +27,18 @@ use crate::tagged::{parse_decimal, to_interpreter_value};
 /// A witness provider that replays scripted values: for each witness name, a
 /// queue of tagged values consumed one per call. The TS driver replays the
 /// same script, so both executors see identical private inputs.
+///
+/// A struct value reaches the interpreter encoded at the witness's declared
+/// result type, as generated bindings pass it.
 pub struct ScriptedWitnesses {
     queues: Mutex<HashMap<String, Vec<Json>>>,
+    result_types: HashMap<String, Type>,
 }
 
 impl ScriptedWitnesses {
-    /// Build from a case's `witnesses` object: `{name: [tagged values...]}`.
-    pub fn from_json(json: Option<&Json>) -> Result<Self, String> {
+    /// Build from a case's `witnesses` object, `{name: [tagged values...]}`,
+    /// for a fixture that declares `witnesses`.
+    pub fn from_json(json: Option<&Json>, witnesses: &[Witness]) -> Result<Self, String> {
         let mut queues = HashMap::new();
         if let Some(obj) = json {
             let map = obj
@@ -47,6 +54,10 @@ impl ScriptedWitnesses {
         }
         Ok(Self {
             queues: Mutex::new(queues),
+            result_types: witnesses
+                .iter()
+                .map(|w| (w.name.name().to_owned(), w.result_type.clone()))
+                .collect(),
         })
     }
 
@@ -82,6 +93,12 @@ impl WitnessProvider for ScriptedWitnesses {
                 })?;
                 let value = to_interpreter_value(&tagged)
                     .map_err(|e| InterpreterError::Witness(format!("witness {name}: {e}")))?;
+                let value = match (value, self.result_types.get(name)) {
+                    (value @ Value::Struct(_), Some(ty)) => {
+                        Value::AlignedValue(encode_typed(&value, ty)?)
+                    }
+                    (value, _) => value,
+                };
                 Ok(WitnessOutcome::Value(value))
             }
             None => Ok(WitnessOutcome::Unknown),

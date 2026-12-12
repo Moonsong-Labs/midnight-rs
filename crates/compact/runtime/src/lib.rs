@@ -33,7 +33,9 @@ pub use foreign::{
 };
 pub use midnight_onchain_runtime::ops::{LogEventType, VersionedLogItem};
 pub use result::ExecutionResult;
-pub use standard_library::{DecodeEventError, Either, Maybe, Misc};
+pub use standard_library::{
+    DecodeEventError, Either, Maybe, MerkleTreePath, MerkleTreePathEntry, Misc,
+};
 pub use value::Value;
 pub use witness::{NoWitnesses, WitnessContext, WitnessOutcome, WitnessProvider};
 pub use zswap::{CircuitZswapInput, CircuitZswapOutput, WitnessNative};

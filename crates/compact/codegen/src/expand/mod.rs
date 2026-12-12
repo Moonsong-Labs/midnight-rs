@@ -85,8 +85,8 @@ impl<'a> EmitCtxt<'a> {
             use #crate_path::{
                 Aligned, AlignedValue, Alignment, Bytes, ContractMaintenanceAuthority,
                 ContractState, EmbeddedGroupAffine, InMemoryDB, InvalidBuiltinDecode,
-                ListAccessor, MapAccessor, MerkleTree, MerkleTreeAccessor, SetAccessor,
-                StateError, StateValue, StorageHashMap, TransientFr, Uint,
+                ListAccessor, MapAccessor, MerkleTree, MerkleTreeAccessor, MerkleTreeDigest,
+                SetAccessor, StateError, StateValue, StorageHashMap, TransientFr, Uint,
                 ValueSlice, Vector,
                 cell_as, get_field_path, hex, serde, serde_json, tagged_deserialize,
             };
