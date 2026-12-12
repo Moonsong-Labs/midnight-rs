@@ -168,7 +168,7 @@ pub enum ConflictStrategy {
 }
 
 /// Options for an encrypted export.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ExportOptions {
     password: String,
     max_entries: usize,
@@ -198,7 +198,7 @@ impl ExportOptions {
 }
 
 /// Options for an encrypted import.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ImportOptions {
     password: String,
     conflict: ConflictStrategy,
@@ -222,6 +222,26 @@ impl ImportOptions {
     pub fn with_max_entries(mut self, max: usize) -> Self {
         self.max_entries = max.min(MAX_EXPORT_ENTRIES);
         self
+    }
+}
+
+// The password opens every export, so `Debug` must not print it.
+impl std::fmt::Debug for ExportOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExportOptions")
+            .field("password", &"<redacted>")
+            .field("max_entries", &self.max_entries)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for ImportOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ImportOptions")
+            .field("password", &"<redacted>")
+            .field("conflict", &self.conflict)
+            .field("max_entries", &self.max_entries)
+            .finish()
     }
 }
 
@@ -389,4 +409,21 @@ pub trait PrivateStateProvider: Send + Sync {
         data: &EncryptedExport,
         opts: &ImportOptions,
     ) -> Result<ImportResult, PrivateStateError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A `{:?}` of the options reaches logs and panic messages. A derived
+    /// `Debug` prints the password.
+    #[test]
+    fn the_debug_of_the_options_hides_the_password() {
+        const PASSWORD: &str = "correct-horse-battery-staple";
+        let export = format!("{:?}", ExportOptions::new(PASSWORD));
+        let import = format!("{:?}", ImportOptions::new(PASSWORD));
+        for debug in [export, import] {
+            assert!(!debug.contains(PASSWORD), "{debug}");
+        }
+    }
 }
