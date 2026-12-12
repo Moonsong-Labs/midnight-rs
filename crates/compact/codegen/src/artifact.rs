@@ -226,33 +226,38 @@ fn ledger_field(f: &ir::LedgerBinding) -> Result<LedgerField, ArtifactError> {
 /// Refuse a type no consumer can handle, naming it, so that a bad artifact
 /// fails at load and not mid-execution.
 ///
-/// [`load`] refuses an artifact that holds such a type, except an inner `Map`
-/// as the value of a ledger `Map`.
+/// [`load`] refuses an artifact that holds such a type, except an ADT as the
+/// value of a ledger `Map` (see [`check_map_value`]).
 fn check_type(t: &ir::Type) -> Result<(), ArtifactError> {
     t.unsupported_part()
         .map_or(Ok(()), |what| unsupported(&what))
 }
 
 /// Refuse a type that the interpreter cannot run as the value of a ledger
-/// `Map`. A value type passes, and so does an inner `Map` whose key is a value
-/// type and whose value passes in turn.
+/// `Map`. A value type passes. An ADT passes when the interpreter can build its
+/// initial value and each type argument is a value type, except the value of an
+/// inner `Map`, which passes this check in turn.
 fn check_map_value(t: &ir::Type) -> Result<(), ArtifactError> {
-    match (t, t.as_map()) {
-        (_, Some((key, value))) => {
-            check_type(key)?;
-            check_map_value(value)
-        }
-        (ir::Type::Adt { name, .. }, None) => {
-            unsupported(&format!("a ledger Map whose values are ADT {name}"))
-        }
-        _ => check_type(t),
+    if let Some((key, value)) = t.as_map() {
+        check_type(key)?;
+        return check_map_value(value);
     }
+    let ir::Type::Adt { name, args } = t else {
+        return check_type(t);
+    };
+    if t.adt_initial_value().is_none() {
+        return unsupported(&format!("a ledger Map whose values are ADT {name}"));
+    }
+    args.iter().try_for_each(|arg| match arg {
+        ir::AdtArg::Type(t) => check_type(t),
+        ir::AdtArg::Nat(_) => Ok(()),
+    })
 }
 
 /// Refuse a pushed `(state-value ADT x t)` that the interpreter cannot build.
 /// When `t` is a value type, `x` is a value of it. When `t` is an ADT, the
-/// push puts a container in a ledger `Map`, and only the default, an empty
-/// inner `Map`, passes.
+/// push puts a container in a ledger `Map`, and only the default, the ADT's
+/// initial value, passes.
 fn check_state_value_adt(x: &ir::Operand, t: &ir::Type) -> Result<(), ArtifactError> {
     let ir::Type::Adt { name, .. } = t else {
         return check_operand(x).and_then(|()| check_type(t));
@@ -530,26 +535,6 @@ mod tests {
             e.to_string()
                 .contains("ledger field `slot` of an unknown type"),
             "the error names the field: {e}"
-        );
-    }
-
-    /// Only an inner `Map` passes as the value of a ledger `Map`. The bindings
-    /// would read the state of any other ADT as a value of a value type.
-    #[test]
-    fn refuses_a_ledger_map_whose_values_are_another_adt() {
-        let family = crate::types::SUPPORTED_COMPILER_FAMILY;
-        let src = &format!(
-            r#"(analyzed-ir (compiler-version "{family}.0") (language-version "0.25.107")
-          (runtime-version "0.18.107") (exports (table . %table.0)) (contract-types)
-          (public-ledger-declaration
-            (public-ledger-array
-              (%table.0 (0) (exported #t) (Map (tunsigned 255) (Counter))))
-            (constructor () (tuple))))"#
-        );
-        let e = load_str(src).expect_err("a map of counters is refused");
-        assert!(
-            e.to_string().contains("ADT Counter"),
-            "the error names the ADT: {e}"
         );
     }
 

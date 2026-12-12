@@ -1,0 +1,112 @@
+// Conformance corpus contract: a Map whose values are the other ledger ADTs.
+// An inner value comes from `insertDefault`, which pushes `(null t)`, or from
+// an inserted `default<T>`, which pushes `(default t)`. Both build the
+// `initial-value` that the compiler declares for the ADT, and the inner
+// operations index two levels deep.
+
+import CompactStandardLibrary;
+
+export ledger votes: Map<Bytes<32>, Counter>;
+export ledger members: Map<Uint<8>, Set<Bytes<32>>>;
+export ledger queues: Map<Uint<8>, List<Uint<64>>>;
+export ledger notes: Map<Uint<8>, MerkleTree<4, Bytes<32>>>;
+export ledger history: Map<Uint<8>, HistoricMerkleTree<4, Bytes<32>>>;
+export ledger rounds: Map<Uint<8>, Map<Bytes<32>, Counter>>;
+
+// Counter: `insertDefault` on the first vote, then `increment` and `read`.
+export circuit vote(topic: Bytes<32>, amount: Uint<16>): Uint<64> {
+  if (!votes.member(disclose(topic))) {
+    votes.insertDefault(disclose(topic));
+  }
+  votes.lookup(disclose(topic)).increment(disclose(amount));
+  return votes.lookup(disclose(topic)).read();
+}
+
+// Counter: `decrement` and `lessThan`.
+export circuit unvote(topic: Bytes<32>, amount: Uint<16>, threshold: Uint<64>): Boolean {
+  votes.lookup(disclose(topic)).decrement(disclose(amount));
+  return votes.lookup(disclose(topic)).lessThan(disclose(threshold));
+}
+
+// `insertDefault` over a key that holds a counter sets it back to zero.
+export circuit reset_votes(topic: Bytes<32>): [] {
+  votes.insertDefault(disclose(topic));
+}
+
+// Set: an inserted `default<Set<T>>`, then `insert` and `size`.
+export circuit join(group: Uint<8>, who: Bytes<32>): Uint<64> {
+  if (!members.member(disclose(group))) {
+    members.insert(disclose(group), default<Set<Bytes<32>>>);
+  }
+  members.lookup(disclose(group)).insert(disclose(who));
+  return members.lookup(disclose(group)).size();
+}
+
+// Set: `member`, `remove` and `isEmpty`.
+export circuit leave(group: Uint<8>, who: Bytes<32>): Boolean {
+  assert(members.lookup(disclose(group)).member(disclose(who)), "not a member");
+  members.lookup(disclose(group)).remove(disclose(who));
+  return members.lookup(disclose(group)).isEmpty();
+}
+
+// List: `insertDefault`, then `pushFront` and `length`.
+export circuit enqueue(queue: Uint<8>, item: Uint<64>): Uint<64> {
+  if (!queues.member(disclose(queue))) {
+    queues.insertDefault(disclose(queue));
+  }
+  queues.lookup(disclose(queue)).pushFront(disclose(item));
+  return queues.lookup(disclose(queue)).length();
+}
+
+// List: `head` and `popFront`.
+export circuit dequeue(queue: Uint<8>): Maybe<Uint<64>> {
+  const front = queues.lookup(disclose(queue)).head();
+  queues.lookup(disclose(queue)).popFront();
+  return front;
+}
+
+// List: the inner `resetToDefault`.
+export circuit clear_queue(queue: Uint<8>): [] {
+  queues.lookup(disclose(queue)).resetToDefault();
+}
+
+// MerkleTree: `insertDefault`, then `insert` and `isFull`.
+export circuit note(tree: Uint<8>, item: Bytes<32>): Boolean {
+  if (!notes.member(disclose(tree))) {
+    notes.insertDefault(disclose(tree));
+  }
+  notes.lookup(disclose(tree)).insert(disclose(item));
+  return notes.lookup(disclose(tree)).isFull();
+}
+
+// MerkleTree: `checkRoot`.
+export circuit has_note_root(tree: Uint<8>, digest: Field): Boolean {
+  return notes.lookup(disclose(tree)).checkRoot(MerkleTreeDigest { field: disclose(digest) });
+}
+
+// HistoricMerkleTree: `insertDefault`, then `insert`, which records the new
+// root in the tree's history.
+export circuit record(tree: Uint<8>, item: Bytes<32>): [] {
+  if (!history.member(disclose(tree))) {
+    history.insertDefault(disclose(tree));
+  }
+  history.lookup(disclose(tree)).insert(disclose(item));
+}
+
+// HistoricMerkleTree: `resetHistory` and `checkRoot`.
+export circuit forget(tree: Uint<8>, digest: Field): Boolean {
+  history.lookup(disclose(tree)).resetHistory();
+  return history.lookup(disclose(tree)).checkRoot(MerkleTreeDigest { field: disclose(digest) });
+}
+
+// A Counter two Maps deep: `insertDefault` at both levels.
+export circuit tally(round: Uint<8>, topic: Bytes<32>): Uint<64> {
+  if (!rounds.member(disclose(round))) {
+    rounds.insertDefault(disclose(round));
+  }
+  if (!rounds.lookup(disclose(round)).member(disclose(topic))) {
+    rounds.lookup(disclose(round)).insertDefault(disclose(topic));
+  }
+  rounds.lookup(disclose(round)).lookup(disclose(topic)).increment(1);
+  return rounds.lookup(disclose(round)).lookup(disclose(topic)).read();
+}

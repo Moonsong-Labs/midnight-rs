@@ -152,8 +152,8 @@ fn collect_types(
         | Type::Point(_)
         | Type::Bytes(_)
         | Type::Opaque(_) => {}
-        // The accessor of a map of maps names the inner map's key and value
-        // types.
+        // The accessor of a map of ADTs names the type arguments of the inner
+        // ADT.
         Type::Adt { args, .. } => {
             for arg in args {
                 if let AdtArg::Type(t) = arg {

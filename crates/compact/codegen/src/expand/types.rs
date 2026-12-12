@@ -92,7 +92,7 @@ pub(crate) fn type_to_tokens(ty: &Type) -> TokenStream {
         Type::Opaque(name) => opaque_tokens(name),
         Type::Contract { .. } => type_to_tokens(&Type::contract_address()),
         // `artifact::check_type` refuses each in a value position, and the
-        // accessor of a map of maps names the inner map's types instead.
+        // accessor of a map of ADTs names the inner ADT's accessor instead.
         Type::Adt { .. } | Type::TypeVar(_) | Type::Unknown => {
             quote! { Vec<u8> }
         }

@@ -2062,15 +2062,16 @@ fn push_value(
                 })?;
                 return Ok(StateValue::BoundedMerkleTree(MerkleTree::blank(height)));
             }
-            // An inner map that a ledger `Map` holds, from `insert(k,
-            // default<Map<K, V>>)` or `insertDefault(k)`.
+            // An inner ADT that a ledger `Map` holds, from `insert(k,
+            // default<T>)` or `insertDefault(k)`.
             ir::StateValue::Adt(inner, ty @ ir::Type::Adt { name, .. }) => {
-                return if ty.as_map().is_some() && inner.is_default_of(ty) {
-                    Ok(StateValue::Map(StorageHashMap::new()))
-                } else {
-                    Err(InterpreterError::Unsupported(format!(
-                        "push of an ADT {name} other than the default Map"
-                    )))
+                return match ty.adt_initial_value() {
+                    Some(initial) if inner.is_default_of(ty) => {
+                        push_value(ctx, &ir::Operand::StateValue(initial))
+                    }
+                    _ => Err(InterpreterError::Unsupported(format!(
+                        "push of an ADT {name} other than its initial value"
+                    ))),
                 };
             }
             // Scalar shapes: `reduce_operand` below unwraps them.

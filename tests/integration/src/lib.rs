@@ -73,6 +73,10 @@ compact_bindgen::contract!(
     Nested,
     "../conformance/fixtures/nested/compiler/analyzed-ir.sexp"
 );
+compact_bindgen::contract!(
+    Inner,
+    "../conformance/fixtures/inner/compiler/analyzed-ir.sexp"
+);
 compact_bindgen::contract!(Ops, "../conformance/fixtures/ops/compiler/analyzed-ir.sexp");
 compact_bindgen::contract!(
     Peers,
@@ -555,6 +559,56 @@ mod map_of_maps {
         assert!(seven.get(Bytes([0x22; 32])).expect("an approval").unwrap());
         assert!(approvals.get(9).expect("proposal 9").unwrap().is_empty());
         assert!(approvals.get(8).is_none());
+    }
+}
+
+/// A ledger `Map` whose values are the other ADTs, run through the IR that the
+/// bindings embed and read through the accessor of each inner ADT.
+#[cfg(test)]
+mod map_of_adts {
+    use std::time::UNIX_EPOCH;
+
+    use compact_bindgen::Bytes;
+
+    use crate::inner;
+
+    const A: Bytes<32> = Bytes([0x11; 32]);
+    const B: Bytes<32> = Bytes([0x22; 32]);
+
+    #[test]
+    fn the_bindings_build_and_read_inner_adts() {
+        let mut simulator = inner::Simulator::new(inner::InnerInitialState::default(), UNIX_EPOCH);
+        simulator.vote(A, 3).unwrap();
+        simulator.vote(A, 2).unwrap();
+        simulator.join(1, A).unwrap();
+        simulator.join(1, B).unwrap();
+        simulator.enqueue(1, 10).unwrap();
+        simulator.enqueue(1, 20).unwrap();
+        simulator.note(1, A).unwrap();
+        simulator.note(1, B).unwrap();
+        simulator.record(1, A).unwrap();
+        simulator.tally(1, B).unwrap();
+
+        let ledger = simulator.ledger();
+        let votes = ledger.votes().unwrap();
+        assert_eq!(votes.get(A).expect("topic A").unwrap(), 5);
+        assert!(votes.get(B).is_none());
+
+        let group = ledger.members().unwrap().get(1).expect("group 1").unwrap();
+        assert_eq!(group.size(), 2);
+        assert!(group.contains(B));
+
+        let queue = ledger.queues().unwrap().get(1).expect("queue 1").unwrap();
+        let items: Vec<u64> = queue.iter().collect::<Result<_, _>>().unwrap();
+        assert_eq!(items, [20, 10]);
+
+        let notes = ledger.notes().unwrap().get(1).expect("tree 1").unwrap();
+        assert_eq!((notes.height(), notes.first_free()), (4, 2));
+        let history = ledger.history().unwrap().get(1).expect("tree 1").unwrap();
+        assert_eq!((history.height(), history.first_free()), (4, 1));
+
+        let round = ledger.rounds().unwrap().get(1).expect("round 1").unwrap();
+        assert_eq!(round.get(B).expect("topic B").unwrap(), 1);
     }
 }
 
