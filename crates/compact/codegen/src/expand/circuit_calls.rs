@@ -97,9 +97,9 @@ pub(crate) fn value_to_type_conversion(
     match ty {
         Type::Alias { ty: inner, .. } => value_to_type_conversion(inner, context, generics),
         // The interpreter holds a value in more than one form. A literal is an
-        // `Integer` or a `Bool`, a ledger read or a struct field is an
-        // `AlignedValue`, and a vector or a tuple is a `Tuple`. So encode the
-        // value at its type first.
+        // `Integer`, a `BigInteger` or a `Bool`, a ledger read or a struct
+        // field is an `AlignedValue`, and a vector or a tuple is a `Tuple`. So
+        // encode the value at its type first.
         _ => {
             let model_imports = model_imports();
             let rust_ty = type_to_tokens(ty, generics);
@@ -156,6 +156,10 @@ pub(crate) fn type_to_value_conversion(
     match ty {
         Type::Boolean => {
             quote! { midnight_contract::runtime::Value::Bool(#arg_ident) }
+        }
+        // A `Uint<BITS>` above 128 bits does not convert to a `u128`.
+        Type::Unsigned(maxval) if u128::try_from(maxval).is_err() => {
+            quote! { midnight_contract::runtime::Value::from(#arg_ident) }
         }
         Type::Unsigned(_) => {
             quote! { midnight_contract::runtime::Value::Integer(u128::from(#arg_ident)) }

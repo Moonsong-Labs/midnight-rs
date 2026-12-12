@@ -168,19 +168,10 @@ mod tests {
         // `BITS` is the bit length of the bound, not the byte width in bits.
         assert_eq!(uint_tokens(&bound("16777215")).to_string(), "Uint < 24 >");
         assert_eq!(uint_tokens(&bound("999999")).to_string(), "Uint < 20 >");
-    }
-
-    /// The interpreter holds a `Uint` in a `u128`. A wider bound must fail the
-    /// build and name the type, not fall back to a type that encodes the value
-    /// at another layout.
-    #[test]
-    fn a_uint_wider_than_u128_is_a_compile_error() {
-        let bound: num_bigint::BigUint = num_bigint::BigUint::from(u128::MAX) + 1u32;
-        let tokens = uint_tokens(&bound).to_string();
-        assert!(tokens.starts_with("compile_error !"), "{tokens}");
-        assert!(
-            tokens.contains("Uint<0..340282366920938463463374607431768211457>"),
-            "{tokens}"
+        // One above `u128::MAX` takes 17 bytes, which no primitive has.
+        assert_eq!(
+            uint_tokens(&bound("340282366920938463463374607431768211456")).to_string(),
+            "Uint < 129 >"
         );
     }
 
