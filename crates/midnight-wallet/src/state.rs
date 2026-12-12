@@ -668,6 +668,11 @@ impl WalletState {
         self.chain_pin.as_ref()
     }
 
+    /// The indexer this wallet synced from, which each resync replays.
+    pub fn indexer(&self) -> &IndexerEndpoint {
+        &self.indexer
+    }
+
     /// Move the pin to the block a fresh check saw, so it stays inside an
     /// archive's retention window rather than ageing out of it.
     pub fn set_chain_pin(&mut self, pin: ChainPin) {
