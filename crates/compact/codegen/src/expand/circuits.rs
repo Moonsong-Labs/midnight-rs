@@ -202,7 +202,9 @@ fn emit_witnesses(witnesses: &[Witness]) -> TokenStream {
         /// `BTreeMap`.
         pub trait Witnesses: Send + Sync {
             /// The contract's off-chain private state. `Default` is used when the
-            /// contract has none stored yet. Serialized with `serde_json`.
+            /// contract has none stored yet. Serialized with `serde_json`. A
+            /// witness that leaves a state whose encoding does not decode, such
+            /// as a NaN `f64`, which encodes as `null`, fails the call.
             type PrivateState: serde::Serialize
                 + serde::de::DeserializeOwned
                 + ::core::default::Default;
@@ -275,6 +277,14 @@ fn emit_witnesses(witnesses: &[Witness]) -> TokenStream {
                     __new.as_slice() != __bytes
                 };
                 if __changed {
+                    // Every later witness call decodes this buffer.
+                    let _: <W as Witnesses>::PrivateState = serde_json::from_slice(&__new)
+                        .map_err(|__e| {
+                            midnight_contract::runtime::InterpreterError::Witness(::std::format!(
+                                "{__name}: the private state does not read back from its \
+                                 serde_json encoding: {__e}"
+                            ))
+                        })?;
                     __ctx.set_private_state(__new);
                 }
                 ::core::result::Result::Ok(

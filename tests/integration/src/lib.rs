@@ -864,7 +864,7 @@ mod simulator_tests {
 #[cfg(test)]
 mod witness_adapter_tests {
     use compact_bindgen::midnight_contract::runtime::{
-        WitnessContext, WitnessOutcome, WitnessProvider,
+        InterpreterError, WitnessContext, WitnessOutcome, WitnessProvider,
     };
 
     use crate::secret_counter;
@@ -899,6 +899,37 @@ mod witness_adapter_tests {
     fn the_adapter_writes_the_private_state_only_when_a_witness_changes_it() {
         assert_eq!(buffer_after_one_call(&FixedSecret), b"");
         assert_eq!(buffer_after_one_call(&NextSecret), b"1");
+    }
+
+    /// Leaves a NaN in the private state. `serde_json` encodes it as `null`,
+    /// which does not decode as an `f64`.
+    struct NanState;
+
+    impl secret_counter::Witnesses for NanState {
+        type PrivateState = f64;
+
+        fn next_secret(&self, ps: &mut f64) -> Result<u16, secret_counter::WitnessError> {
+            *ps = f64::NAN;
+            Ok(7)
+        }
+    }
+
+    /// The SDK records the buffer as the snapshot of the call, and every later
+    /// call decodes it. A state that does not read back fails the witness and
+    /// keeps the buffer from before it.
+    #[test]
+    fn the_adapter_refuses_a_private_state_that_does_not_read_back() {
+        let mut buffer = b"0.5".to_vec();
+        let result = secret_counter::WitnessesAdapter(&NanState).call_witness(
+            &mut WitnessContext::new(&mut buffer),
+            "next_secret",
+            &[],
+        );
+        assert!(
+            matches!(result, Err(InterpreterError::Witness(_))),
+            "{result:?}"
+        );
+        assert_eq!(buffer, b"0.5");
     }
 }
 
