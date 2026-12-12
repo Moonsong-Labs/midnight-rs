@@ -12,6 +12,7 @@ use quote::{format_ident, quote};
 use crate::ir::{Argument, Type};
 use crate::types::ContractInfo;
 
+use super::generics::GenericStructs;
 use super::helpers::make_ident;
 use super::types::{encode_to_aligned_value, type_to_tokens};
 
@@ -88,16 +89,20 @@ pub(crate) fn model_imports() -> TokenStream {
 /// into the caller's error path instead of panicking. Callers `?` it: the
 /// witness adapter already returns `InterpreterError`, and the async circuit
 /// methods convert via `From<InterpreterError> for ContractError`.
-pub(crate) fn value_to_type_conversion(ty: &Type, context: &str) -> TokenStream {
+pub(crate) fn value_to_type_conversion(
+    ty: &Type,
+    context: &str,
+    generics: &GenericStructs,
+) -> TokenStream {
     match ty {
-        Type::Alias { ty: inner, .. } => value_to_type_conversion(inner, context),
+        Type::Alias { ty: inner, .. } => value_to_type_conversion(inner, context, generics),
         // The interpreter holds a value in more than one form. A literal is an
         // `Integer`, a `BigInteger` or a `Bool`, a ledger read or a struct
         // field is an `AlignedValue`, and a vector or a tuple is a `Tuple`. So
         // encode the value at its type first.
         _ => {
             let model_imports = model_imports();
-            let rust_ty = type_to_tokens(ty);
+            let rust_ty = type_to_tokens(ty, generics);
             let ir_ty = super::emit_ir::type_ref(ty);
             let encode_msg = format!("{context}: {{}}");
             let convert_msg = format!("{context}: failed to convert value to {{}}: {{}}");
@@ -128,12 +133,12 @@ pub(crate) fn value_to_type_conversion(ty: &Type, context: &str) -> TokenStream 
 }
 
 /// The parameter list for `arguments`, one `name: Type` per argument.
-pub(super) fn typed_params(arguments: &[Argument]) -> Vec<TokenStream> {
+pub(super) fn typed_params(arguments: &[Argument], generics: &GenericStructs) -> Vec<TokenStream> {
     arguments
         .iter()
         .map(|arg| {
             let name = make_ident(arg.name.name());
-            let ty = type_to_tokens(&arg.ty);
+            let ty = type_to_tokens(&arg.ty, generics);
             quote! { #name: #ty }
         })
         .collect()
@@ -143,7 +148,11 @@ pub(super) fn typed_params(arguments: &[Argument]) -> Vec<TokenStream> {
 /// `runtime::Value`. Scalars stay as native variants; compound types
 /// are encoded via `From<T> for AlignedValue` and wrapped in
 /// `Value::AlignedValue(_)`.
-pub(crate) fn type_to_value_conversion(arg_ident: &proc_macro2::Ident, ty: &Type) -> TokenStream {
+pub(crate) fn type_to_value_conversion(
+    arg_ident: &proc_macro2::Ident,
+    ty: &Type,
+    generics: &GenericStructs,
+) -> TokenStream {
     match ty {
         Type::Boolean => {
             quote! { midnight_contract::runtime::Value::Bool(#arg_ident) }
@@ -168,7 +177,7 @@ pub(crate) fn type_to_value_conversion(arg_ident: &proc_macro2::Ident, ty: &Type
         // and the off-chain interpreter can index each element.
         Type::Vector { ty: inner, .. } => {
             let elem_ident = format_ident!("__vec_elem");
-            let elem_conv = type_to_value_conversion(&elem_ident, inner);
+            let elem_conv = type_to_value_conversion(&elem_ident, inner, generics);
             quote! {
                 midnight_contract::runtime::Value::Tuple(
                     ::std::iter::IntoIterator::into_iter(#arg_ident)
@@ -177,9 +186,9 @@ pub(crate) fn type_to_value_conversion(arg_ident: &proc_macro2::Ident, ty: &Type
                 )
             }
         }
-        Type::Alias { ty: inner, .. } => type_to_value_conversion(arg_ident, inner),
+        Type::Alias { ty: inner, .. } => type_to_value_conversion(arg_ident, inner, generics),
         _ => {
-            let av = encode_to_aligned_value(&quote! { #arg_ident }, ty);
+            let av = encode_to_aligned_value(&quote! { #arg_ident }, ty, generics);
             quote! { midnight_contract::runtime::Value::AlignedValue(#av) }
         }
     }

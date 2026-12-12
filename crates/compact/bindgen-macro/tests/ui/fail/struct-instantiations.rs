@@ -1,7 +1,8 @@
-//! A Compact struct at two types gets one Rust struct per name, so the
-//! bindings refuse it by name rather than give one of the two the wrong
-//! fields.
+//! A struct at two instantiations that the bindings cannot bind as one generic
+//! Rust struct is refused by name, rather than given the fields of one of
+//! them. The analyzed IR has no declaration of a struct that the contract does
+//! not export, and leaves out the size parameters of a declaration.
 
-compact_bindgen::contract!("../../../../tests/fixtures/compiled/pairs/compiler/analyzed-ir.sexp");
+compact_bindgen::contract!("../../../../tests/fixtures/compiled/struct-refusals/compiler/analyzed-ir.sexp");
 
 fn main() {}
