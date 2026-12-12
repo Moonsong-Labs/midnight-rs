@@ -23,11 +23,6 @@ crates/compact/analyzed-ir/tests/fixtures/*/compiler/
 crates/compact/analyzed-ir/tests/fixtures/*/compiled.tmp/
 tests/fixtures/compiled/
 
-# The runtime tarball that `make vendor-compact-runtime` builds from
-# the compiler fork at COMPACT_REV. Only the driver installs it, and the target
-# builds it again on demand.
-tests/conformance/ts-driver/vendor/
-
 # The compiled devnet contracts, and the scratch directory of a compile. The
 # make targets that need them compile each missing or stale one, and CI
 # compiles them from source on every run.

@@ -25,14 +25,16 @@ use midnight_contract::runtime::{
     Secp256k1Scalar, Secp256r1Base, Secp256r1Point, Secp256r1Scalar, Value, bytes_aligned_value,
 };
 use midnight_typed_state::AlignedValue;
+use num_bigint::BigUint;
 use serde_json::Value as Json;
 
 use crate::state_json::hex_from_json;
 
 /// Convert a tagged case value into the interpreter's argument [`Value`],
 /// mirroring what bindgen-generated code passes: integers stay
-/// `Value::Integer` (the interpreter applies the declared width), everything
-/// else arrives pre-encoded as `Value::AlignedValue`.
+/// `Value::Integer`, or `Value::BigInteger` above `u128::MAX` (the
+/// interpreter applies the declared width), everything else arrives
+/// pre-encoded as `Value::AlignedValue`.
 pub fn to_interpreter_value(tagged: &Json) -> Result<Value, String> {
     let obj = tagged
         .as_object()
@@ -46,7 +48,9 @@ pub fn to_interpreter_value(tagged: &Json) -> Result<Value, String> {
                 .ok_or_else(|| format!("field value out of range: {body}"))?;
             Ok(Value::AlignedValue(AlignedValue::from(fr)))
         }
-        "uint" => Ok(Value::Integer(parse_decimal(body)?)),
+        "uint" => Ok(Value::from(BigUint::from_bytes_le(
+            &parse_decimal_le_bytes(body)?,
+        ))),
         "enum" => {
             let n = body
                 .as_u64()

@@ -25,7 +25,7 @@ pub use compact_types::{
     element_count, element_type_at, encode_typed, ir_length, layout_from_fields, merkle_leaf_hash,
     slice_atoms,
 };
-pub use conversions::{value_to_fr, value_to_hash_output, value_to_u128};
+pub use conversions::{value_to_biguint, value_to_fr, value_to_hash_output, value_to_u128};
 pub use error::InterpreterError;
 pub use foreign::{
     ArithOp, Curve25519Base, Curve25519Point, Curve25519Scalar, ForeignField, Secp256k1Base,

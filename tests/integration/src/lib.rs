@@ -82,6 +82,10 @@ compact_bindgen::contract!(
     "../conformance/fixtures/peers/compiler/analyzed-ir.sexp"
 );
 compact_bindgen::contract!(
+    WideUint,
+    "../conformance/fixtures/wide_uint/compiler/analyzed-ir.sexp"
+);
+compact_bindgen::contract!(
     Scopes,
     "../conformance/fixtures/scopes/compiler/analyzed-ir.sexp"
 );
@@ -787,6 +791,10 @@ mod initial_state_defaults {
                 "vectors",
                 crate::vectors::VectorsInitialState::default().build(),
             ),
+            (
+                "wide_uint",
+                crate::wide_uint::WideUintInitialState::default().build(),
+            ),
         ];
 
         for (fixture, state) in table {
@@ -1053,5 +1061,76 @@ mod witness_adapter_tests {
     fn the_adapter_writes_the_private_state_only_when_a_witness_changes_it() {
         assert_eq!(buffer_after_one_call(&FixedSecret), b"");
         assert_eq!(buffer_after_one_call(&NextSecret), b"1");
+    }
+}
+
+// ===================================================================
+// Wide Uint: values above 128 bits through the generated bindings
+// ===================================================================
+
+/// The `wide_uint` conformance fixture run through the bindings: each wide
+/// value crosses the generated argument, result, witness and accessor code at
+/// the encoding that the canonical runtime gives it.
+#[cfg(test)]
+mod wide_uint_bindings {
+    use std::time::UNIX_EPOCH;
+
+    use compact_bindgen::{AlignedValue, Uint};
+    use conformance::corpus::golden;
+    use conformance::state_json::aligned_value_from_json;
+
+    use crate::wide_uint;
+
+    /// `2^BITS - 1`, for a `BITS` that is a whole number of bytes.
+    fn max<const BITS: u32>() -> Uint<BITS> {
+        let mut bytes = [0; 32];
+        let width = usize::try_from(BITS / 8).expect("a byte count");
+        bytes[32 - width..].fill(0xff);
+        Uint::from_be_bytes(bytes).expect("2^BITS - 1 fits")
+    }
+
+    fn golden_output(case: &str, step: usize) -> AlignedValue {
+        let golden = golden("wide_uint", case);
+        let json = golden
+            .pointer(&format!("/steps/{step}/output"))
+            .expect("the golden has the output");
+        aligned_value_from_json(json).expect("the golden output decodes")
+    }
+
+    /// Returns `2^199 + 12345`, the value of the `cells` case.
+    struct SecretAmount;
+
+    impl wide_uint::Witnesses for SecretAmount {
+        type PrivateState = ();
+
+        fn secret_amount(&self, _: &mut ()) -> Result<Uint<200>, wide_uint::WitnessError> {
+            let mut bytes = [0; 32];
+            bytes[7] = 0x80;
+            bytes[30..].copy_from_slice(&12345_u16.to_be_bytes());
+            Ok(Uint::from_be_bytes(bytes).expect("2^199 + 12345 fits"))
+        }
+    }
+
+    #[test]
+    fn wide_values_cross_the_bindings_at_the_runtime_encoding() {
+        let mut simulator =
+            wide_uint::Simulator::new(wide_uint::WideUintInitialState::default(), UNIX_EPOCH)
+                .with_witnesses(&SecretAmount);
+
+        let account = simulator.deposit(max(), max()).unwrap();
+        assert_eq!(AlignedValue::from(account), golden_output("cells", 1));
+        let ledger = simulator.ledger();
+        assert_eq!(ledger.owner().unwrap(), max::<160>());
+        let balance = ledger.balances().unwrap().get(max::<160>());
+        assert_eq!(
+            balance.expect("the owner has a balance").unwrap(),
+            max::<248>()
+        );
+
+        let sums = simulator.arith(max(), max()).unwrap();
+        assert_eq!(AlignedValue::from(sums), golden_output("arith", 0));
+
+        let secret = simulator.from_witness().unwrap();
+        assert_eq!(AlignedValue::from(secret), golden_output("cells", 6));
     }
 }

@@ -41,7 +41,9 @@ fn hash_preimage(args: &[Value], arg_types: &[Type]) -> Result<Vec<u8>, Interpre
     let mut bytes = Vec::new();
     for (i, value) in args.iter().enumerate() {
         let av = match (value, arg_types.get(i)) {
-            (Value::Integer(_), None) => encode_typed(value, &Type::Field(FieldType::Native))?,
+            (Value::Integer(_) | Value::BigInteger(_), None) => {
+                encode_typed(value, &Type::Field(FieldType::Native))?
+            }
             _ => encode_argument(arg_types, i, value)?,
         };
         ValueReprAlignedValue(av).binary_repr(&mut bytes);

@@ -1,9 +1,8 @@
-//! Circuit calls: run the circuit IR, then build the call's transaction.
+//! Circuit calls: run the circuit IR, and encode its input and transcript.
 //!
-//! State reading, address parsing, and the deploy path live in
-//! [`crate::state`], `address`, and [`crate::deploy`] respectively.
-
-use std::sync::Arc;
+//! State reading, address parsing, the call's transaction, and the deploy path
+//! live in [`crate::state`], `address`, `ledger::call`, and [`crate::deploy`]
+//! respectively.
 
 use midnight_base_crypto::time::Timestamp;
 use midnight_onchain_runtime::ops::Op;
@@ -15,7 +14,6 @@ use midnight_types::convert::IntoLedger;
 use crate::error::ContractError;
 use crate::interpreter;
 use crate::runtime;
-use crate::state::StateAtBlock;
 
 /// Coins of the caller's wallet that a contract call spends first.
 ///
@@ -78,52 +76,6 @@ pub(crate) fn run_call(
             coin_public_key: coin_public_key.map(IntoLedger::into_ledger),
         },
     )?)
-}
-
-/// Build the funded, proven and signed transaction of a circuit run.
-///
-/// `exec_result` is the run of `circuit` on `state`. The wallet resyncs, then
-/// covers the call and reserves the inputs that it spends, and the result
-/// carries that reservation.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the inputs of the ledger's own `call_transaction`, one value each"
-)]
-pub(crate) async fn call_transaction<W: midnight_types::MidnightWallet>(
-    circuit: &compact_analyzed_ir::Circuit,
-    args: &[(&str, runtime::Value)],
-    exec_result: &runtime::ExecutionResult,
-    state: &StateAtBlock,
-    circuit_name: &str,
-    contract_address: midnight_types::ContractAddress,
-    provider: &midnight_provider::MidnightProvider<W>,
-    zk_config: Arc<dyn crate::zk_config::ZkConfigProvider>,
-    verifier_key: &[u8],
-    coin_encryption_keys: &[midnight_types::ShieldedRecipient],
-    shielded: ShieldedInputs,
-    ttl: Option<std::time::Duration>,
-    // When false, skip Dust funding: the call is built proven but fee-less, for
-    // another wallet to sponsor (`TransactionRequest::sponsor`).
-    pay_fees: bool,
-) -> Result<midnight_types::TxEnvelope, ContractError> {
-    // Boxed; see the frame-size note on `MidnightProvider::fund_prove_sign`.
-    Box::pin(crate::ledger::call::call_transaction(
-        provider,
-        circuit,
-        args,
-        exec_result,
-        &state.contract_state,
-        state.time,
-        circuit_name,
-        contract_address,
-        zk_config,
-        verifier_key,
-        coin_encryption_keys,
-        shielded,
-        ttl,
-        pay_fees,
-    ))
-    .await
 }
 
 /// The circuit's public state program, as the transcript replays it: the
