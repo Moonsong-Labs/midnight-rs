@@ -81,7 +81,7 @@ PARSER_FIXTURE_DIR := crates/compact/analyzed-ir/tests/fixtures
 # interpreter reads `compiler/analyzed-ir.sexp`, and the ts-driver runs
 # `contract/index.js` against the canonical @midnight-ntwrk/compact-runtime.
 CONFORMANCE_FIXTURES := bboard containers curve25519 defaults events indexing inner keccak \
-                        kernel loops nested ops peers scopes secp256k1 secp256r1 sha512 shadowing \
+                        kernel loops nested ops paths peers scopes secp256k1 secp256r1 sha512 shadowing \
                         slices structs tiny trees vectors wide_uint
 CONFORMANCE_DIR := tests/conformance
 # The source file of the interpreter's native check, which holds COMPACT_NATIVES.
