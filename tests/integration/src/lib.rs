@@ -65,6 +65,10 @@ compact_bindgen::contract!(
     "../conformance/fixtures/paths/compiler/analyzed-ir.sexp"
 );
 compact_bindgen::contract!(
+    Generics,
+    "../conformance/fixtures/generics/compiler/analyzed-ir.sexp"
+);
+compact_bindgen::contract!(
     Kernel,
     "../conformance/fixtures/kernel/compiler/analyzed-ir.sexp"
 );
@@ -587,6 +591,171 @@ mod merkle_paths {
         );
         let root = simulator.prove_tag().expect("the tag path is in the tree");
         assert_eq!(simulator.ledger().tags().expect("tags").root(), Some(root));
+    }
+}
+
+// ===================================================================
+// Generic structs: one struct at two types against the canonical runtime
+// ===================================================================
+
+/// The `generics/round-trip` conformance case: `put_fields` and `put_tags`
+/// store a `Pair` at two types and return it with its fields swapped,
+/// `relabel` takes a `Labeled` at two types, and `rekey` a `Keyed` at two
+/// types.
+#[cfg(test)]
+mod generic_structs {
+    use std::time::UNIX_EPOCH;
+
+    use compact_bindgen::{Aligned, AlignedValue, Alignment, Bytes, TransientFr};
+    use conformance::corpus::golden;
+    use conformance::state_json::aligned_value_from_json;
+
+    use crate::generics::{self, Keyed, Labeled, Pair, Wrap};
+
+    fn field_pair(first: u64, second: u64) -> Pair<TransientFr> {
+        Pair {
+            first: TransientFr::from(first),
+            second: TransientFr::from(second),
+        }
+    }
+
+    fn tag_pair(first: u8, second: u8) -> Pair<Bytes<32>> {
+        Pair {
+            first: Bytes([first; 32]),
+            second: Bytes([second; 32]),
+        }
+    }
+
+    fn labeled<T>(label: u8, pair: Pair<T>) -> Labeled<T> {
+        Labeled {
+            label: Bytes([label; 4]),
+            pair,
+        }
+    }
+
+    /// `Wrap` has one instantiation, so it takes no type argument, and
+    /// `Keyed` takes the type arguments of `first` and `second` alone.
+    fn key(byte: u8) -> Wrap {
+        Wrap {
+            inner: Bytes([byte; 4]),
+        }
+    }
+
+    fn field_then_tag(key_byte: u8, first: u64, second: u8) -> Keyed<TransientFr, Bytes<32>> {
+        Keyed {
+            key: key(key_byte),
+            first: TransientFr::from(first),
+            second: Bytes([second; 32]),
+        }
+    }
+
+    fn tag_then_field(key_byte: u8, first: u8, second: u64) -> Keyed<Bytes<32>, TransientFr> {
+        Keyed {
+            key: key(key_byte),
+            first: Bytes([first; 32]),
+            second: TransientFr::from(second),
+        }
+    }
+
+    /// The input and the output of the circuit that the canonical runtime
+    /// recorded at `step`.
+    fn recorded(step: usize) -> (AlignedValue, AlignedValue) {
+        let golden = golden("generics", "round-trip");
+        let value = |key: &str| {
+            aligned_value_from_json(&golden["steps"][step][key]).expect("the golden value decodes")
+        };
+        (value("input"), value("output"))
+    }
+
+    /// Each instantiation encodes, aligns and decodes as the canonical runtime
+    /// does. The test writes out the values of the case, so a swap of two
+    /// fields shows here even when the encode and the decode both swap.
+    #[test]
+    fn each_instantiation_has_the_runtime_layout() {
+        let (input, output) = recorded(0);
+        assert_eq!(AlignedValue::from(field_pair(1, 2)), input);
+        assert_eq!(Pair::<TransientFr>::alignment(), input.alignment);
+        let swapped = Pair::<TransientFr>::try_from(&*output.value).expect("the output decodes");
+        assert_eq!(swapped, field_pair(2, 1));
+
+        let (input, output) = recorded(1);
+        assert_eq!(AlignedValue::from(tag_pair(0x11, 0x22)), input);
+        assert_eq!(Pair::<Bytes<32>>::alignment(), input.alignment);
+        let swapped = Pair::<Bytes<32>>::try_from(&*output.value).expect("the output decodes");
+        assert_eq!(swapped, tag_pair(0x22, 0x11));
+
+        let (input, output) = recorded(2);
+        let args = [
+            AlignedValue::from(labeled(b'a', field_pair(3, 4))),
+            AlignedValue::from(labeled(b'b', tag_pair(0x33, 0x44))),
+        ];
+        assert_eq!(AlignedValue::concat(&args), input);
+        assert_eq!(
+            Alignment::concat([
+                &Labeled::<TransientFr>::alignment(),
+                &Labeled::<Bytes<32>>::alignment(),
+            ]),
+            input.alignment
+        );
+        let result = Labeled::<Bytes<32>>::try_from(&*output.value).expect("the output decodes");
+        assert_eq!(result, labeled(b'a', tag_pair(0x33, 0x44)));
+
+        let (input, output) = recorded(3);
+        let args = [
+            AlignedValue::from(field_then_tag(b'a', 5, 0x55)),
+            AlignedValue::from(tag_then_field(b'b', 0x66, 6)),
+        ];
+        assert_eq!(AlignedValue::concat(&args), input);
+        assert_eq!(
+            Alignment::concat([
+                &Keyed::<TransientFr, Bytes<32>>::alignment(),
+                &Keyed::<Bytes<32>, TransientFr>::alignment(),
+            ]),
+            input.alignment
+        );
+        let result =
+            Keyed::<Bytes<32>, TransientFr>::try_from(&*output.value).expect("the output decodes");
+        assert_eq!(result, tag_then_field(b'a', 0x66, 6));
+    }
+
+    /// The generated circuit methods encode each argument and decode each
+    /// result and ledger cell at its own instantiation.
+    #[test]
+    fn each_instantiation_round_trips_through_the_generated_calls() {
+        let mut simulator =
+            generics::Simulator::new(generics::GenericsInitialState::default(), UNIX_EPOCH);
+
+        let swapped = simulator
+            .put_fields(field_pair(1, 2))
+            .expect("put_fields runs");
+        assert_eq!(swapped, field_pair(2, 1));
+        let swapped = simulator
+            .put_tags(tag_pair(0x11, 0x22))
+            .expect("put_tags runs");
+        assert_eq!(swapped, tag_pair(0x22, 0x11));
+        let result = simulator
+            .relabel(
+                labeled(b'a', field_pair(3, 4)),
+                labeled(b'b', tag_pair(0x33, 0x44)),
+            )
+            .expect("relabel runs");
+        assert_eq!(result, labeled(b'a', tag_pair(0x33, 0x44)));
+        let result = simulator
+            .rekey(field_then_tag(b'a', 5, 0x55), tag_then_field(b'b', 0x66, 6))
+            .expect("rekey runs");
+        assert_eq!(result, tag_then_field(b'a', 0x66, 6));
+
+        let ledger = simulator.ledger();
+        assert_eq!(ledger.fields().expect("fields"), field_pair(1, 2));
+        assert_eq!(ledger.tags().expect("tags"), tag_pair(0x11, 0x22));
+        assert_eq!(
+            ledger.labeled().expect("labeled"),
+            labeled(b'b', field_pair(3, 4))
+        );
+        assert_eq!(
+            ledger.keyed().expect("keyed"),
+            field_then_tag(b'a', 5, 0x55)
+        );
     }
 }
 

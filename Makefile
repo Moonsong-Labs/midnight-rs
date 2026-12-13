@@ -71,7 +71,7 @@ TEST_FIXTURE_DIR := crates/midnight-contract/tests/fixtures
 # Codegen test fixtures: tests/fixtures/sources/<name>.compact compiles to
 # tests/fixtures/compiled/<name>/.
 CODEGEN_FIXTURES := coin-vault cross-contract gateway many-fields mint-probe pairs plain-constructor results \
-                    struct-shapes tuple-shapes zerocash
+                    struct-refusals struct-shapes tuple-shapes zerocash
 # Parser test fixtures: crates/compact/analyzed-ir/tests/fixtures/<name>/<name>.compact.
 # The SDK refuses each of these contracts at load, so the codegen tests cannot read them.
 PARSER_FIXTURES := adt-defaults
@@ -81,7 +81,7 @@ PARSER_FIXTURE_DIR := crates/compact/analyzed-ir/tests/fixtures
 # executors read different compiler outputs of a fixture: the Rust IR
 # interpreter reads `compiler/analyzed-ir.sexp`, and the ts-driver runs
 # `contract/index.js` against the canonical @midnight-ntwrk/compact-runtime.
-CONFORMANCE_FIXTURES := bboard containers curve25519 defaults events indexing keccak kernel \
+CONFORMANCE_FIXTURES := bboard containers curve25519 defaults events generics indexing keccak kernel \
                         loops nested ops paths peers scopes secp256k1 secp256r1 sha512 shadowing \
                         slices structs tiny trees vectors wide_uint
 CONFORMANCE_DIR := tests/conformance

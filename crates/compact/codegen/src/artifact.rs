@@ -14,7 +14,8 @@
 use std::path::Path;
 
 use crate::types::{
-    Circuit, ContractInfo, FieldIndex, LedgerField, StorageKind, check_compiler_version,
+    Circuit, ContractInfo, FieldIndex, LedgerField, StorageKind, StructDeclaration,
+    check_compiler_version,
 };
 use compact_analyzed_ir as ir;
 
@@ -124,6 +125,27 @@ fn from_program(artifact: &ir::AnalyzedIr) -> Result<ContractInfo, ArtifactError
             check_circuit(&lowered).map(|()| lowered).map_err(|e| e.0)
         });
 
+    // An exported alias prints as `talias`, so only the declaration of a
+    // struct itself matches.
+    let struct_declarations = artifact
+        .elements
+        .iter()
+        .filter_map(|e| match e {
+            ir::ProgramElement::ExportTypedef {
+                type_vars,
+                ty: ir::Type::Struct { name, fields },
+                ..
+            } => Some((
+                name.clone(),
+                StructDeclaration {
+                    type_params: type_vars.clone(),
+                    fields: fields.clone(),
+                },
+            )),
+            _ => None,
+        })
+        .collect();
+
     Ok(ContractInfo {
         circuits,
         witnesses,
@@ -131,6 +153,7 @@ fn from_program(artifact: &ir::AnalyzedIr) -> Result<ContractInfo, ArtifactError
         constructor,
         helpers,
         natives,
+        struct_declarations,
     })
 }
 

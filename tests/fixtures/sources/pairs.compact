@@ -1,8 +1,8 @@
 pragma language_version >= 0.23;
 import CompactStandardLibrary;
 
-// A generic struct at two types. The bindings give one Rust struct per Compact
-// struct name, so they refuse this contract.
+// A generic struct at two types. The contract exports the struct, so the
+// bindings give it one generic Rust struct.
 
 export struct Pair<T> { first: T, second: T }
 

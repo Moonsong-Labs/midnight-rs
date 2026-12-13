@@ -8,6 +8,7 @@ mod circuits;
 mod constants;
 mod data_types;
 mod emit_ir;
+mod generics;
 pub(crate) mod helpers;
 mod ledger;
 pub(crate) mod types;
@@ -19,6 +20,8 @@ use quote::quote;
 
 use crate::types::ContractInfo;
 
+use generics::GenericStructs;
+
 /// Expansion context that centralises resolution state across all emitters.
 pub(crate) struct EmitCtxt<'a> {
     pub info: &'a ContractInfo,
@@ -26,6 +29,8 @@ pub(crate) struct EmitCtxt<'a> {
     pub crate_path: &'a TokenStream,
     /// The struct and enum types emitted so far, by name (deduplication).
     pub emitted_types: HashMap<String, crate::ir::Type>,
+    /// The structs that bind to one generic Rust struct.
+    generics: GenericStructs<'a>,
 }
 
 impl<'a> EmitCtxt<'a> {
@@ -39,6 +44,7 @@ impl<'a> EmitCtxt<'a> {
             contract_name,
             crate_path,
             emitted_types: HashMap::new(),
+            generics: GenericStructs::resolve(info),
         }
     }
 
@@ -46,23 +52,21 @@ impl<'a> EmitCtxt<'a> {
     pub fn expand(&mut self) -> TokenStream {
         let crate_path = self.crate_path;
         let constants = constants::emit_field_constants(&self.info.ledger);
-        let data_types = data_types::emit_data_types(
-            &self.info.ledger,
-            &self.info.circuits,
-            self.info.runnable_constructor(),
-            &self.info.witnesses,
-            &mut self.emitted_types,
-        );
-        let circuit_types = circuits::emit_circuit_types(&self.info.circuits, &self.info.witnesses);
+        let generics = &self.generics;
+        let data_types = data_types::emit_data_types(self.info, generics, &mut self.emitted_types);
+        let circuit_types =
+            circuits::emit_circuit_types(&self.info.circuits, &self.info.witnesses, generics);
         let ir_constants = circuit_calls::emit_circuit_ir_constants(self.info);
         let wrapper = ledger::emit_ledger_wrapper(
             &self.info.ledger,
             self.contract_name,
             &ir_constants,
             self.info,
+            generics,
         );
-        let pure_circuits = circuits::emit_pure_circuits(&self.info.circuits, self.contract_name);
-        let simulator = ledger::emit_simulator(self.info, self.contract_name);
+        let pure_circuits =
+            circuits::emit_pure_circuits(&self.info.circuits, self.contract_name, generics);
+        let simulator = ledger::emit_simulator(self.info, self.contract_name, generics);
 
         // Import midnight_contract via the facade so generated code can use
         // `midnight_contract::*` paths without forcing the calling crate to
@@ -177,7 +181,10 @@ mod tests {
     fn a_tuple_wider_than_the_runtime_decodes_is_a_compile_error() {
         use crate::ir::Type;
 
-        let tuple = |len: usize| type_to_tokens(&Type::Tuple(vec![Type::Boolean; len])).to_string();
+        let tuple = |len: usize| {
+            let tuple = Type::Tuple(vec![Type::Boolean; len]);
+            type_to_tokens(&tuple, &GenericStructs::default()).to_string()
+        };
         let widest = tuple(11);
         assert!(widest.starts_with('('), "{widest}");
         let wider = tuple(12);
