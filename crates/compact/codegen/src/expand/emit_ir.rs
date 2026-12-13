@@ -161,8 +161,8 @@ pub(crate) fn type_ref(t: &Type) -> TokenStream {
             quote! { __ir::Type::Contract { name: #name, circuits: #circuits } }
         }
         Type::Unknown => quote! { __ir::Type::Unknown },
-        // The interpreter pushes an inner `Map` only for the default of a
-        // `Map` type, so the embedding keeps the ADT whole.
+        // The interpreter builds the initial value of an inner ADT from its
+        // type, so the embedding keeps the ADT whole.
         Type::Adt { name, args } => {
             let name = s(name);
             let args = vec_of(args.iter().map(adt_arg));

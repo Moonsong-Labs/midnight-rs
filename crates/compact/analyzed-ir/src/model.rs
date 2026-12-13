@@ -239,6 +239,55 @@ impl Type {
         }
     }
 
+    /// The state that a ledger ADT starts with: the `initial-value` of its
+    /// declaration in `compiler/midnight-ledger.ss`. The compiler prints
+    /// `(null t)` for the default of an ADT `t` and leaves this expansion to
+    /// the consumer.
+    ///
+    /// Covers the ADTs that a ledger `Map` holds as values: `Counter`, `Map`,
+    /// `Set`, `List`, `MerkleTree` and `HistoricMerkleTree`. `None` for any
+    /// other type.
+    pub fn adt_initial_value(&self) -> Option<StateValue> {
+        let Type::Adt { name, args } = self else {
+            return None;
+        };
+        let zero = || {
+            StateValue::Cell(Box::new(Operand::Align {
+                value: BigUint::ZERO,
+                bytes: 8,
+            }))
+        };
+        let state = Operand::StateValue;
+        let blank_tree = |depth: &u64| {
+            state(StateValue::MerkleTree {
+                depth: *depth,
+                entries: Vec::new(),
+            })
+        };
+        Some(match (name.as_str(), args.as_slice()) {
+            ("Counter", []) => zero(),
+            ("Map", [AdtArg::Type(_), AdtArg::Type(_)]) | ("Set", [AdtArg::Type(_)]) => {
+                StateValue::Map(Vec::new())
+            }
+            ("List", [AdtArg::Type(_)]) => StateValue::Array(vec![
+                state(StateValue::Null),
+                state(StateValue::Null),
+                state(zero()),
+            ]),
+            ("MerkleTree", [AdtArg::Nat(depth), AdtArg::Type(_)]) => {
+                StateValue::Array(vec![blank_tree(depth), state(zero())])
+            }
+            ("HistoricMerkleTree", [AdtArg::Nat(depth), AdtArg::Type(_)]) => {
+                StateValue::Array(vec![
+                    blank_tree(depth),
+                    state(zero()),
+                    state(StateValue::Map(Vec::new())),
+                ])
+            }
+            _ => return None,
+        })
+    }
+
     /// A description of the first ADT or type variable in this type.
     ///
     /// Neither is a value type, so no consumer can execute a value that holds

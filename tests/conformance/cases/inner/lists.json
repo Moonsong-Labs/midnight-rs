@@ -1,0 +1,12 @@
+{
+  "fixture": "inner",
+  "constructor": { "args": [] },
+  "steps": [
+    { "circuit": "enqueue", "args": [{ "uint": "1" }, { "uint": "10" }] },
+    { "circuit": "enqueue", "args": [{ "uint": "1" }, { "uint": "20" }] },
+    { "circuit": "enqueue", "args": [{ "uint": "2" }, { "uint": "30" }] },
+    { "circuit": "dequeue", "args": [{ "uint": "1" }] },
+    { "circuit": "clear_queue", "args": [{ "uint": "1" }] },
+    { "circuit": "enqueue", "args": [{ "uint": "1" }, { "uint": "40" }] }
+  ]
+}

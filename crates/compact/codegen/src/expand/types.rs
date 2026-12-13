@@ -115,7 +115,7 @@ pub(crate) fn type_to_tokens(ty: &Type, generics: &GenericStructs) -> TokenStrea
             quote! { #ident }
         }
         // `artifact::check_type` refuses each in a value position, and the
-        // accessor of a map of maps names the inner map's types instead.
+        // accessor of a map of ADTs names the inner ADT's accessor instead.
         Type::Adt { .. } | Type::Unknown => {
             quote! { Vec<u8> }
         }

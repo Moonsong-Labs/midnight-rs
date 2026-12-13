@@ -1,7 +1,7 @@
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
 
-use crate::ir::Type;
+use crate::ir::{AdtArg, Type};
 use crate::types::{Circuit, FieldIndex, LedgerField, StorageKind};
 
 use super::circuit_calls::typed_params;
@@ -650,15 +650,32 @@ fn storage_arg_tokens(ty: Option<&Type>, generics: &GenericStructs) -> TokenStre
 }
 
 /// The `V` of the `MapAccessor` of a map whose values have type `ty`: the
-/// accessor of an inner `Map`, or the Rust type of any other value.
+/// accessor of an inner ADT (a `u64` for a `Counter`), or the Rust type of a
+/// value type.
 fn map_value_tokens(ty: Option<&Type>, generics: &GenericStructs) -> TokenStream {
-    match ty.and_then(Type::as_map) {
-        Some((key, value)) => {
+    let Some(Type::Adt { name, args }) = ty else {
+        return storage_arg_tokens(ty, generics);
+    };
+    match (name.as_str(), args.as_slice()) {
+        ("Map", [AdtArg::Type(key), AdtArg::Type(value)]) => {
             let key = type_to_tokens(key, generics);
             let value = map_value_tokens(Some(value), generics);
             quote! { MapAccessor<'_, #key, #value> }
         }
-        None => storage_arg_tokens(ty, generics),
+        ("Counter", []) => quote! { u64 },
+        ("Set", [AdtArg::Type(elem)]) => {
+            let elem = type_to_tokens(elem, generics);
+            quote! { SetAccessor<'_, #elem> }
+        }
+        ("List", [AdtArg::Type(elem)]) => {
+            let elem = type_to_tokens(elem, generics);
+            quote! { ListAccessor<'_, #elem> }
+        }
+        ("MerkleTree" | "HistoricMerkleTree", [AdtArg::Nat(_), AdtArg::Type(_)]) => {
+            quote! { MerkleTreeAccessor<'_> }
+        }
+        // `artifact::check_map_value` refuses any other ADT.
+        _ => storage_arg_tokens(ty, generics),
     }
 }
 

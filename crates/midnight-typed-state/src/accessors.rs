@@ -14,8 +14,10 @@ use crate::StateError;
 /// The accessor provides typed lookup and iteration by converting keys and values
 /// through `Into<AlignedValue>` / `TryFrom<&ValueSlice>`.
 ///
-/// For a map whose values are maps, `V` is the `MapAccessor` of the inner map,
-/// and `get` returns that accessor for the map that a key holds.
+/// For a map whose values are ADTs, `V` is what a read of the inner ADT gives:
+/// its `MapAccessor`, `SetAccessor`, `ListAccessor` or `MerkleTreeAccessor`,
+/// or a `u64` for a `Counter`. Then `get` returns that `V` for the ADT that a
+/// key holds.
 pub struct MapAccessor<'a, K, V> {
     map: Cow<'a, HashMap<AlignedValue, StateValue<InMemoryDB>, InMemoryDB>>,
     _phantom: PhantomData<(K, V)>,
@@ -102,13 +104,58 @@ where
     }
 }
 
+impl<'a, K, T> MapAccessor<'a, K, SetAccessor<'a, T>>
+where
+    K: Into<AlignedValue>,
+{
+    /// Looks up a key in a map whose values are sets, and wraps the set that
+    /// the key holds.
+    ///
+    /// Returns `None` if the key is not present. Returns `Some(Err(..))` if the
+    /// key holds a value that is not a `Set`.
+    pub fn get(&self, key: K) -> Option<Result<SetAccessor<'a, T>, StateError>> {
+        let value = self.map.get(&key.into())?;
+        Some(SetAccessor::from_state(&value).map(SetAccessor::into_owned))
+    }
+}
+
+impl<'a, K, T> MapAccessor<'a, K, ListAccessor<'a, T>>
+where
+    K: Into<AlignedValue>,
+{
+    /// Looks up a key in a map whose values are lists, and wraps the list that
+    /// the key holds.
+    ///
+    /// Returns `None` if the key is not present. Returns `Some(Err(..))` if the
+    /// key holds a value that is not a `List`.
+    pub fn get(&self, key: K) -> Option<Result<ListAccessor<'a, T>, StateError>> {
+        let value = self.map.get(&key.into())?;
+        Some(ListAccessor::from_state(&value).map(ListAccessor::into_owned))
+    }
+}
+
+impl<'a, K> MapAccessor<'a, K, MerkleTreeAccessor<'a>>
+where
+    K: Into<AlignedValue>,
+{
+    /// Looks up a key in a map whose values are `MerkleTree`s or
+    /// `HistoricMerkleTree`s, and wraps the tree that the key holds.
+    ///
+    /// Returns `None` if the key is not present. Returns `Some(Err(..))` if the
+    /// key holds a value that is not a tree.
+    pub fn get(&self, key: K) -> Option<Result<MerkleTreeAccessor<'a>, StateError>> {
+        let value = self.map.get(&key.into())?;
+        Some(MerkleTreeAccessor::from_state(&value).map(MerkleTreeAccessor::into_owned))
+    }
+}
+
 /// Typed accessor for a Midnight contract set field.
 ///
 /// Sets are stored as `HashMap<AlignedValue, StateValue<InMemoryDB>, InMemoryDB>`
 /// where every value is `StateValue::Null`. The accessor provides typed membership
 /// checks and iteration over the key set.
 pub struct SetAccessor<'a, T> {
-    map: &'a HashMap<AlignedValue, StateValue<InMemoryDB>, InMemoryDB>,
+    map: Cow<'a, HashMap<AlignedValue, StateValue<InMemoryDB>, InMemoryDB>>,
     _phantom: PhantomData<T>,
 }
 
@@ -120,9 +167,16 @@ impl<'a, T> SetAccessor<'a, T> {
     /// Returns an error if `sv` is not a `Map`.
     pub fn from_state(sv: &'a StateValue<InMemoryDB>) -> Result<Self, StateError> {
         crate::nav::map_value(sv).map(|map| Self {
-            map,
+            map: Cow::Borrowed(map),
             _phantom: PhantomData,
         })
+    }
+
+    fn into_owned(self) -> SetAccessor<'static, T> {
+        SetAccessor {
+            map: Cow::Owned(self.map.into_owned()),
+            _phantom: PhantomData,
+        }
     }
 
     /// Returns the number of elements in the set.
@@ -170,7 +224,7 @@ const LIST_LENGTH: usize = 2;
 /// `[Null, Null, Cell(0)]`. `pushFront` puts a new node in front, so index 0 is the
 /// element pushed last.
 pub struct ListAccessor<'a, T> {
-    node: &'a StateValue<InMemoryDB>,
+    node: Cow<'a, StateValue<InMemoryDB>>,
     len: usize,
     _phantom: PhantomData<T>,
 }
@@ -194,10 +248,18 @@ impl<'a, T> ListAccessor<'a, T> {
         let len = usize::try_from(len)
             .map_err(|_| StateError::Conversion(InvalidBuiltinDecode("usize")))?;
         Ok(Self {
-            node: sv,
+            node: Cow::Borrowed(sv),
             len,
             _phantom: PhantomData,
         })
+    }
+
+    fn into_owned(self) -> ListAccessor<'static, T> {
+        ListAccessor {
+            node: Cow::Owned(self.node.into_owned()),
+            len: self.len,
+            _phantom: PhantomData,
+        }
     }
 
     /// Returns the number of elements in the list.
@@ -224,7 +286,9 @@ where
         if index >= self.len {
             return None;
         }
-        let node = (0..index).try_fold(self.node, |node, _| crate::nav::get_field(node, LIST_TAIL));
+        let node = (0..index).try_fold(&*self.node, |node, _| {
+            crate::nav::get_field(node, LIST_TAIL)
+        });
         Some(node.and_then(list_head))
     }
 
@@ -233,7 +297,7 @@ where
     /// Yields [`Self::len`] items. The first `Err`, for a malformed node or an
     /// element that does not convert, ends the iteration.
     pub fn iter(&self) -> impl Iterator<Item = Result<T, StateError>> + '_ {
-        let mut next = Some(Ok(self.node));
+        let mut next = Some(Ok(&*self.node));
         (0..self.len).map_while(move |_| match next.take()? {
             Ok(node) => {
                 let head = list_head(node);
@@ -264,9 +328,10 @@ where
 /// - `[0]`: `StateValue::BoundedMerkleTree(MerkleTree<(), InMemoryDB>)`, the live tree.
 /// - `[1]`: `StateValue::Cell(u64)`, the `first_free` index.
 /// - `[2]`: `HistoricMerkleTree` only. `StateValue::Map` from each past root to
-///   `Null`. It starts with the root of the blank tree.
+///   `Null`. A ledger field starts with the root of the blank tree. A tree that
+///   a ledger `Map` holds starts with no root.
 pub struct MerkleTreeAccessor<'a> {
-    tree: &'a MerkleTree<(), InMemoryDB>,
+    tree: Cow<'a, MerkleTree<(), InMemoryDB>>,
     first_free: u64,
 }
 
@@ -301,7 +366,17 @@ impl<'a> MerkleTreeAccessor<'a> {
         // Element [1]: Cell containing u64 (first_free counter)
         let first_free = crate::nav::cell_as(crate::nav::get_field(sv, 1)?)?;
 
-        Ok(Self { tree, first_free })
+        Ok(Self {
+            tree: Cow::Borrowed(tree),
+            first_free,
+        })
+    }
+
+    fn into_owned(self) -> MerkleTreeAccessor<'static> {
+        MerkleTreeAccessor {
+            tree: Cow::Owned(self.tree.into_owned()),
+            first_free: self.first_free,
+        }
     }
 
     /// Returns the height of the merkle tree.

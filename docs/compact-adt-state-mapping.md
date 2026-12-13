@@ -80,7 +80,7 @@ StateValue::Map({
 
 Operations: `has`, `lookup`, `insert`, `update`, `remove`, `isEmpty`, `size`, `resetToDefault`.
 
-The value type `V` can itself be an ADT (the `ADT/Type` parameter kind), allowing nested structures like `Map<Field, Set<Field>>`. Each entry then holds the `StateValue` of that ADT in place of a `Cell`. The SDK runs and reads a `Map` whose values are `Map`s, where `default<V>` and `insertDefault` insert an empty `Map({})`. It refuses any other ADT as a map value at load.
+The value type `V` can itself be an ADT (the `ADT/Type` parameter kind), allowing nested structures like `Map<Field, Set<Field>>`. Each entry then holds the `StateValue` of that ADT in place of a `Cell`. The SDK runs and reads a `Map` whose values are `Counter`s, `Map`s, `Set`s, `List`s, `MerkleTree`s or `HistoricMerkleTree`s. `default<V>` and `insertDefault` insert the `initial-value` that the compiler declares for the ADT. So an inner `HistoricMerkleTree` starts with an empty map of past roots, while a field of that type starts with the root of the blank tree. The generated accessor of the field reads an inner ADT through the accessor of its kind, and an inner `Counter` as a `u64`.
 
 ### List\<T\>
 
