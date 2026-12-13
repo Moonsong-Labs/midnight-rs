@@ -18,6 +18,11 @@ fn main() {
     };
     assert_eq!(simulator.second_color(colors).unwrap(), Color::Green);
 
+    // `Pair<Amount>` and `Pair<Uint<64>>` share one struct that takes no type
+    // argument.
+    let amounts: Pair = simulator.ledger().amounts().unwrap();
+    assert_eq!(amounts, Pair { first: 0, second: 0 });
+
     simulator.paint().unwrap();
     assert_eq!(
         simulator.ledger().colors().unwrap(),

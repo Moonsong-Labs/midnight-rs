@@ -1,0 +1,14 @@
+pragma language_version >= 0.23;
+import CompactStandardLibrary;
+
+// Struct instantiations that the bindings refuse. The analyzed IR has no
+// declaration of a struct that the contract does not export, and leaves out
+// the size parameters of a declaration.
+
+struct Hidden<T> { first: T, second: T }
+export struct Sized<#n> { items: Vector<n, Field> }
+
+export ledger fields: Hidden<Field>;
+export ledger tags: Hidden<Bytes<32>>;
+export ledger two: Sized<2>;
+export ledger three: Sized<3>;

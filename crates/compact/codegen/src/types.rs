@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fmt;
 
 /// The `major.minor` of the compactc at `COMPACT_REV` in the root `Makefile`,
@@ -107,6 +108,9 @@ pub struct ContractInfo {
     /// Native declarations. A witness-class native also appends to the
     /// private transcript, so the interpreter needs them to route a call.
     pub natives: Vec<crate::ir::Native>,
+    /// The declarations of the structs that the contract exports, by struct
+    /// name.
+    pub struct_declarations: HashMap<String, StructDeclaration>,
 }
 
 impl ContractInfo {
@@ -114,6 +118,20 @@ impl ContractInfo {
     pub(crate) fn runnable_constructor(&self) -> Option<&crate::ir::Circuit> {
         self.constructor.as_ref()?.as_ref().ok()
     }
+}
+
+/// The declaration of a struct that the contract exports: its type
+/// parameters, and its fields in terms of them.
+///
+/// The analyzed IR leaves out a size parameter. A field prints each use of
+/// one as a fixed size.
+#[derive(Debug)]
+pub struct StructDeclaration {
+    /// The type parameters in declaration order.
+    pub type_params: Vec<String>,
+    /// Each field with its type, in which a type parameter is a
+    /// [`crate::ir::Type::TypeVar`].
+    pub fields: Vec<(String, crate::ir::Type)>,
 }
 
 /// One field in a contract's on-chain state, read from a ledger binding of

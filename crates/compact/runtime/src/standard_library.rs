@@ -2,9 +2,9 @@
 //! [`Either`] and [`MerkleTreePath`], the path's [`MerkleTreePathEntry`], and
 //! the event [`Misc`].
 //!
-//! Generated bindings use the generic structs for every instantiation. One
-//! generated struct per Compact struct name cannot hold two instantiations of
-//! it.
+//! Generated bindings use the generic structs for every instantiation. The
+//! analyzed IR declares a struct only when the contract exports it, so
+//! generated code cannot declare these structs for every contract.
 
 use midnight_onchain_runtime::ops::{LogEventType, VersionedLogItem};
 use midnight_typed_state::{
