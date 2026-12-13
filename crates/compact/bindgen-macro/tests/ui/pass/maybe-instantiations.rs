@@ -7,23 +7,21 @@ compact_bindgen::contract!(
     "../../../../crates/midnight-contract/tests/fixtures/election/compiler/analyzed-ir.sexp"
 );
 
-use compact_bindgen::midnight_contract::runtime::Maybe;
-use compact_bindgen::{Bytes, TransientFr, Vector};
+use compact_bindgen::midnight_contract::runtime::{Maybe, MerkleTreePath, MerkleTreePathEntry};
+use compact_bindgen::{Bytes, MerkleTreeDigest, TransientFr, Vector};
 
 struct Voter {
     listed: bool,
 }
 
-fn any_path() -> MerkleTreePath {
+fn any_path() -> MerkleTreePath<10, Bytes<32>> {
     let entry = MerkleTreePathEntry {
-        sibling: MerkleTreeDigest {
-            field: TransientFr::from(0u64),
-        },
+        sibling: MerkleTreeDigest(TransientFr::from(0u64)),
         goes_left: false,
     };
     MerkleTreePath {
         leaf: Bytes([0; 32]),
-        path: Vector([(); 10].map(|_| entry.clone())),
+        path: Vector([entry; 10]),
     }
 }
 
@@ -54,7 +52,7 @@ impl Witnesses for Voter {
         &self,
         _: &mut u64,
         _: Bytes<32>,
-    ) -> Result<Maybe<MerkleTreePath>, WitnessError> {
+    ) -> Result<Maybe<MerkleTreePath<10, Bytes<32>>>, WitnessError> {
         Ok(Maybe {
             is_some: self.listed,
             value: any_path(),
@@ -65,7 +63,7 @@ impl Witnesses for Voter {
         &self,
         _: &mut u64,
         _: Bytes<32>,
-    ) -> Result<Maybe<MerkleTreePath>, WitnessError> {
+    ) -> Result<Maybe<MerkleTreePath<10, Bytes<32>>>, WitnessError> {
         Ok(Maybe {
             is_some: false,
             value: any_path(),

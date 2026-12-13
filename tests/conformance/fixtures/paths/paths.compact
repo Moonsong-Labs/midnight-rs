@@ -1,0 +1,34 @@
+// Conformance corpus contract: Merkle tree paths that witnesses return, at two
+// depths and two leaf types, checked against the trees they prove membership
+// in. A path is a circuit result, and so is the digest of a path.
+
+pragma language_version >= 0.16.0;
+import CompactStandardLibrary;
+
+export ledger fields: MerkleTree<2, Field>;
+export ledger tags: MerkleTree<3, Bytes<32>>;
+
+witness field_path(): MerkleTreePath<2, Field>;
+witness tag_path(): MerkleTreePath<3, Bytes<32>>;
+
+export circuit add_field(leaf: Field): [] {
+  fields.insert(disclose(leaf));
+}
+
+export circuit add_tag(leaf: Bytes<32>): [] {
+  tags.insert(disclose(leaf));
+}
+
+// Returns the witness's path after checking it against `fields`.
+export circuit prove_field(): MerkleTreePath<2, Field> {
+  const path = disclose(field_path());
+  assert(fields.checkRoot(merkleTreePathRoot<2, Field>(path)), "the path is not in fields");
+  return path;
+}
+
+// Returns the root of the witness's path after checking it against `tags`.
+export circuit prove_tag(): MerkleTreeDigest {
+  const root = merkleTreePathRoot<3, Bytes<32>>(disclose(tag_path()));
+  assert(tags.checkRoot(root), "the path is not in tags");
+  return root;
+}
