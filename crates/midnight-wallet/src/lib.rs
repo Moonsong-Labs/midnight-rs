@@ -23,11 +23,18 @@
 //! The indexer is the wallet's **sole** data source: shielded state, dust
 //! state, the unshielded UTXO set, and the ledger parameters used for fee
 //! and TTL math are all rebuilt from indexer subscriptions and blocks.
-//! Nothing is cross-checked against a node. A hostile or compromised
-//! indexer can therefore fabricate UTXOs the chain does not contain (the
-//! node rejects transactions built from them) or withhold real ones (funds
-//! look missing until a sync against an honest indexer), so point the
-//! provider at an indexer trusted as much as the node.
+//!
+//! The sync checks the indexer's position against the node, not its
+//! answers. Each sync compares the indexer's latest block with the node's
+//! finalized head, at the lower of the two heights. Different blocks there
+//! fail the sync with [`WalletError::IndexerChainMismatch`], and an indexer
+//! that trails the head logs a warning. The events, UTXOs and parameters
+//! that the indexer serves are not checked against the node. A hostile or
+//! compromised indexer on the node's chain can therefore fabricate UTXOs the
+//! chain does not contain (the node rejects transactions built from them) or
+//! withhold real ones (funds look missing until a sync against an honest
+//! indexer), so point the provider at an indexer trusted as much as the
+//! node.
 //!
 //! What sync does enforce is the *shape* of the data: event ids must not go
 //! backwards within a subscription connection
@@ -38,10 +45,7 @@
 //! ([`WalletError::CorruptParameters`]). Sync keeps the owner address of a
 //! UTXO as it comes, because the subscription asks for the UTXOs of one
 //! address. These checks catch corruption and protocol violations, not
-//! dishonesty. Actively cross-checking indexer
-//! answers against the node (e.g. `midnight_queryUnshielded`) is
-//! explicitly out of scope; revisit if a threat model requires operating
-//! against an untrusted indexer.
+//! dishonesty.
 //!
 //! ```rust,no_run
 //! use midnight_provider::MidnightProvider;
@@ -66,6 +70,7 @@ mod balance;
 mod builds;
 mod generation;
 mod keys;
+mod liveness;
 mod local;
 mod pending;
 mod pre_fork;

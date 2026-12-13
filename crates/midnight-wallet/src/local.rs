@@ -18,6 +18,7 @@ use tokio_util::task::AbortOnDropHandle;
 
 use crate::SyncProgress;
 use crate::background::{self, BackgroundSync};
+use crate::liveness::check_indexer;
 use crate::pending::PendingBook;
 use crate::state::WalletState;
 use crate::sync::{SyncPlan, require_same_chain};
@@ -181,11 +182,19 @@ impl Wallet {
     /// the replay and moves it forward after the commit. A chain that the pin
     /// no longer matches fails the sync with [`WalletError::ChainMismatch`].
     ///
+    /// After the replay, the sync compares the indexer's latest block with
+    /// the finalized head of `chain`, at the lower of the two heights.
+    /// Different blocks there fail the sync with
+    /// [`WalletError::IndexerChainMismatch`]. An indexer that trails the
+    /// finalized head logs a warning and does not fail the sync. A node that
+    /// cannot answer skips this check.
+    ///
     /// # Errors
     ///
-    /// [`WalletError::ChainMismatch`] as above, the error of a replay that
-    /// fails, and [`WalletError::SyncTaskJoin`] when the runtime shuts down
-    /// during the replay. A failed sync commits nothing.
+    /// [`WalletError::ChainMismatch`] and
+    /// [`WalletError::IndexerChainMismatch`] as above, the error of a replay
+    /// that fails, and [`WalletError::SyncTaskJoin`] when the runtime shuts
+    /// down during the replay. A failed sync commits nothing.
     pub async fn sync(&self, chain: &dyn ChainView) -> Result<(), WalletError> {
         let _sync = self.sync.lock().await;
         self.resync_held(chain).await
@@ -320,9 +329,13 @@ impl Wallet {
 
     /// [`Self::sync`], for a caller that holds `self.sync`.
     async fn resync_held(&self, chain: &dyn ChainView) -> Result<(), WalletError> {
-        let (pin, snapshot) = {
+        let (pin, snapshot, indexer) = {
             let wallet = self.state.read().await;
-            (wallet.chain_pin().cloned(), wallet.snapshot_dir())
+            (
+                wallet.chain_pin().cloned(),
+                wallet.snapshot_dir(),
+                wallet.indexer().clone(),
+            )
         };
 
         // Take the replacement pin before the check; see
@@ -351,6 +364,7 @@ impl Wallet {
                 Err(error) => return Err(WalletError::SyncTaskJoin(error.to_string())),
             },
         };
+        check_indexer(&indexer, chain).await?;
         self.state.write().await.commit_resync(commit)?;
 
         // Move the pin forward with the commit, so a wallet that runs for a

@@ -5,7 +5,7 @@
 //! every ledger generation.
 
 use hex::FromHex;
-use midnight_indexer_client::{IndexerEndpoint, IndexerError, SubscriptionClient};
+use midnight_indexer_client::{BlockOffset, IndexerEndpoint, IndexerError, SubscriptionClient};
 use midnight_types::build::{SpentUtxoKey, TrackedUtxo};
 use midnight_types::{HashOutput, UnshieldedTokenType};
 use serde::Deserialize;
@@ -200,28 +200,43 @@ fn order_regression(msg_id: i64, conn_high: Option<i64>) -> Option<i64> {
 
 /// The indexer's latest block.
 ///
-/// The query retries on the replay loops' reconnect bound and backoff, so a
-/// sync or a resync survives the same brief indexer outage as its event
-/// streams.
+/// The query retries as [`block_at`] does.
 pub(crate) async fn latest_block(
     indexer: &IndexerEndpoint,
 ) -> Result<midnight_indexer_client::Block, WalletError> {
     info!("fetching latest block from indexer");
+    block_at(indexer, None)
+        .await?
+        .ok_or_else(|| WalletError::Sync("no blocks available from indexer".into()))
+}
+
+/// The indexer's block at `offset`, or its latest block when `offset` is
+/// `None`. `None` when the indexer has no such block.
+///
+/// The query retries on the replay loops' reconnect bound and backoff, so a
+/// sync or a resync survives the same brief indexer outage as its event
+/// streams.
+pub(crate) async fn block_at(
+    indexer: &IndexerEndpoint,
+    offset: Option<BlockOffset>,
+) -> Result<Option<midnight_indexer_client::Block>, WalletError> {
+    let request = if offset.is_some() {
+        "block"
+    } else {
+        "latest block"
+    };
     let indexer_client = midnight_indexer_client::IndexerClient::new(indexer.clone())
-        .map_err(|e| gave_up("latest block", e))?;
+        .map_err(|e| gave_up(request, e))?;
     let mut retries = 0;
     loop {
-        match indexer_client.get_block(None).await {
-            Ok(block) => {
-                return block
-                    .ok_or_else(|| WalletError::Sync("no blocks available from indexer".into()));
-            }
+        match indexer_client.get_block(offset.clone()).await {
+            Ok(block) => return Ok(block),
             Err(e) if e.is_retryable() && retries < RECONNECT_MAX_RETRIES => {
                 retries += 1;
-                warn!(retries, error = %with_causes(&e), "fetch latest block failed, retrying");
+                warn!(request, retries, error = %with_causes(&e), "indexer query failed, retrying");
                 tokio::time::sleep(reconnect_delay(retries)).await;
             }
-            Err(e) => return Err(gave_up("latest block", e)),
+            Err(e) => return Err(gave_up(request, e)),
         }
     }
 }

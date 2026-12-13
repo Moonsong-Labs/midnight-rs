@@ -12,6 +12,9 @@
 //!   starts.
 //! - `BackgroundSync::wait_until` outlasts a failed pass, and ends when a
 //!   panic ends the task.
+//! - Each sync entry point refuses an indexer of another chain than its
+//!   node, and a first sync refuses it before it opens a subscription. A
+//!   node that trails the indexer passes that check.
 //!
 //! The mock serves both indexer protocols on one port: GraphQL-over-HTTP
 //! (`get_block`) and `graphql-transport-ws` subscriptions (via
@@ -27,7 +30,7 @@ use std::time::Duration;
 use midnight_helpers::INITIAL_PARAMETERS;
 use midnight_helpers::midnight_serialize::tagged_serialize;
 use midnight_indexer_client::testutil::{
-    ServerWs, bind, ledger_event, next_json, read_http_request, send_next, subscriber_handshake,
+    ServerWs, bind, ledger_event, next_json, read_json_body, send_next, subscriber_handshake,
     unshielded_progress, write_json_response,
 };
 use midnight_provider::{BlockHash, MidnightProvider};
@@ -62,6 +65,8 @@ struct MockState {
     /// When set, the block query answers with a GraphQL error. The client
     /// does not retry that error, so a resync fails at once.
     fail_block: AtomicBool,
+    /// When set, the mock serves the blocks of chain B; see `chain_block`.
+    replaced: AtomicBool,
 }
 
 async fn spawn_mock() -> (String, Arc<MockState>) {
@@ -137,30 +142,38 @@ async fn drain(ws: &mut ServerWs) {
     while next_json(ws).await.is_some() {}
 }
 
-/// Serve one GraphQL HTTP request. Every query in the exercised paths is
-/// `get_block(None)`, so the response is the same post-genesis block carrying
-/// valid ledger parameters, or a GraphQL error when `fail_block` is set.
+/// The height of the latest block that the mock serves.
+const MOCK_HEIGHT: u64 = 5;
+
+/// Serve one GraphQL HTTP request. Every query in the exercised paths is a
+/// block query, so the response is the block at the height that the query
+/// names, or at [`MOCK_HEIGHT`] when it names none. A GraphQL error is the
+/// response when `fail_block` is set.
 async fn handle_http(mut stream: TcpStream, state: &MockState) {
-    if read_http_request(&mut stream).await.is_none() {
+    let Some(query) = read_json_body(&mut stream).await else {
         return;
-    }
+    };
     let body = if state.fail_block.load(Ordering::SeqCst) {
         json!({ "errors": [{ "message": "the mock refuses the block query" }] }).to_string()
     } else {
-        block_response()
+        let height = query["variables"]["offset"]["height"]
+            .as_u64()
+            .unwrap_or(MOCK_HEIGHT);
+        block_response(state.replaced.load(Ordering::SeqCst), height)
     };
     write_json_response(&mut stream, "200 OK", &body).await;
 }
 
-/// The block, with the parameters of ledger 9.
-fn block_response() -> String {
+/// The block at `height` of the chain that `replaced` names, with the
+/// parameters of ledger 9.
+fn block_response(replaced: bool, height: u64) -> String {
     let mut params = Vec::new();
     tagged_serialize(&INITIAL_PARAMETERS, &mut params).unwrap();
     json!({
         "data": {
             "block": {
-                "hash": "00".repeat(32),
-                "height": 5,
+                "hash": hex::encode(chain_block(replaced, height).as_bytes()),
+                "height": height,
                 "protocolVersion": 1,
                 "timestamp": 1_000_000_i64,
                 "author": null,
@@ -189,7 +202,7 @@ fn provider() -> MidnightProvider {
 }
 
 /// A node that answers no query. A wallet synced from it holds no chain pin,
-/// so its later syncs send the chain view no query either.
+/// and each of its syncs skips the indexer check.
 struct SilentNode;
 
 #[async_trait::async_trait]
@@ -337,11 +350,18 @@ async fn dropping_sync_handle_aborts_sync_and_closes_subscriptions() {
     .await;
 }
 
-/// A chain that can be replaced under the wallet, on command.
+/// The block of chain A at `height`, or of chain B once it `replaced` A.
+/// Chain A's hashes start with `0xaa` and chain B's with `0xbb`, and each
+/// ends with the height.
+fn chain_block(replaced: bool, height: u64) -> BlockHash {
+    let mut hash = BlockHash::from_low_u64_be(height);
+    hash.0[0] = if replaced { 0xbb } else { 0xaa };
+    hash
+}
+
+/// The node of a chain that can be replaced under the wallet, on command.
 ///
-/// Chain A's hashes start with `0xaa` and end with the height, and it is 100
-/// blocks tall. Chain B replaced it, its hashes start with `0xbb`, and it is
-/// taller.
+/// Chain A is 100 blocks tall. Chain B replaced it, and it is taller.
 struct SwappableChain {
     replaced: AtomicBool,
 }
@@ -361,13 +381,10 @@ impl SwappableChain {
 #[async_trait::async_trait]
 impl midnight_wallet::chain_pin::ChainView for SwappableChain {
     async fn block_hashes_at(&self, height: u64) -> Option<Vec<BlockHash>> {
-        let mut hash = BlockHash::from_low_u64_be(height);
-        hash.0[0] = if self.replaced.load(Ordering::SeqCst) {
-            0xbb
-        } else {
-            0xaa
-        };
-        Some(vec![hash])
+        Some(vec![chain_block(
+            self.replaced.load(Ordering::SeqCst),
+            height,
+        )])
     }
 
     async fn finalized_height(&self) -> Option<u64> {
@@ -420,7 +437,9 @@ async fn a_chain_replaced_during_a_resync_is_caught_by_the_next_one() {
         tokio::time::timeout(Duration::from_secs(30), wallet.sync(&chain)),
         async {
             tokio::time::sleep(Duration::from_secs(2)).await;
+            // A reset devnet replaces the chain of the node and the indexer.
             chain.replace();
+            state.replaced.store(true, Ordering::SeqCst);
         }
     );
     resync
@@ -438,6 +457,89 @@ async fn a_chain_replaced_during_a_resync_is_caught_by_the_next_one() {
         matches!(err, WalletError::ChainMismatch { .. }),
         "expected ChainMismatch, got {err:?}"
     );
+}
+
+/// An indexer of another chain than the node fails each kind of sync.
+///
+/// The first sync refuses before its replay opens a subscription. A check
+/// after that replay leaves the other chain's cursors in the snapshot, and a
+/// later sync against the right indexer resumes them past the chain pin.
+#[tokio::test]
+async fn an_indexer_of_another_chain_fails_the_sync() {
+    let (url, state) = spawn_mock().await;
+    let node = SwappableChain::new();
+    let wallet = builder()
+        .sync(&node, &url)
+        .await
+        .expect("initial sync against the mock indexer");
+
+    state.replaced.store(true, Ordering::SeqCst);
+    let opened = state.opened_subs.load(Ordering::SeqCst);
+    let first = builder()
+        .sync(&node, &url)
+        .await
+        .expect_err("a first sync must refuse the indexer");
+    let streamed = builder()
+        .sync_with_progress(&node, &url)
+        .await
+        .expect_err("a streamed first sync must refuse the indexer");
+    assert_eq!(
+        state.opened_subs.load(Ordering::SeqCst),
+        opened,
+        "a first sync must refuse before its replay"
+    );
+    let resync = wallet
+        .sync(&node)
+        .await
+        .expect_err("a resync must refuse the indexer");
+    for err in [first, streamed, resync] {
+        assert!(
+            matches!(err, WalletError::IndexerChainMismatch { height, .. } if height == MOCK_HEIGHT),
+            "expected IndexerChainMismatch at the indexer's height, got {err:?}"
+        );
+    }
+}
+
+/// The node of chain A, with its finalized head below the mock indexer's
+/// latest block. It holds no block above that head.
+struct TrailingNode;
+
+const TRAILING_HEIGHT: u64 = MOCK_HEIGHT - 2;
+
+#[async_trait::async_trait]
+impl midnight_wallet::chain_pin::ChainView for TrailingNode {
+    async fn block_hashes_at(&self, height: u64) -> Option<Vec<BlockHash>> {
+        Some(if height <= TRAILING_HEIGHT {
+            vec![chain_block(false, height)]
+        } else {
+            Vec::new()
+        })
+    }
+
+    async fn finalized_height(&self) -> Option<u64> {
+        Some(TRAILING_HEIGHT)
+    }
+}
+
+#[async_trait::async_trait]
+impl midnight_wallet::chain_pin::SyncSource for TrailingNode {
+    async fn network(&self) -> Option<Network> {
+        None
+    }
+}
+
+/// A node that trails the indexer passes the check.
+///
+/// The check reads the indexer's block at the node's finalized height. A
+/// check that compares the indexer's latest block there, or that compares at
+/// the indexer's height, reads a healthy indexer as another chain.
+#[tokio::test]
+async fn a_node_that_trails_the_indexer_passes_the_check() {
+    let (url, _state) = spawn_mock().await;
+    builder()
+        .sync(&TrailingNode, &url)
+        .await
+        .expect("an indexer on the node's chain, ahead of its finalized head");
 }
 
 /// Dropping the `BackgroundSync` aborts its task. The pass in flight closes
@@ -492,7 +594,7 @@ async fn a_failed_pass_is_recorded_and_the_next_pass_clears_it() {
     let wallet = Arc::new(synced_wallet(&url).await);
 
     state.fail_block.store(true, Ordering::SeqCst);
-    let sync = wallet.sync_in_background(Arc::new(provider()), PAUSE);
+    let sync = wallet.sync_in_background(Arc::new(SilentNode), PAUSE);
     wait_until("a failed pass", || {
         matches!(
             sync.last_error().as_deref(),

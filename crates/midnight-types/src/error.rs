@@ -41,6 +41,29 @@ pub enum WalletError {
         found: String,
     },
 
+    /// The indexer and the node name different blocks at a height that both
+    /// hold as finalized, so the two follow different chains. An example is
+    /// an indexer of a devnet that was reset while the node was not.
+    ///
+    /// A wallet sync compares the two at the lower of the indexer's latest
+    /// height and the node's finalized height. See `Wallet::sync` in
+    /// `midnight-wallet`. The sync that finds it commits nothing. To recover,
+    /// use an indexer and a node of the same chain.
+    #[error(
+        "the indexer and the node follow different chains: at finalized height {height}, \
+         the indexer names {indexer} and the node names {node}. \
+         Use an indexer and a node of the same chain."
+    )]
+    IndexerChainMismatch {
+        /// The height of the comparison: the lower of the indexer's latest
+        /// height and the node's finalized height.
+        height: u64,
+        /// The indexer's block hash at `height`, or `no block`.
+        indexer: String,
+        /// The node's block hash at `height`, or `no block`.
+        node: String,
+    },
+
     /// The indexer delivered an event id lower than one already delivered
     /// on the same subscription connection. Re-delivering already-applied
     /// events at the start of a (re)connection is legal (and deduped);
