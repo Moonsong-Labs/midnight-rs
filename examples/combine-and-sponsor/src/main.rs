@@ -31,8 +31,8 @@
 //! - The record of a fee-less call's private state (↔ midnight-js
 //!   `nextPrivateState` of `createUnprovenCallTx`). The SDK records nothing,
 //!   because only A sees the verdict of the transaction. After A's receipt,
-//!   B appends the state to its store, keyed by A's extrinsic hash, and
-//!   confirms it. B's next call starts from that state.
+//!   B records the state with `NextPrivateState::record`. B's next call
+//!   starts from that state.
 //!
 //! Nobody but the genesis-funded A needs Dust, so this runs on a fresh devnet
 //! (a freshly funded wallet accrues Dust only over ~a week, so B could not
@@ -49,7 +49,7 @@ use std::time::Duration;
 
 use anyhow::{Context, bail};
 use midnight_core::provider::{
-    FsPrivateStateProvider, Payment, PrivateStateProvider, TransactionRequest, merge_transactions,
+    FsPrivateStateProvider, Payment, TransactionRequest, merge_transactions,
 };
 use midnight_core::{MidnightProvider, Seed, Wallet};
 
@@ -119,15 +119,12 @@ async fn main() -> anyhow::Result<()> {
     // B's private-state store. A temp dir keeps the example repeatable.
     let store_dir = std::env::temp_dir().join("midnight-combine-and-sponsor-example");
     let _ = std::fs::remove_dir_all(&store_dir);
-    let store_b: Arc<dyn PrivateStateProvider> = Arc::new(FsPrivateStateProvider::for_wallet(
-        &store_dir,
-        wallet.unshielded_address(),
-    ));
+    let store_b = FsPrivateStateProvider::for_wallet(&store_dir, wallet.unshielded_address());
     let wallet_b = Arc::new(wallet);
     let provider_b = Arc::new(
         provider_b
             .with_wallet(Arc::clone(&wallet_b))
-            .with_private_state(Arc::clone(&store_b)),
+            .with_private_state(Arc::new(store_b)),
     );
     println!("   A and B synced.\n");
 
@@ -279,24 +276,7 @@ async fn main() -> anyhow::Result<()> {
 
     // --- B records the private state of its call, after A's receipt ---
     println!("5. B records the private state of its secret-counter call...");
-    let address = secret_b.address();
-    let parent = store_b.head_extrinsic(address).await?;
-    store_b
-        .append_pending(
-            address,
-            receipt.extrinsic_hash.0,
-            parent,
-            next_state.as_bytes(),
-        )
-        .await?;
-    store_b
-        .confirm(
-            address,
-            receipt.extrinsic_hash.0,
-            None,
-            receipt.block_hash.0,
-        )
-        .await?;
+    next_state.record(&receipt).await?;
     // B's next call reads the recorded state, so its witness discloses 2.
     let next = circuits.contribute().simulate().await?.value;
     if next != 2 {

@@ -172,10 +172,12 @@ pub enum ContractError {
         /// a call that recorded no snapshot.
         ///
         /// The journal head stays at the state before the call. A partial
-        /// success applied the guaranteed part of the call, so this state can
-        /// be the only record of a value that the witnesses gave to that
-        /// part, such as a one-time secret.
-        next_private_state: Option<crate::EncodedPrivateState>,
+        /// success can apply the part of the call before a
+        /// `kernel.checkpoint()`, so this state can be the only record of a
+        /// value that the witnesses gave to that part, such as a one-time
+        /// secret. To keep it, [`record`](crate::NextPrivateState::record) it
+        /// with the receipt in `not_applied`.
+        next_private_state: Option<Box<crate::NextPrivateState>>,
     },
 
     /// A deploy did not complete before the deploy deadline.

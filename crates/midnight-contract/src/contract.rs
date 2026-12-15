@@ -13,7 +13,8 @@ use crate::error::ContractError;
 use crate::state::populate_verifier_keys;
 use crate::zk_config::{IntoZkConfig, ZkConfigProvider};
 use midnight_provider::{
-    PendingTx, PreparedTx, PrivateStateProvider, ProviderError, TransactionHash, TransactionReceipt,
+    PendingTx, PreparedTx, PrivateStateError, PrivateStateProvider, ProviderError, TransactionHash,
+    TransactionReceipt,
 };
 
 /// A circuit call that landed on chain: the circuit's own result and events,
@@ -78,23 +79,83 @@ pub struct Simulated<T, L> {
     pub events: Vec<crate::runtime::VersionedLogItem<InMemoryDB>>,
 }
 
-/// A contract's private state in the encoding of its journal.
+/// The private state that a call's witnesses computed, which the contract's
+/// private-state journal does not hold.
 ///
-/// Its `Debug` prints only the length, because a private state can hold a
-/// secret.
-pub struct EncodedPrivateState(Vec<u8>);
+/// A fee-less call returns it in [`FeeLessCall::next_private_state`]. A call
+/// that the chain did not apply returns it in
+/// [`ContractError::TransactionFailed`]. [`record`](Self::record) writes it
+/// to the journal.
+///
+/// Its `Debug` prints only the address and the length, because a private
+/// state can hold a secret.
+pub struct NextPrivateState {
+    store: Arc<dyn PrivateStateProvider>,
+    address: String,
+    /// The extrinsic that wrote the journal head that the witnesses started
+    /// from, or `None` when they started from an empty journal.
+    depends_on: Option<[u8; 32]>,
+    state: Vec<u8>,
+}
 
-impl EncodedPrivateState {
-    /// The encoded state, as [`PrivateStateProvider::append_pending`] takes
-    /// it.
+impl NextPrivateState {
+    /// The state in the encoding of the journal.
     pub fn as_bytes(&self) -> &[u8] {
-        &self.0
+        &self.state
+    }
+
+    /// Record the state as the head of the contract's journal, confirmed in
+    /// the block of `receipt`. The next call on the contract starts from it.
+    ///
+    /// Give the receipt of the transaction that carried the call, after the
+    /// chain applied the call. For a fee-less call, that is the payer's
+    /// receipt. A caller in another process than the payer builds the
+    /// receipt from the payer's hashes.
+    ///
+    /// # Errors
+    ///
+    /// After an error the caller still holds the state, and can read it with
+    /// [`as_bytes`](Self::as_bytes).
+    ///
+    /// - [`PrivateStateError::JournalConflict`] when the journal head is no
+    ///   longer the state that the witnesses started from, because another
+    ///   call on the contract changed it. The record writes nothing.
+    /// - [`PrivateStateError::SnapshotAlreadyExists`] when the journal holds
+    ///   a snapshot under the receipt's extrinsic hash.
+    /// - Another [`PrivateStateError`] when the store fails. A failed confirm
+    ///   leaves the state as a `Pending` snapshot under the receipt's
+    ///   extrinsic hash.
+    pub async fn record(&self, receipt: &TransactionReceipt) -> Result<(), PrivateStateError> {
+        self.append_pending(receipt.extrinsic_hash).await?;
+        settle_snapshot(
+            &*self.store,
+            &self.address,
+            receipt.extrinsic_hash,
+            Ok(receipt),
+        )
+        .await
+    }
+
+    /// Append the state as a `Pending` snapshot under `extrinsic_hash`, on the
+    /// journal head that the witnesses started from.
+    async fn append_pending(&self, extrinsic_hash: ExtrinsicHash) -> Result<(), PrivateStateError> {
+        self.store
+            .append_pending(
+                &self.address,
+                extrinsic_hash.0,
+                self.depends_on,
+                &self.state,
+            )
+            .await
     }
 }
 
-impl std::fmt::Debug for EncodedPrivateState {
+impl std::fmt::Debug for NextPrivateState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "EncodedPrivateState({} bytes)", self.0.len())
+        f.debug_struct("NextPrivateState")
+            .field("address", &self.address)
+            .field("len", &self.state.len())
+            .finish_non_exhaustive()
     }
 }
 
@@ -114,14 +175,10 @@ pub struct FeeLessCall {
     /// The private state after the call's witnesses. `None` when the
     /// witnesses left it as it was.
     ///
-    /// Record it when the payer's transaction applied: append it with
-    /// [`PrivateStateProvider::append_pending`] on the journal head, keyed by
-    /// the extrinsic hash of the payer's receipt, then
-    /// [`PrivateStateProvider::confirm`] it with the receipt's block hash.
-    /// Until then, the next call on the contract starts from the state before
-    /// this call. Record it before another call on the contract changes the
-    /// journal head, because the witnesses started from that head.
-    pub next_private_state: Option<EncodedPrivateState>,
+    /// [`record`](NextPrivateState::record) it with the payer's receipt
+    /// after the payer's transaction applied. Until then, the next call on
+    /// the contract starts from the state before this call.
+    pub next_private_state: Option<NextPrivateState>,
 }
 
 /// A circuit call that ran locally, before the build of its transaction
@@ -167,14 +224,23 @@ impl PrivateStateChange {
     fn changed(&self) -> bool {
         self.after != self.baseline
     }
-}
 
-/// The `Pending` snapshot that a call or a deploy recorded, and the store that
-/// holds it.
-struct PendingSnapshot {
-    store: Arc<dyn PrivateStateProvider>,
-    /// The private state that the snapshot holds.
-    state: Vec<u8>,
+    /// The state after the witnesses, for `store` to hold in the journal of
+    /// `address`. `None` when the witnesses left the state as it was, or with
+    /// no store.
+    fn into_next(
+        self,
+        store: Option<Arc<dyn PrivateStateProvider>>,
+        address: &str,
+    ) -> Option<NextPrivateState> {
+        let store = store.filter(|_| self.changed())?;
+        Some(NextPrivateState {
+            store,
+            address: address.to_owned(),
+            depends_on: self.depends_on,
+            state: self.after,
+        })
+    }
 }
 
 /// Refuse to build a call for a contract with witnesses when no private-state
@@ -230,23 +296,26 @@ fn missing_zk_config() -> ContractError {
 ///
 /// `snapshot` is the call's pending snapshot under `extrinsic_hash`, or `None`
 /// when the call recorded none. [`settle_snapshot`] settles it. A call that
-/// the chain did not apply returns the snapshot's state on
-/// [`ContractError::TransactionFailed`]. A wait that fails with a
+/// the chain did not apply returns it on [`ContractError::TransactionFailed`].
+/// A wait that fails with a
 /// [`SubmitError`](midnight_provider::SubmitError), the only other failure of
 /// [`PendingTx::get_receipt`], returns [`ContractError::SubmissionWait`] and
 /// keeps the snapshot for the caller to reconcile (see that variant).
 async fn settle_call(
-    snapshot: Option<PendingSnapshot>,
-    address: &str,
+    snapshot: Option<NextPrivateState>,
     extrinsic_hash: ExtrinsicHash,
     transaction_hash: TransactionHash,
     waited: Result<TransactionReceipt, ProviderError>,
 ) -> Result<TransactionReceipt, ContractError> {
     let snapshot_written = snapshot.is_some();
-    let mut next_private_state = None;
-    if let Some(PendingSnapshot { store, state }) = snapshot {
-        settle_snapshot(&*store, address, extrinsic_hash, waited.as_ref()).await?;
-        next_private_state = Some(EncodedPrivateState(state));
+    if let Some(snapshot) = &snapshot {
+        settle_snapshot(
+            &*snapshot.store,
+            &snapshot.address,
+            extrinsic_hash,
+            waited.as_ref(),
+        )
+        .await?;
     }
     match waited {
         Ok(applied) => Ok(applied),
@@ -258,7 +327,7 @@ async fn settle_call(
         }),
         Err(ProviderError::NotApplied(not_applied)) => Err(ContractError::TransactionFailed {
             not_applied: *not_applied,
-            next_private_state,
+            next_private_state: snapshot.map(Box::new),
         }),
         Err(other) => Err(other.into()),
     }
@@ -275,37 +344,26 @@ async fn record_and_submit(
     prepared: PreparedTx,
     private_state: PrivateStateChange,
     store: Option<Arc<dyn PrivateStateProvider>>,
-) -> Result<(PendingTx, Option<PendingSnapshot>), ContractError> {
+) -> Result<(PendingTx, Option<NextPrivateState>), ContractError> {
     let extrinsic_hash = prepared.extrinsic_hash();
     let transaction_hash = prepared.transaction_hash();
     // Without a snapshot (no store, or the witnesses left the state
     // unchanged), the call has nothing to settle, and no error tells the
     // caller to reconcile one.
-    let mut pending_snapshot_written = false;
+    let snapshot = private_state.into_next(store, address);
 
-    if let Some(store) = &store
-        && private_state.changed()
-    {
+    if let Some(snapshot) = &snapshot {
         // If `append_pending` fails (e.g. SnapshotAlreadyExists from a retry, a
         // JournalConflict from a concurrent call, or an InvalidFormat journal)
         // the tx has NOT been submitted yet, so we hand its inputs back,
         // surface the error and stop before anything hits the wire.
-        let appended = store
-            .append_pending(
-                address,
-                extrinsic_hash.0,
-                private_state.depends_on,
-                &private_state.after,
-            )
-            .await;
-        if let Err(source) = appended {
+        if let Err(source) = snapshot.append_pending(extrinsic_hash).await {
             drop(prepared);
             return Err(ContractError::PendingSnapshotFailed {
                 extrinsic_hash,
                 source,
             });
         }
-        pending_snapshot_written = true;
     }
 
     // Keep the snapshot on a failed submit: a `SubmitRpc` does not say
@@ -317,17 +375,11 @@ async fn record_and_submit(
                 transaction_hash,
                 extrinsic_hash,
                 source,
-                snapshot_written: pending_snapshot_written,
+                snapshot_written: snapshot.is_some(),
             });
         }
         Err(other) => return Err(other.into()),
     };
-    let snapshot = store
-        .filter(|_| pending_snapshot_written)
-        .map(|store| PendingSnapshot {
-            store,
-            state: private_state.after,
-        });
     Ok((pending, snapshot))
 }
 
@@ -377,7 +429,7 @@ pub struct PendingCall<T> {
     events: Vec<crate::runtime::VersionedLogItem<InMemoryDB>>,
     address: String,
     /// The call's `Pending` snapshot, or `None` when the call recorded none.
-    snapshot: Option<PendingSnapshot>,
+    snapshot: Option<NextPrivateState>,
 }
 
 impl<T> PendingCall<T> {
@@ -410,7 +462,7 @@ impl<T> PendingCall<T> {
     ///   The snapshot stays `Pending`.
     /// - [`ContractError::TransactionFailed`] when the chain did not apply the
     ///   call. Its `next_private_state` holds the state of the dropped
-    ///   snapshot.
+    ///   snapshot, for the caller to record when part of the call applied.
     /// - [`ContractError::PrivateState`] when the store cannot confirm or drop
     ///   the snapshot.
     pub async fn get_receipt(self) -> Result<CallOutcome<T>, ContractError> {
@@ -418,14 +470,13 @@ impl<T> PendingCall<T> {
             pending,
             value,
             events,
-            address,
+            address: _,
             snapshot,
         } = self;
         let extrinsic_hash = pending.extrinsic_hash();
         let transaction_hash = pending.transaction_hash();
         let waited = pending.get_receipt().await;
-        let receipt =
-            settle_call(snapshot, &address, extrinsic_hash, transaction_hash, waited).await?;
+        let receipt = settle_call(snapshot, extrinsic_hash, transaction_hash, waited).await?;
         Ok(CallOutcome {
             value,
             extrinsic_hash,
@@ -1338,7 +1389,8 @@ impl<P> Contract<P> {
     ///
     /// The call records no private-state snapshot. When the witnesses change
     /// the private state, [`FeeLessCall::next_private_state`] holds the new
-    /// state, for the caller to record after the payer's verdict. The build
+    /// state, for the caller to [`record`](NextPrivateState::record) after the
+    /// payer's transaction applied. The build
     /// reserves the wallet inputs that the transaction spends, as
     /// [`Self::send_call_with`] does. A drop of the transaction hands them
     /// back. Its bytes keep them reserved until a sync sees the chain spend
@@ -1452,9 +1504,7 @@ impl<P> Contract<P> {
         } = built;
         Ok(FeeLessCall {
             tx: transaction,
-            next_private_state: private_state
-                .changed()
-                .then_some(EncodedPrivateState(private_state.after)),
+            next_private_state: private_state.into_next(store, &self.address),
         })
     }
 
@@ -1741,48 +1791,49 @@ mod tests {
     /// The private state that the call's witnesses computed.
     const CALL_STATE: &[u8] = b"after";
 
-    /// A call, a store whose journal holds the call's pending snapshot on top
-    /// of the snapshot `LAST_GOOD`, and that pending snapshot.
-    async fn landed_call() -> (
-        tempfile::TempDir,
-        Arc<midnight_provider::FsPrivateStateProvider>,
-        PendingSnapshot,
-        TransactionReceipt,
-    ) {
-        let dir = tempfile::TempDir::new().unwrap();
-        let store = Arc::new(midnight_provider::FsPrivateStateProvider::new(dir.path()));
-        let call = TransactionReceipt {
+    fn call_receipt() -> TransactionReceipt {
+        TransactionReceipt {
             block_hash: BlockHash::repeat_byte(1),
             extrinsic_hash: ExtrinsicHash::repeat_byte(2),
             transaction_hash: [3; 32].into(),
+        }
+    }
+
+    /// The state that a call's witnesses computed on top of the snapshot
+    /// `LAST_GOOD`, and its store, whose journal holds only `LAST_GOOD`.
+    fn ran_call() -> (tempfile::TempDir, NextPrivateState) {
+        let dir = tempfile::TempDir::new().unwrap();
+        let store = Arc::new(midnight_provider::FsPrivateStateProvider::new(dir.path()));
+        let next = NextPrivateState {
+            store,
+            address: CALL_ADDRESS.to_owned(),
+            depends_on: Some(LAST_GOOD),
+            state: CALL_STATE.to_vec(),
         };
-        store
+        (dir, next)
+    }
+
+    /// A call whose journal holds its pending snapshot on top of the snapshot
+    /// `LAST_GOOD`, that snapshot, and the call's receipt.
+    async fn landed_call() -> (tempfile::TempDir, NextPrivateState, TransactionReceipt) {
+        let (dir, snapshot) = ran_call();
+        let call = call_receipt();
+        snapshot
+            .store
             .append_pending(CALL_ADDRESS, LAST_GOOD, None, b"before")
             .await
             .unwrap();
-        store
-            .append_pending(
-                CALL_ADDRESS,
-                call.extrinsic_hash.0,
-                Some(LAST_GOOD),
-                CALL_STATE,
-            )
-            .await
-            .unwrap();
-        let snapshot = PendingSnapshot {
-            store: store.clone(),
-            state: CALL_STATE.to_vec(),
-        };
-        (dir, store, snapshot, call)
+        snapshot.append_pending(call.extrinsic_hash).await.unwrap();
+        (dir, snapshot, call)
     }
 
     #[tokio::test]
     async fn an_applied_call_confirms_its_snapshot_in_its_block() {
-        let (_dir, store, snapshot, call) = landed_call().await;
+        let (_dir, snapshot, call) = landed_call().await;
+        let store = Arc::clone(&snapshot.store);
 
         settle_call(
             Some(snapshot),
-            CALL_ADDRESS,
             call.extrinsic_hash,
             call.transaction_hash,
             Ok(call),
@@ -1807,19 +1858,16 @@ mod tests {
     /// the next call builds on a state the chain never reached. The wait
     /// reports it as an error, so an arm that takes every wait error for an
     /// unknown fate keeps the orphan too. A `From<ProviderError>` that sends
-    /// `NotApplied` to `ContractError::Provider` fails the variant check.
-    ///
-    /// A partial success applied the guaranteed part of the call, so the
-    /// error hands back the state that the witnesses computed. An arm that
-    /// sends `NotApplied` through `From<ProviderError>` loses that state.
+    /// `NotApplied` to `ContractError::Provider` fails the variant check, and
+    /// loses the state that the witnesses computed.
     #[tokio::test]
     async fn a_call_that_did_not_apply_leaves_the_last_good_snapshot_as_head() {
-        let (_dir, store, snapshot, call) = landed_call().await;
+        let (_dir, snapshot, call) = landed_call().await;
+        let store = Arc::clone(&snapshot.store);
         let waited = Err(midnight_provider::NotApplied::PartialSuccess(call).into());
 
         let err = settle_call(
             Some(snapshot),
-            CALL_ADDRESS,
             call.extrinsic_hash,
             call.transaction_hash,
             waited,
@@ -1833,8 +1881,8 @@ mod tests {
                 next_private_state,
             } => assert_eq!(
                 next_private_state
-                    .as_ref()
-                    .map(EncodedPrivateState::as_bytes),
+                    .as_deref()
+                    .map(NextPrivateState::as_bytes),
                 Some(CALL_STATE),
                 "the error must hand back the state that the call computed"
             ),
@@ -1846,33 +1894,105 @@ mod tests {
         );
     }
 
-    /// A wait that fails with no verdict leaves the call's fate unknown, so the
-    /// pending snapshot stays: it is the only local record of a call that can
-    /// still land. An arm that drops the snapshot on every wait error loses it.
-    /// A private state can hold a secret, and the `Debug` of an error reaches
-    /// logs through `{:?}`, `unwrap` and tracing fields. A derived `Debug` of
-    /// the state prints its bytes.
-    #[test]
-    fn the_debug_of_a_failed_call_hides_its_private_state() {
-        let call = TransactionReceipt {
-            block_hash: BlockHash::repeat_byte(1),
-            extrinsic_hash: ExtrinsicHash::repeat_byte(2),
-            transaction_hash: [3; 32].into(),
+    /// A partial success can apply the part of a call before a
+    /// `kernel.checkpoint()`. Its caller then records the state that the error
+    /// hands back, under the key of the snapshot that the settle dropped. A
+    /// drop that leaves a trace of the snapshot refuses that key, and a record
+    /// that skips the confirm leaves a `Pending` head that no verdict settles.
+    #[tokio::test]
+    async fn the_state_of_a_partial_success_records_as_the_confirmed_head() {
+        let (_dir, snapshot, call) = landed_call().await;
+        let store = Arc::clone(&snapshot.store);
+        let waited = Err(midnight_provider::NotApplied::PartialSuccess(call).into());
+        let Err(ContractError::TransactionFailed {
+            next_private_state: Some(next),
+            ..
+        }) = settle_call(
+            Some(snapshot),
+            call.extrinsic_hash,
+            call.transaction_hash,
+            waited,
+        )
+        .await
+        else {
+            panic!("a partial success must hand back the state");
         };
-        let err = ContractError::TransactionFailed {
-            not_applied: midnight_provider::NotApplied::PartialSuccess(call),
-            next_private_state: Some(EncodedPrivateState(b"secret".to_vec())),
-        };
-        let debug = format!("{err:?}");
-        assert!(
-            debug.contains("EncodedPrivateState(6 bytes)"),
-            "the Debug must print the length of the state only: {debug}"
+
+        next.record(&call).await.expect("record the state");
+
+        let head = store
+            .snapshots(CALL_ADDRESS)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|s| s.extrinsic_hash == hex::encode(call.extrinsic_hash))
+            .expect("the record appends a snapshot under the call's key");
+        assert_eq!(head.status, midnight_provider::SnapshotStatus::Confirmed);
+        assert_eq!(head.depends_on, Some(hex::encode(LAST_GOOD)));
+        assert_eq!(
+            store.head(CALL_ADDRESS).await.unwrap().as_deref(),
+            Some(CALL_STATE)
         );
     }
 
+    /// The witnesses computed the state from the journal head of their run. A
+    /// record on a head that another call moved since then writes a state that
+    /// misses that call's change, with no error. A record that reads the head
+    /// at record time, in place of the head of the run, does that.
+    #[tokio::test]
+    async fn a_record_after_another_call_moved_the_head_writes_nothing() {
+        let (_dir, next) = ran_call();
+        let store = Arc::clone(&next.store);
+        let other_call = [5; 32];
+        store
+            .append_pending(CALL_ADDRESS, LAST_GOOD, None, b"before")
+            .await
+            .unwrap();
+        store
+            .append_pending(CALL_ADDRESS, other_call, Some(LAST_GOOD), b"other")
+            .await
+            .unwrap();
+
+        let err = next
+            .record(&call_receipt())
+            .await
+            .expect_err("a record on a moved head must fail");
+
+        assert!(
+            matches!(err, PrivateStateError::JournalConflict { .. }),
+            "got {err:?}"
+        );
+        assert_eq!(
+            store.head_extrinsic(CALL_ADDRESS).await.unwrap(),
+            Some(other_call)
+        );
+    }
+
+    /// A private state can hold a secret, and the `Debug` of an error reaches
+    /// logs through `{:?}`, `unwrap` and tracing fields. A `Debug` that prints
+    /// the state's bytes writes the secret to them.
+    #[test]
+    fn the_debug_of_a_failed_call_hides_its_private_state() {
+        let (_dir, mut next) = ran_call();
+        next.state = b"secret".to_vec();
+        let err = ContractError::TransactionFailed {
+            not_applied: midnight_provider::NotApplied::PartialSuccess(call_receipt()),
+            next_private_state: Some(Box::new(next)),
+        };
+        let debug = format!("{err:?}");
+        assert!(
+            !debug.contains("secret") && !debug.contains(&format!("{:?}", b"secret".to_vec())),
+            "the Debug must not print the state: {debug}"
+        );
+    }
+
+    /// A wait that fails with no verdict leaves the call's fate unknown, so the
+    /// pending snapshot stays: it is the only local record of a call that can
+    /// still land. An arm that drops the snapshot on every wait error loses it.
     #[tokio::test]
     async fn a_call_of_unknown_fate_keeps_its_pending_snapshot() {
-        let (_dir, store, snapshot, call) = landed_call().await;
+        let (_dir, snapshot, call) = landed_call().await;
+        let store = Arc::clone(&snapshot.store);
         let waited = Err(ProviderError::Submission(
             midnight_provider::SubmitError::Dropped {
                 message: "pool full".into(),
@@ -1881,7 +2001,6 @@ mod tests {
 
         let err = settle_call(
             Some(snapshot),
-            CALL_ADDRESS,
             call.extrinsic_hash,
             call.transaction_hash,
             waited,

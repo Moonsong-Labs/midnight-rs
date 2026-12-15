@@ -1042,8 +1042,8 @@ fn emit_circuits_struct(
                 ///
                 /// The call records no private-state snapshot. When the witnesses change
                 /// the private state, `next_private_state` holds the new state. Record it
-                /// after the payer's transaction applied, as
-                /// `midnight_contract::FeeLessCall` describes.
+                /// with `midnight_contract::NextPrivateState::record` after the payer's
+                /// transaction applied.
                 ///
                 /// The fill reserves the wallet inputs that the transaction spends. A
                 /// drop of the transaction hands them back. Its bytes keep them reserved
