@@ -81,7 +81,7 @@ pub struct WalletState {
     /// In-flight reservations: spends built locally but not yet observed
     /// as confirmed on-chain. Applied at [`Self::funding`] time to
     /// prevent local double-builds, cleared when corresponding events arrive
-    /// or when the TTL window elapses. Never written to the confirmed-state
+    /// or when they expire. Never written to the confirmed-state
     /// files; persisted separately via `pending.json`.
     pending: Arc<Mutex<PendingBook>>,
 
@@ -868,7 +868,7 @@ impl WalletState {
             book.reservations_mut()
                 .clear_confirmed(&spent_unshielded, &dust_nullifiers);
 
-            // Any pending entry whose TTL has passed against the chain's
+            // Any pending entry whose expiry has passed against the chain's
             // current view can no longer produce a valid transaction; drop
             // them so they don't pollute subsequent build contexts.
             if let Some(ref bc) = state.block_context {

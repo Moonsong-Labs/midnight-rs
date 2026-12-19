@@ -6,8 +6,7 @@ mod deploy;
 mod error;
 mod indexer_events;
 mod ledger;
-// The Compact IR interpreter now lives in the `compact-interpreter` crate;
-// aliased here so `midnight_contract::interpreter::*` paths keep resolving.
+// The generated code names `midnight_contract::interpreter`.
 pub use compact_interpreter as interpreter;
 pub mod local;
 mod maintenance;
@@ -16,8 +15,8 @@ mod resolver;
 pub mod state;
 mod zk_config;
 
-// Re-exports referenced by the bindgen `contract!` macro's generated code.
-// Hidden from rustdoc because they're not part of the user-facing API.
+// Re-exports that the generated code of `contract!` names. `ir` is hidden
+// from rustdoc because it is not part of the user-facing API.
 #[doc(hidden)]
 pub use compact_analyzed_ir as ir;
 pub use midnight_types::{BlockHash, ExtrinsicHash, MidnightWallet};

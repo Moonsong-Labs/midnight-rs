@@ -15,9 +15,11 @@
 //!   dust batch when any of its spend nullifiers was observed. Shielded
 //!   coins are deliberately absent: a confirmed spend drops the coin from
 //!   `zswap_state`, so its reservation is already inert.
-//! - **Release**: [`PendingReservations::release`], for a build known to be
-//!   dead. The drop of an unsent stage of a transaction releases its
-//!   reservation through [`PendingBook::release`].
+//! - **Release**: [`PendingReservations::release`], for the inputs that a
+//!   transaction will never spend: those of a build known to be dead, and
+//!   those that a landed transaction left unspent. The drop of an unsent
+//!   stage of a transaction releases its reservation through
+//!   [`PendingBook::release`].
 //! - **TTL eviction**: once the chain time passes an entry's `expires_at`,
 //!   the transaction it was made for can no longer land, and the entry is
 //!   dropped. This is the backstop for transactions that neither confirm nor
@@ -216,13 +218,14 @@ impl PendingReservations {
         (self.unshielded.len(), self.dust.len()) != before
     }
 
-    /// Drop the reservations a specific build took, because that build will
-    /// never reach the chain.
+    /// Drop the reservations a specific build took, for the inputs that its
+    /// transaction will never spend.
     ///
     /// Reserving on build is what stops a later build re-selecting the same
-    /// inputs, but a transaction that is rejected at submit, or simply
-    /// abandoned, would otherwise hold them until its TTL elapses. Callers that
-    /// know the transaction is dead hand back what the build reported spending.
+    /// inputs. But a transaction that the node refuses at submit, that the
+    /// caller abandons, or that lands and leaves some inputs unspent would
+    /// otherwise hold them until the reservation expires. Callers hand back
+    /// the inputs that they know stay unspent.
     ///
     /// Matching mirrors [`Self::clear_confirmed`]: an unshielded entry goes by
     /// its exact key, a shielded entry by its nullifier, and a dust batch when
@@ -350,14 +353,14 @@ impl PendingBook {
         self.save_failed = failed;
     }
 
-    /// Hand back what `spent` names, because its transaction will never reach
-    /// the chain. See [`PendingReservations::release`].
+    /// Hand back what `spent` names, because its transaction will never spend
+    /// it. See [`PendingReservations::release`].
     ///
     /// It changes the memory alone. `pending.json` follows at the next write
     /// of the wallet: the next [`Self::mark_proven`], or a commit that saves.
     /// Until then the file keeps a proven entry that this releases, and a
     /// restart holds that entry until a sync sees the chain spend its inputs
-    /// or its TTL passes.
+    /// or the entry expires.
     pub(crate) fn release(&mut self, spent: &SpentInputs) {
         let (dust, shielded) = ledger_entries(spent);
         self.reservations

@@ -173,8 +173,8 @@ impl<W: MidnightWallet> MidnightProvider<W> {
 /// inputs carry an intent at the same segment. The SDK puts its intents at
 /// these segments:
 ///
-/// - Segment 1: the intent of a deploy, a maintenance update, an unshielded
-///   transfer and a Dust registration, and the fee intent of a shielded
+/// - Segment 1: the intent of a deploy, a maintenance update, a transfer with
+///   an unshielded payment and a Dust registration, and the fee intent of a
 ///   transfer that pays its own fee.
 /// - A random segment from 2 to below `0xFEED`: the intent of a contract
 ///   call, with its fallible Zswap offer.
@@ -187,11 +187,11 @@ impl<W: MidnightWallet> MidnightProvider<W> {
 /// same segment about once in 65,000 merges. The proof fixes the segment, so
 /// the merge then fails: fill one of the calls again. A fee-less transfer
 /// with no unshielded payment and a swap half carry no intent, so they always
-/// merge. The
-/// supported multi-party shape is "one party pays": the contributors fill
-/// [`without_fee`](TransactionRequest::without_fee), and one payer merges
-/// their bytes and sends the result with [`TransactionRequest::sponsor`],
-/// whose fee intent takes a segment that the merge leaves free.
+/// merge. The supported multi-party shape is "one party pays": the
+/// contributors fill [`without_fee`](TransactionRequest::without_fee), and one
+/// payer merges their bytes and sends the result with
+/// [`TransactionRequest::sponsor`], whose fee intent takes a segment that the
+/// merge leaves free.
 ///
 /// The ledger applies the segments in ascending order, so merged calls apply
 /// in the order of their segments, not in the order of `txs`. Each call ran

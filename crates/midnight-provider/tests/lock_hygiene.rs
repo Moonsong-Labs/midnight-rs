@@ -175,9 +175,7 @@ fn block_response(replaced: bool, height: u64) -> String {
             "block": {
                 "hash": hex::encode(chain_block(replaced, height).as_bytes()),
                 "height": height,
-                "protocolVersion": 1,
                 "timestamp": 1_000_000_i64,
-                "author": null,
                 "ledgerParameters": hex::encode(&params),
             }
         }

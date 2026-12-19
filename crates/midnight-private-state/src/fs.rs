@@ -225,10 +225,9 @@ impl FsPrivateStateProvider {
         let dir = self.address_dir(address);
         create_private_dir(&dir)?;
         let marker = dir.join(ADDRESS_MARKER);
-        // Read first instead of `exists()` then read: the prior shape was a
-        // TOCTOU between the two syscalls (a concurrent `forget` could delete
-        // the marker between the check and the read, surfacing an Io error
-        // where the recreate path was the right answer).
+        // Read without an `exists()` check first: a removal of the marker
+        // between the check and the read gives an Io error where the recreate
+        // path is right.
         match not_found_as_none(fs::read_to_string(&marker), "read", &marker)? {
             Some(existing) if existing.trim() != address => {
                 Err(PrivateStateError::InvalidFormat(format!(
