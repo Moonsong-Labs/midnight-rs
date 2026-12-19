@@ -486,8 +486,6 @@ pub enum Operand {
     ValueToInt(Box<Operand>),
     /// `(null type)`: the default instance of a type.
     Null(Type),
-    /// `(+ x y)`.
-    Add(Box<Operand>, Box<Operand>),
     /// `(leaf-hash x)`.
     LeafHash(Box<Operand>),
     /// `(coin-commit coin recipient)`.

@@ -17,15 +17,29 @@ use crate::deploy::DeployResult;
 use crate::error::ContractError;
 
 /// Deploy `initial_state` with Dust fee payment from the provider's funded
-/// wallet. See [`crate::deploy::deploy_funded`].
+/// wallet.
+///
+/// Builds the deploy, runs the helpers' fee-balancing / proving pipeline,
+/// and returns a [`DeployResult`] containing the contract address and the
+/// proven transaction with the inputs its build reserved. A `shielded_offer`
+/// rides in the same transaction, as
+/// [`DeployBuilder::with_shielded_offer`](crate::DeployBuilder::with_shielded_offer)
+/// describes. `ttl` sets the TTL of the transaction, as
+/// [`DeployBuilder::with_ttl`](crate::DeployBuilder::with_ttl) describes.
+///
+/// # Errors
+///
+/// Returns [`ContractError::Provider`] when the chain refuses `ttl`, when the
+/// wallet cannot spend a coin of the offer or holds too little of a token
+/// that the offer pays, when the fee balancing fails, or when proving fails.
 pub(crate) async fn deploy_funded<W: MidnightWallet>(
     provider: &MidnightProvider<W>,
-    initial_state: ContractState<InMemoryDB>,
+    initial_state: &ContractState<InMemoryDB>,
     shielded_offer: Option<&ShieldedOffer>,
     ttl: Option<std::time::Duration>,
 ) -> Result<DeployResult, ContractError> {
     let tx_info = provider.transaction_info().await?;
-    let deploy = ContractDeploy::new(&mut rand::thread_rng(), initial_state);
+    let deploy = ContractDeploy::new(&mut rand::thread_rng(), recharged(initial_state));
     let address = deploy.address().into_sdk();
 
     struct DeployAction {
@@ -57,6 +71,23 @@ pub(crate) async fn deploy_funded<W: MidnightWallet>(
         address,
         transaction,
     })
+}
+
+/// `state` with the charged keys of its data, as the ledger computes them for
+/// a deploy.
+///
+/// The charged keys of a state that the interpreter or a simulator updated
+/// come from each update in turn, and they can differ from the keys of the
+/// data. The ledger refuses such a deploy with `IncorrectChargedState`.
+fn recharged(state: &ContractState<InMemoryDB>) -> ContractState<InMemoryDB> {
+    ContractState {
+        balance: state.balance.clone(),
+        ..ContractState::new(
+            (*state.data.get()).clone(),
+            state.operations.clone(),
+            state.maintenance_authority.clone(),
+        )
+    }
 }
 
 /// The segment of the intent that a deploy or a maintenance update adds.
