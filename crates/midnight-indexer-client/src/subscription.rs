@@ -184,8 +184,9 @@ impl SubscriptionClient {
     ///
     /// # Errors
     ///
-    /// [`IndexerError::Config`] when the endpoint URL has a query or does not
-    /// parse. The connect and the handshake fail as the module doc states.
+    /// [`IndexerError::Config`] when the endpoint URL has a query or user
+    /// info, or does not parse. The connect and the handshake fail as the
+    /// module doc states.
     pub async fn subscribe<T: DeserializeOwned + Send + 'static>(
         &self,
         query: &str,

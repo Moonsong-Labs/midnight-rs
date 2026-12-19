@@ -48,7 +48,7 @@ pub struct IndexerEndpoint {
 impl IndexerEndpoint {
     /// An endpoint at `url` with no credential.
     ///
-    /// A URL with a query fails
+    /// A URL with a query or with user info (`user:password@`) fails
     /// [`IndexerClient::new`](crate::IndexerClient::new) and each subscription
     /// with [`IndexerError::Config`]. Send a token with
     /// [`Self::with_credential`].
@@ -66,8 +66,8 @@ impl IndexerEndpoint {
     /// second call with the same header replaces the value.
     ///
     /// Put a token here, not in the URL. The clients write the URL into logs
-    /// and error messages, so they refuse a URL with a query. `Debug` prints
-    /// `Sensitive` in place of the value.
+    /// and error messages, so they refuse a URL with a query or with user
+    /// info. `Debug` prints `Sensitive` in place of the value.
     ///
     /// `tungstenite` logs each WebSocket handshake, headers included, at the
     /// `trace` level of the `log` crate. Keep that level off for it.
@@ -101,6 +101,22 @@ impl IndexerEndpoint {
         if self.url.contains('?') {
             return Err(IndexerError::Config(
                 "the indexer URL has a query: send a token with IndexerEndpoint::with_credential"
+                    .into(),
+            ));
+        }
+        // reqwest sends user info as Basic auth, and tungstenite drops it from
+        // the WebSocket upgrade.
+        let after_scheme = self
+            .url
+            .split_once("://")
+            .map_or(&*self.url, |(_, rest)| rest);
+        let authority = after_scheme
+            .split_once('/')
+            .map_or(after_scheme, |(authority, _)| authority);
+        if authority.contains('@') {
+            return Err(IndexerError::Config(
+                "the indexer URL has user info: send a credential with \
+                 IndexerEndpoint::with_credential"
                     .into(),
             ));
         }
