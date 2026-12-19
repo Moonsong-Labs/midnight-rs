@@ -202,9 +202,10 @@ impl<'a, P> ContractMaintenance<'a, P> {
         }
     }
 
-    /// Add an insert-verifier-key step. Errors (at `prepare`) if the circuit
-    /// already holds a verifier key at that point in the batch. `verifier_key`
-    /// is the raw bytes of a compiled `*.verifier` artifact.
+    /// Add an insert-verifier-key step. `verifier_key` is the raw bytes of a
+    /// compiled `*.verifier` artifact, a `verifier-key[v7]`. Errors (at
+    /// `prepare`) if the key is of another version, or if the circuit already
+    /// holds a `verifier-key[v7]` at that point in the batch.
     pub fn insert_verifier_key(
         mut self,
         circuit: impl Into<String>,
@@ -217,8 +218,10 @@ impl<'a, P> ContractMaintenance<'a, P> {
         self
     }
 
-    /// Add a remove-verifier-key step. Errors (at `prepare`) if the circuit
-    /// holds no verifier key at that point in the batch.
+    /// Add a remove-verifier-key step, which removes the `verifier-key[v7]` of
+    /// the circuit. Errors (at `prepare`) if the circuit holds no
+    /// `verifier-key[v7]` at that point in the batch. A `verifier-key[v6]`,
+    /// from an older compactc, stays.
     pub fn remove_verifier_key(mut self, circuit: impl Into<String>) -> Self {
         self.specs.push(OpSpec::Remove {
             circuit: circuit.into(),
