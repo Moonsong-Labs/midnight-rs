@@ -9,8 +9,8 @@ use midnight_types::ExtrinsicHash;
 /// [`ContractError::SubmissionWait`] when a pending private-state snapshot was
 /// recorded for the in-flight transaction (`snapshot_written == true`).
 const PENDING_SNAPSHOT_HINT: &str = " The pending snapshot was left on disk; reconcile by calling \
-     `PrivateStateProvider::confirm` (if the chain accepted it) \
-     or `mark_failed` (if not).";
+     `PrivateStateProvider::confirm` (if the chain applied it, or applied part of it and you keep \
+     the state) or `mark_failed` (if not).";
 
 /// Unified error type for all contract operations: query, call, deploy, submit.
 #[derive(Debug, thiserror::Error)]
@@ -91,12 +91,17 @@ pub enum ContractError {
     /// The SDK has no lookup of a transaction by its hash, so find the fate on
     /// the chain. Read the events of the finalized blocks from the submission
     /// on. A block whose `Midnight::TxApplied` event names `transaction_hash`
-    /// applied the transaction. A `Midnight::TxPartialSuccess` event that names
-    /// it means that the transaction did not apply. When a finalized block is
-    /// later than the TTL, and no finalized block names the transaction in a
-    /// `TxApplied` event, the transaction did not apply. If `snapshot_written`
-    /// is true, call `confirm` when it applied, or `mark_failed` when it did
-    /// not, with `extrinsic_hash`. Until you reconcile the snapshot, the next
+    /// applied the transaction. When a finalized block is later than the TTL,
+    /// and no finalized block names the transaction in a `TxApplied` or a
+    /// `Midnight::TxPartialSuccess` event, the transaction did not apply. If
+    /// `snapshot_written` is true, call `confirm` when it applied, or
+    /// `mark_failed` when it did not, with `extrinsic_hash`. A
+    /// `TxPartialSuccess` event can mean that the chain applied the part of a
+    /// call before a `kernel.checkpoint()`, as for
+    /// [`TransactionFailed`](ContractError::TransactionFailed). Then `confirm`
+    /// with the block of that event keeps the state of the call, as
+    /// [`NextPrivateState::record`](crate::NextPrivateState::record) does, and
+    /// `mark_failed` drops it. Until you reconcile the snapshot, the next
     /// call on this contract builds on it. A `mark_failed` of it then also
     /// drops the snapshots of the later calls. A deploy's snapshot needs no
     /// reconcile, because no contract exists at its address unless the deploy
@@ -119,9 +124,10 @@ pub enum ContractError {
     ///         ..
     ///     } => {
     ///         /* fate or verdict unknown: look for a finalized block whose
-    ///            TxApplied event names transaction_hash; then, if
-    ///            snapshot_written, confirm (it applied) or mark_failed (it did
-    ///            not) the snapshot keyed by extrinsic_hash */
+    ///            TxApplied or TxPartialSuccess event names transaction_hash;
+    ///            then, if snapshot_written, confirm (it applied, or applied a
+    ///            part and you keep the state) or mark_failed (it did not) the
+    ///            snapshot keyed by extrinsic_hash */
     ///     }
     ///     _ => { /* ... */ }
     /// }
