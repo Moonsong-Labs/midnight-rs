@@ -11,7 +11,7 @@ use std::sync::Arc;
 use midnight_base_crypto::time::Timestamp;
 use midnight_onchain_runtime::state::EntryPointBuf;
 use midnight_provider::{MidnightProvider, NodeApi};
-use midnight_typed_state::{ContractState, InMemoryDB, tagged_deserialize};
+use midnight_typed_state::{ContractState, InMemoryDB, deserialize_contract_state};
 use midnight_types::BlockHash;
 
 use crate::error::{ContractError, KeyMismatch};
@@ -32,7 +32,7 @@ pub async fn fetch_state<W: Send + Sync>(
         .ok_or_else(|| ContractError::NotFound(address.to_string()))?;
     let bytes =
         hex::decode(&hex).map_err(|e| ContractError::StateFetch(format!("hex decode: {e}")))?;
-    tagged_deserialize(bytes.as_slice())
+    deserialize_contract_state(bytes.as_slice())
         .map_err(|e| ContractError::StateFetch(format!("deserialize: {e}")))
 }
 

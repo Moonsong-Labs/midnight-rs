@@ -92,7 +92,7 @@ impl<'a> EmitCtxt<'a> {
                 ListAccessor, MapAccessor, MerkleTree, MerkleTreeAccessor, MerkleTreeDigest,
                 SetAccessor, StateError, StateValue, StorageHashMap, TransientFr, Uint,
                 ValueSlice, Vector,
-                cell_as, get_field_path, hex, serde, serde_json, tagged_deserialize,
+                cell_as, deserialize_contract_state, get_field_path, hex, serde, serde_json,
             };
         };
 
