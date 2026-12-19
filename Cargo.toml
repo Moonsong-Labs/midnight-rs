@@ -103,23 +103,22 @@ zeroize = { version = "1", features = ["derive"] }
 # binds to ledger 9's on-chain runtime.
 midnight-onchain-runtime = { version = "=4.0.1" }
 midnight-onchain-state = { version = "=4.0.1" }
-midnight-transient-crypto = { version = "=3.0.1" }
+midnight-transient-crypto = { version = "=3.1.1" }
 midnight-coin-structure = { version = "=3.0.1" }
 midnight-curves = { version = "=0.3.1" }
 # Pinned with midnight-curves: its `CircuitField` impls are on those types.
 midnight-circuits = { version = "=7.3.0" }
-# Not a version that the helpers' release names: the zkir of the compactc at
-# COMPACT_REV in the Makefile, because a proving key fixes the circuit layout
-# of the zkir that made it.
+# The zkir of the compactc at COMPACT_REV in the Makefile, because a proving
+# key fixes the circuit layout of the zkir that made it.
 midnight-zkir-v3 = { package = "midnight-zkir", version = "=3.2.1" }
 midnight-serialize = { version = "=1.2.1" }
 midnight-base-crypto = { version = "=1.1.1" }
-midnight-storage = { version = "=3.0.0" }
+midnight-storage = { version = "=3.1.0" }
 
 # The ledger helpers of midnight-node: `midnight-ledger-unsafe-helpers` carries
 # the ledger 9 type surface and the transaction and wallet builders. The
 # wallet also uses its ledger 8 types, to read the events that a chain made
 # before its hard fork to ledger 9. The release tag's workspace takes every
 # ledger crate from crates.io, so a git consumer needs no patch table.
-midnight-ledger-unsafe-helpers = { git = "https://github.com/midnightntwrk/midnight-node", tag = "node-2.1.101" }
+midnight-ledger-unsafe-helpers = { git = "https://github.com/midnightntwrk/midnight-node", tag = "node-2.1.300" }
 

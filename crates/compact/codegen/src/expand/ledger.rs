@@ -81,7 +81,7 @@ pub(crate) fn emit_ledger_wrapper(
             /// Create from a hex-encoded contract state string (as the node RPC returns it).
             pub fn from_hex(hex_state: &str) -> Result<Self, StateError> {
                 let bytes = hex::decode(hex_state).map_err(|e| StateError::HexDecode(e.to_string()))?;
-                Ok(Self::new(tagged_deserialize(bytes.as_slice())?))
+                Ok(Self::new(deserialize_contract_state(bytes.as_slice())?))
             }
 
             #state_accessor
