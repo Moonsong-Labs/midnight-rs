@@ -255,10 +255,13 @@ pub(crate) struct SyncPlan {
     pub(crate) keys: RoleKeys,
     pub(crate) address: String,
     pub(crate) network: Network,
+    /// Where the sync writes its state as it goes: Dust checkpoints, the
+    /// pending reservations it loads, and the synced state.
     pub(crate) storage_dir: Option<PathBuf>,
-    /// The finalized block the node reports now, persisted so a later
-    /// resume can ask whether it is still on this chain. `None` when the
-    /// node could not answer.
+    /// The pin this sync persists, so a later resume can ask whether it is
+    /// still on this chain: the finalized block that the node reports now.
+    /// `None` when the node could not answer. A sync that resumes a snapshot
+    /// then keeps the pin of that snapshot.
     pub(crate) chain_pin: Option<ChainPin>,
 }
 

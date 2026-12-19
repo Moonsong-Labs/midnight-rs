@@ -95,7 +95,7 @@ Under the store root, one directory per contract address, one file per snapshot:
 
 `forget_all` and `export_private_states` act on the store of one wallet. They do not touch the store of another wallet under the same base.
 
-Every change to a journal, `forget` and `forget_all` included, holds an exclusive lock on `<root>/journal.lock`. So stores on one root, in one process or in several, never interleave their changes. A call that waits for the lock blocks its thread. Where the platform or the filesystem has no file lock, the store makes the change without it. Then only clones of one store wait for each other, and only for changes to one address.
+Every change to a journal, `forget` and `forget_all` included, holds an exclusive lock on `<root>/journal.lock`. So stores on one root, in one process or in several, never interleave their changes. A call that waits for the lock of another store blocks its thread. Clones of one store share a mutex, which each change takes before the file lock, so a call that waits for a change of a clone does not block its thread. Where the platform or the filesystem has no file lock, the store makes the change without it. Then only clones of one store wait for each other.
 
 On Unix, the store creates its directories with mode 0700 and its files with mode 0600, so no other local user can read the private state. An existing directory keeps its mode. Other platforms keep their default permissions.
 

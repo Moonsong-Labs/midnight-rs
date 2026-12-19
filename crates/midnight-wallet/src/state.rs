@@ -18,7 +18,6 @@ use tracing::{info, warn};
 use super::pending::{PendingBook, PendingFile, PendingReservations, lock, within_ttl};
 use crate::chain_pin::ChainPin;
 use crate::generation::Generation;
-use crate::keys::RoleKeys;
 use crate::replay::{
     EncodedEvent, LedgerStream, UnshieldedReplay, id_range, latest_block, progress_cancelled,
     replay_ledger_events, replay_unshielded_events, require_ledger_9, send_progress,
@@ -537,25 +536,11 @@ enum DustStart {
     Fresh,
 }
 
-/// Who a sync is for, and where it keeps what it learns.
-struct ChainSync<'a> {
-    indexer: &'a IndexerEndpoint,
-    keys: &'a RoleKeys,
-    address: &'a str,
-    network: &'a Network,
-    /// Where the sync writes its state as it goes: Dust checkpoints, the
-    /// pending reservations it loads, and the synced state.
-    storage_dir: Option<&'a Path>,
-    /// The pin this sync persists, so a later resume can ask whether it is
-    /// still on this chain.
-    chain_pin: Option<ChainPin>,
-}
-
 /// Sync on a chain whose latest block is `block`, from `snapshot` or from
 /// genesis. Replay the shielded and unshielded streams, then finish with the
 /// Dust stream.
 async fn sync_on_chain(
-    sync: ChainSync<'_>,
+    plan: SyncPlan,
     block: &midnight_indexer_client::Block,
     snapshot: Option<LoadedState>,
     progress: Option<mpsc::Sender<SyncProgress>>,
@@ -578,7 +563,7 @@ async fn sync_on_chain(
     };
     let resuming = zswap_resume.is_some();
 
-    let sub_client = SubscriptionClient::new(sync.indexer.clone());
+    let sub_client = SubscriptionClient::new(plan.indexer.clone());
     info!(
         start_zswap_id = zswap_resume.as_ref().map_or(0, |(_, id)| *id),
         start_tx_id, "starting subscriptions"
@@ -588,7 +573,7 @@ async fn sync_on_chain(
             Some((state, next_id)) => {
                 replay_zswap_events(
                     &sub_client,
-                    &sync.keys.zswap,
+                    &plan.keys.zswap,
                     state,
                     next_id,
                     true,
@@ -599,8 +584,8 @@ async fn sync_on_chain(
             None => {
                 replay_zswap_from_genesis(
                     &sub_client,
-                    &sync.keys.zswap,
-                    &sync.keys.zswap_pre_fork,
+                    &plan.keys.zswap,
+                    &plan.keys.zswap_pre_fork,
                     &[],
                     progress.clone(),
                 )
@@ -612,7 +597,7 @@ async fn sync_on_chain(
         zswap,
         replay_unshielded_events(
             &sub_client,
-            sync.address,
+            &plan.address,
             utxos,
             start_tx_id,
             height,
@@ -629,7 +614,7 @@ async fn sync_on_chain(
     } = unshielded?;
 
     WalletState::finish_sync(
-        sync,
+        plan,
         block,
         SyncStart {
             zswap_state: zswap.state,
@@ -687,53 +672,43 @@ impl WalletState {
     /// streams. Checkpoints Dust progress to disk periodically, so an
     /// interrupted sync resumes where it left off.
     pub(crate) async fn sync_inner(
-        plan: SyncPlan,
+        mut plan: SyncPlan,
         progress: Option<mpsc::Sender<SyncProgress>>,
     ) -> Result<Self, WalletError> {
-        let sync = ChainSync {
-            indexer: &plan.indexer,
-            keys: &plan.keys,
-            address: &plan.address,
-            network: &plan.network,
-            storage_dir: plan.storage_dir.as_deref(),
-            chain_pin: plan.chain_pin,
-        };
-        let block = latest_block(sync.indexer).await?;
+        let block = latest_block(&plan.indexer).await?;
         require_ledger_9(&block)?;
 
         info!("loading cached state from disk");
-        let snapshot = match sync.storage_dir {
-            Some(dir) => {
-                crate::snapshot::load(dir, sync.network.as_str(), &wallet_storage_id(sync.address))?
-            }
+        let snapshot = match plan.storage_dir.as_deref() {
+            Some(dir) => crate::snapshot::load(
+                dir,
+                plan.network.as_str(),
+                &wallet_storage_id(&plan.address),
+            )?,
             None => None,
         };
-        let sync = match &snapshot {
-            Some(snapshot) => {
-                info!(
-                    zswap_event_id = snapshot.zswap_event_id,
-                    dust_event_id = snapshot.dust_event_id,
-                    "resuming from cached state"
-                );
-                let alive = send_progress(
-                    &progress,
-                    SyncProgress::Resuming {
-                        zswap_event_id: snapshot.zswap_event_id,
-                        dust_event_id: snapshot.dust_event_id,
-                    },
-                );
-                if !alive {
-                    return Err(progress_cancelled("resume"));
-                }
-                // Keep the snapshot's own pin when this sync has no fresher
-                // one. A node that could not answer must not cost the wallet
-                // the mark that lets the next resume check itself.
-                let chain_pin = sync.chain_pin.or_else(|| snapshot.chain_pin.clone());
-                ChainSync { chain_pin, ..sync }
+        if let Some(snapshot) = &snapshot {
+            info!(
+                zswap_event_id = snapshot.zswap_event_id,
+                dust_event_id = snapshot.dust_event_id,
+                "resuming from cached state"
+            );
+            let alive = send_progress(
+                &progress,
+                SyncProgress::Resuming {
+                    zswap_event_id: snapshot.zswap_event_id,
+                    dust_event_id: snapshot.dust_event_id,
+                },
+            );
+            if !alive {
+                return Err(progress_cancelled("resume"));
             }
-            None => sync,
-        };
-        sync_on_chain(sync, &block, snapshot, progress).await
+            // Keep the snapshot's own pin when this sync has no fresher
+            // one. A node that could not answer must not cost the wallet
+            // the mark that lets the next resume check itself.
+            plan.chain_pin = plan.chain_pin.or_else(|| snapshot.chain_pin.clone());
+        }
+        sync_on_chain(plan, &block, snapshot, progress).await
     }
 
     /// Finish a sync: replay the Dust stream from the cursor `start` carries,
@@ -742,19 +717,19 @@ impl WalletState {
     /// The sync has replayed the shielded and unshielded streams already.
     /// `block` is the chain's latest block.
     async fn finish_sync(
-        sync: ChainSync<'_>,
+        plan: SyncPlan,
         block: &midnight_indexer_client::Block,
         start: SyncStart,
         progress: Option<mpsc::Sender<SyncProgress>>,
     ) -> Result<Self, WalletError> {
-        let ChainSync {
+        let SyncPlan {
             indexer,
             keys,
             address,
             network,
             storage_dir,
             chain_pin,
-        } = sync;
+        } = plan;
         let SyncStart {
             zswap_state,
             zswap_event_id,
@@ -764,7 +739,7 @@ impl WalletState {
             spent_unshielded,
             dust,
         } = start;
-        let wallet_id = wallet_storage_id(address);
+        let wallet_id = wallet_storage_id(&address);
 
         let parameters = decode_ledger_parameters(block)?;
         let block_timestamp = block_time(block)?;
@@ -772,7 +747,7 @@ impl WalletState {
         let (dust_wallet, start_dust_id) = match dust {
             DustStart::Resume { wallet, next_id } => (*wallet, next_id),
             DustStart::Fresh => {
-                let mut wallet = keys.dust.clone();
+                let mut wallet = keys.dust;
                 wallet.dust_local_state = Some(Sp::new(DustLocalState::new(parameters.dust)));
                 (wallet, 0)
             }
@@ -780,7 +755,7 @@ impl WalletState {
 
         let sub_client = SubscriptionClient::new(indexer.clone());
         let dust_checkpoint = make_dust_checkpoint(
-            storage_dir,
+            storage_dir.as_deref(),
             network.as_str(),
             CheckpointState {
                 wallet_id: wallet_id.clone(),
@@ -827,24 +802,24 @@ impl WalletState {
         // Load any pre-existing pending reservations from disk so they
         // survive process restarts. Confirmed-state files never carry
         // pending entries; this is a separate file.
-        let reservations = match storage_dir {
+        let reservations = match storage_dir.as_deref() {
             Some(dir) => {
                 PendingReservations::load(dir, network.as_str(), &wallet_id)?.unwrap_or_default()
             }
             None => PendingReservations::default(),
         };
-        let file = storage_dir.map(|dir| PendingFile {
+        let file = storage_dir.as_deref().map(|dir| PendingFile {
             dir: dir.to_path_buf(),
             network: network.as_str().to_owned(),
             wallet_id: wallet_id.clone(),
         });
 
         let state = Self {
-            secret_keys: keys.zswap.clone(),
-            pre_fork_keys: keys.zswap_pre_fork.clone(),
+            secret_keys: keys.zswap,
+            pre_fork_keys: keys.zswap_pre_fork,
             night_key: keys.unshielded.verifying_key(),
-            network: network.clone(),
-            unshielded_address: address.to_string(),
+            network,
+            unshielded_address: address,
             zswap_state,
             zswap_event_id,
             dust_wallet,
@@ -856,8 +831,8 @@ impl WalletState {
             parameters,
             block_context,
             pending: Arc::new(Mutex::new(PendingBook::new(reservations, file))),
-            storage_dir: storage_dir.map(Path::to_path_buf),
-            indexer: indexer.clone(),
+            storage_dir,
+            indexer,
         };
 
         {
@@ -876,7 +851,7 @@ impl WalletState {
             }
         }
 
-        if let Some(dir) = storage_dir {
+        if let Some(dir) = state.storage_dir.as_deref() {
             state.save(dir)?;
         }
 
@@ -2615,7 +2590,7 @@ mod tests {
                 }
             });
 
-            let keys = RoleKeys::derive(&test_seed());
+            let keys = crate::keys::RoleKeys::derive(&test_seed());
             let replayed = replay_zswap_from_genesis(
                 &SubscriptionClient::new(&url),
                 &keys.zswap,
