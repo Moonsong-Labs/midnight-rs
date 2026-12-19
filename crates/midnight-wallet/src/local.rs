@@ -293,16 +293,17 @@ impl Wallet {
     /// part of the wallet state, so a storage directory persists it, and a
     /// coin registered before it lands on chain survives a restart.
     ///
-    /// `chain` answers the queries of the chain pin, as for [`Self::sync`].
-    /// The wallet runs the registration and the replay under one hold of its
-    /// sync lock, so no sync runs between them.
+    /// `chain` answers the queries of the chain pin and of the indexer check,
+    /// as for [`Self::sync`]. The wallet runs the registration and the replay
+    /// under one hold of its sync lock, so no sync runs between them.
     ///
     /// # Errors
     ///
     /// [`WalletError::Storage`] when the save of the registrations fails,
-    /// [`WalletError::ChainMismatch`] as for [`Self::sync`], and the error of
-    /// a replay that fails. A replay that fails keeps the registrations, so
-    /// call this again with the same coins.
+    /// [`WalletError::ChainMismatch`] and
+    /// [`WalletError::IndexerChainMismatch`] as for [`Self::sync`], and the
+    /// error of a replay that fails. A replay or a check that fails keeps the
+    /// registrations, so call this again with the same coins.
     pub async fn watch_for_coins(
         &self,
         coins: Vec<CoinInfo>,
@@ -314,9 +315,13 @@ impl Wallet {
         let _sync = self.sync.lock().await;
         self.state.write().await.watch_for_coins(coins)?;
 
-        let (pin, snapshot) = {
+        let (pin, snapshot, indexer) = {
             let wallet = self.state.read().await;
-            (wallet.chain_pin().cloned(), wallet.snapshot_dir())
+            (
+                wallet.chain_pin().cloned(),
+                wallet.snapshot_dir(),
+                wallet.indexer().clone(),
+            )
         };
         if let Some(pin) = &pin {
             require_same_chain(chain, pin, snapshot.as_deref()).await?;
@@ -324,6 +329,7 @@ impl Wallet {
 
         let plan = self.state.read().await.shielded_rescan_plan();
         let commit = plan.run().await?;
+        check_indexer(&indexer, chain).await?;
         self.state.write().await.commit_shielded_rescan(commit)
     }
 
