@@ -58,7 +58,7 @@ async fn balancing_a_bare_contract_call_is_accepted_on_chain() {
     // from the next test in the suite, another process on the same seed,
     // which would draw the same Dust.
     provider
-        .send_transaction(TransactionRequest::sponsor(fee_less.into_bytes()))
+        .send_transaction(TransactionRequest::sponsor(fee_less.tx.into_bytes()))
         .await
         .expect("submit balanced call")
         .get_receipt()

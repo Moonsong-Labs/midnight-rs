@@ -377,18 +377,6 @@ pub trait PrivateStateProvider: Send + Sync {
     /// All snapshots recorded for `address`, oldest first.
     async fn snapshots(&self, address: &str) -> Result<Vec<Snapshot>, PrivateStateError>;
 
-    /// Drop the snapshot identified by `extrinsic_hash` and every snapshot
-    /// that transitively depends on it.
-    ///
-    /// Errors with [`PrivateStateError::SnapshotNotFound`] if no snapshot
-    /// with `extrinsic_hash` exists at `address`, matching [`Self::confirm`]
-    /// and [`Self::mark_failed`].
-    async fn rollback_from(
-        &self,
-        address: &str,
-        extrinsic_hash: [u8; 32],
-    ) -> Result<(), PrivateStateError>;
-
     /// Drop every snapshot for `address`.
     async fn forget(&self, address: &str) -> Result<(), PrivateStateError>;
 

@@ -1033,25 +1033,25 @@ fn emit_circuits_struct(
                 }
 
                 /// The call without its fee, for a sponsor. Read the bytes with
-                /// `into_bytes`.
+                /// `tx.into_bytes()`.
                 ///
                 /// It fills, funds, proves and signs the call with no Dust fee, and
-                /// sends nothing. A send refuses the result. The payer completes the
+                /// sends nothing. A send refuses the transaction. The payer completes the
                 /// bytes with `TransactionRequest::sponsor`, alone or after a
                 /// `merge_transactions` with other transactions.
                 ///
-                /// The call records no private-state snapshot. So it fails with
-                /// `ContractError::UnrecordedPrivateState` when the witnesses change the
-                /// private state, after the local run and before the fill reserves an
-                /// input or makes a proof. Submit such a call with `.send()`.
+                /// The call records no private-state snapshot. When the witnesses change
+                /// the private state, `next_private_state` holds the new state. Record it
+                /// with `midnight_contract::NextPrivateState::record` after the payer's
+                /// transaction applied.
                 ///
                 /// The fill reserves the wallet inputs that the transaction spends. A
-                /// drop of the result hands them back. Its bytes keep them reserved until
-                /// a sync sees the chain spend them, or until their TTL passes. See
+                /// drop of the transaction hands them back. Its bytes keep them reserved
+                /// until a sync sees the chain spend them, or until their TTL passes. See
                 /// `midnight_contract::Contract::without_fee_call_with`.
                 pub async fn without_fee(
                     self,
-                ) -> ::core::result::Result<midnight_contract::TxEnvelope, midnight_contract::ContractError>
+                ) -> ::core::result::Result<midnight_contract::FeeLessCall, midnight_contract::ContractError>
                 where
                     <P as midnight_contract::AsMidnightProvider>::Wallet: midnight_contract::MidnightWallet,
                 {
@@ -1135,9 +1135,9 @@ fn emit_circuits_struct(
                 /// threads it through the witnesses, and persists it after.
                 ///
                 /// Only a submitted call (`.send()`) records the state.
-                /// A call builder's `without_fee` refuses a call whose
-                /// witnesses change the state, with
-                /// `ContractError::UnrecordedPrivateState`. [`Witnesses`] says when
+                /// A call builder's `without_fee` returns the changed state
+                /// in `FeeLessCall::next_private_state`, for the caller to
+                /// record after the payer's verdict. [`Witnesses`] says when
                 /// the state counts as changed.
                 pub fn with_witnesses<W: Witnesses>(
                     self,

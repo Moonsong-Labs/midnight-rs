@@ -101,14 +101,6 @@ impl PrivateStateProvider for RefusesSnapshots {
         self.0.snapshots(address).await
     }
 
-    async fn rollback_from(
-        &self,
-        address: &str,
-        extrinsic_hash: [u8; 32],
-    ) -> Result<(), PrivateStateError> {
-        self.0.rollback_from(address, extrinsic_hash).await
-    }
-
     async fn forget(&self, address: &str) -> Result<(), PrivateStateError> {
         self.0.forget(address).await
     }

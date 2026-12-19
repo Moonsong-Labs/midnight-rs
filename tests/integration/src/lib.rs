@@ -1279,7 +1279,7 @@ mod witness_adapter_tests {
 
     /// An empty buffer holds the `Default` state. A buffer that holds the
     /// encoding of `Default` (`0`) after a witness that left the state alone
-    /// reads as a change, and a build-only call then refuses.
+    /// reads as a change, so a call that changed nothing records a snapshot.
     #[test]
     fn the_adapter_writes_the_private_state_only_when_a_witness_changes_it() {
         assert_eq!(buffer_after_one_call(&FixedSecret), b"");
