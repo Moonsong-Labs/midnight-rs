@@ -12,9 +12,9 @@
 //!   starts.
 //! - `BackgroundSync::wait_until` outlasts a failed pass, and ends when a
 //!   panic ends the task.
-//! - Each sync entry point refuses an indexer of another chain than its
-//!   node, and a first sync refuses it before it opens a subscription. A
-//!   node that trails the indexer passes that check.
+//! - Each sync entry point and `Wallet::watch_for_coins` refuse an indexer
+//!   of another chain than its node, and a first sync refuses it before it
+//!   opens a subscription. A node that trails the indexer passes that check.
 //!
 //! The mock serves both indexer protocols on one port: GraphQL-over-HTTP
 //! (`get_block`) and `graphql-transport-ws` subscriptions (via
@@ -35,7 +35,8 @@ use midnight_indexer_client::testutil::{
 };
 use midnight_provider::{BlockHash, MidnightProvider};
 use midnight_wallet::{
-    Network, Seed, SyncHandle, SyncProgressReceiver, Wallet, WalletBuilder, WalletError,
+    CoinInfo, HashOutput, Network, Nonce, Seed, ShieldedTokenType, SyncHandle,
+    SyncProgressReceiver, Wallet, WalletBuilder, WalletError,
 };
 use serde_json::json;
 use tokio::net::TcpStream;
@@ -459,7 +460,8 @@ async fn a_chain_replaced_during_a_resync_is_caught_by_the_next_one() {
     );
 }
 
-/// An indexer of another chain than the node fails each kind of sync.
+/// An indexer of another chain than the node fails each kind of sync, and
+/// the shielded rescan of `watch_for_coins`.
 ///
 /// The first sync refuses before its replay opens a subscription. A check
 /// after that replay leaves the other chain's cursors in the snapshot, and a
@@ -492,7 +494,16 @@ async fn an_indexer_of_another_chain_fails_the_sync() {
         .sync(&node)
         .await
         .expect_err("a resync must refuse the indexer");
-    for err in [first, streamed, resync] {
+    let coin = CoinInfo {
+        nonce: Nonce(HashOutput([9; 32])),
+        type_: ShieldedTokenType(HashOutput([3; 32])),
+        value: 42,
+    };
+    let rescan = wallet
+        .watch_for_coins(vec![coin], &node)
+        .await
+        .expect_err("a shielded rescan must refuse the indexer");
+    for err in [first, streamed, resync, rescan] {
         assert!(
             matches!(err, WalletError::IndexerChainMismatch { height, .. } if height == MOCK_HEIGHT),
             "expected IndexerChainMismatch at the indexer's height, got {err:?}"
