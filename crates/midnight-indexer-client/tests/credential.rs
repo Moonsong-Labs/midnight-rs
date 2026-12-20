@@ -57,7 +57,8 @@ async fn a_query_sends_the_credential_header() {
 }
 
 /// It catches a client that follows a redirect: the credential header and
-/// the query then reach the new host.
+/// the query then reach the new host. It also catches a refusal that names
+/// neither the status nor the location, such as the error of the empty body.
 #[tokio::test]
 async fn a_redirect_is_not_followed() {
     let (target, target_url) = bind().await;
@@ -66,14 +67,15 @@ async fn a_redirect_is_not_followed() {
         read_http_request(&mut stream).await;
         write_json_response(&mut stream, "200 OK", r#"{"data":{"block":null}}"#).await;
     });
+    let location = format!("{target_url}/api/v0");
     let (listener, url) = bind().await;
+    let redirect = format!(
+        "HTTP/1.1 307 Temporary Redirect\r\nlocation: {location}\r\n\
+         content-length: 0\r\nconnection: close\r\n\r\n"
+    );
     tokio::spawn(async move {
         let (mut stream, _) = listener.accept().await.unwrap();
         read_http_request(&mut stream).await.expect("a request");
-        let redirect = format!(
-            "HTTP/1.1 307 Temporary Redirect\r\nlocation: {target_url}/api/v0\r\n\
-             content-length: 0\r\nconnection: close\r\n\r\n"
-        );
         stream.write_all(redirect.as_bytes()).await.unwrap();
     });
 
@@ -83,7 +85,12 @@ async fn a_redirect_is_not_followed() {
         .await
         .expect_err("a refused redirect");
 
-    assert!(!err.is_retryable(), "{err:?}");
+    assert!(
+        !err.is_retryable()
+            && matches!(&err, IndexerError::Config(message)
+                if message.contains("307") && message.contains(&location)),
+        "{err:?}"
+    );
     assert!(!target.is_finished(), "the redirect target got a request");
 }
 
@@ -116,11 +123,9 @@ async fn a_subscription_sends_the_credential_on_the_upgrade() {
     );
 }
 
-/// It catches a refusal that is missing from one client, an error that
-/// repeats the URL and its token, and a refusal that a caller can retry.
-#[tokio::test]
-async fn a_url_with_a_query_is_refused() {
-    let url = format!("https://indexer.example/api/v0?project_id={SECRET}");
+/// Both clients refuse `url` with an error that a caller cannot retry, that
+/// points to `with_credential`, and that does not repeat `SECRET`.
+async fn assert_both_clients_refuse(url: &str) {
     let refused = |err: IndexerError| {
         assert!(
             !err.is_retryable()
@@ -130,11 +135,29 @@ async fn a_url_with_a_query_is_refused() {
         );
     };
 
-    refused(IndexerClient::new(url.as_str()).err().expect("a refusal"));
+    refused(IndexerClient::new(url).err().expect("a refusal"));
     refused(
-        SubscriptionClient::new(url.as_str())
+        SubscriptionClient::new(url)
             .subscribe::<serde_json::Value>("subscription { events }", serde_json::json!({}))
             .await
             .expect_err("a refusal"),
     );
+}
+
+/// It catches a refusal that is missing from one client, an error that
+/// repeats the URL and its token, and a refusal that a caller can retry.
+#[tokio::test]
+async fn a_url_with_a_query_is_refused() {
+    assert_both_clients_refuse(&format!(
+        "https://indexer.example/api/v0?project_id={SECRET}"
+    ))
+    .await;
+}
+
+/// It catches a client that accepts user info. The queries then send it as
+/// Basic auth, each subscription upgrade goes without it, and the logs and
+/// errors repeat the password.
+#[tokio::test]
+async fn a_url_with_user_info_is_refused() {
+    assert_both_clients_refuse(&format!("https://user:{SECRET}@indexer.example/api/v0")).await;
 }

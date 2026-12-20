@@ -34,13 +34,14 @@ impl IndexerClient {
     /// the query URL, and the client sends the endpoint's credential on each
     /// query.
     ///
-    /// The client follows no redirect, so a query that gets a 3xx fails. This
-    /// keeps the credential header from the host that a redirect names.
+    /// The client follows no redirect, so a query that gets a 3xx fails with
+    /// [`IndexerError::Config`], which names the status and the `Location`.
+    /// This keeps the credential header from the host that a redirect names.
     ///
     /// # Errors
     ///
-    /// [`IndexerError::Config`] when the endpoint URL has a query, or when
-    /// the HTTP client cannot be built.
+    /// [`IndexerError::Config`] when the endpoint URL has a query or user
+    /// info, or when the HTTP client cannot be built.
     pub fn new(endpoint: impl Into<IndexerEndpoint>) -> Result<Self, IndexerError> {
         let endpoint = endpoint.into();
         let http_url = endpoint.graphql_url()?;
@@ -67,13 +68,19 @@ impl IndexerClient {
 
         debug!(url = %self.http_url, "executing indexer GraphQL query");
 
-        let resp = self
-            .http
-            .post(&self.http_url)
-            .json(&body)
-            .send()
-            .await?
-            .error_for_status()?;
+        let resp = self.http.post(&self.http_url).json(&body).send().await?;
+        let status = resp.status();
+        if status.is_redirection() {
+            let location = resp
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .map_or("none", |location| location.to_str().unwrap_or("not ASCII"));
+            return Err(IndexerError::Config(format!(
+                "the indexer URL redirects with {status} to the location {location}, \
+                 and the client follows no redirect"
+            )));
+        }
+        let resp = resp.error_for_status()?;
 
         let text = resp.text().await?;
 
