@@ -911,9 +911,12 @@ fn open_lock_file(path: &Path) -> std::io::Result<fs::File> {
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     // `create_new` never creates a file through a link that another user put
-    // at `path`. A read handle is enough to lock.
+    // at `path`. Reopen for writing: on an NFS mount, Linux emulates flock
+    // with fcntl locks, and an exclusive fcntl lock needs a write handle.
     match options.open(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => fs::File::open(path),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            fs::OpenOptions::new().write(true).open(path)
+        }
         created => created,
     }
 }
