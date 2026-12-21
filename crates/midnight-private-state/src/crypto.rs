@@ -125,17 +125,13 @@ pub(crate) fn decrypt(
 
 /// Serialize `records` and encrypt them into an envelope tagged `format`.
 ///
-/// Errors with [`PrivateStateError::TooManyEntries`] when `records` holds more
-/// entries than `opts` allows. The caller checks the password first, with
+/// The caller checks the password first, with
 /// [`ExportOptions::check_password`].
 pub(crate) fn seal<T: Serialize>(
     format: &str,
     opts: &ExportOptions,
     records: &[T],
 ) -> Result<EncryptedExport, PrivateStateError> {
-    if records.len() > opts.max_entries {
-        return Err(PrivateStateError::TooManyEntries);
-    }
     let payload =
         serde_json::to_vec(records).map_err(|e| PrivateStateError::Serialize(e.to_string()))?;
     let (salt, ciphertext) = encrypt(&opts.password, format.as_bytes(), &payload)?;
@@ -150,9 +146,7 @@ pub(crate) fn seal<T: Serialize>(
 /// tag `format`.
 ///
 /// Errors with [`PrivateStateError::InvalidFormat`] when the tag is not
-/// `format` or the payload does not decode, and with
-/// [`PrivateStateError::TooManyEntries`] when it holds more entries than
-/// `opts` allows.
+/// `format` or the payload does not decode.
 pub(crate) fn open<T: DeserializeOwned>(
     format: &str,
     export: &EncryptedExport,
@@ -170,12 +164,8 @@ pub(crate) fn open<T: DeserializeOwned>(
         &export.salt,
         &export.ciphertext,
     )?;
-    let records: Vec<T> = serde_json::from_slice(&payload)
-        .map_err(|e| PrivateStateError::InvalidFormat(format!("malformed import payload: {e}")))?;
-    if records.len() > opts.max_entries {
-        return Err(PrivateStateError::TooManyEntries);
-    }
-    Ok(records)
+    serde_json::from_slice(&payload)
+        .map_err(|e| PrivateStateError::InvalidFormat(format!("malformed import payload: {e}")))
 }
 
 #[cfg(test)]

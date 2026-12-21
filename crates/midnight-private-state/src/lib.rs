@@ -23,10 +23,6 @@ use serde::{Deserialize, Serialize};
 
 pub use fs::FsPrivateStateProvider;
 
-/// Maximum number of snapshots a single export may contain. A guard against
-/// memory-exhaustion on import.
-pub(crate) const MAX_EXPORT_ENTRIES: usize = 10_000;
-
 /// Minimum length of an export password, in characters.
 const MIN_PASSWORD_LEN: usize = 16;
 
@@ -43,9 +39,6 @@ pub enum PrivateStateError {
 
     #[error("export password must be at least {MIN_PASSWORD_LEN} characters")]
     PasswordTooShort,
-
-    #[error("export exceeds the maximum of {MAX_EXPORT_ENTRIES} entries")]
-    TooManyEntries,
 
     #[error("encryption failed: {0}")]
     Encrypt(String),
@@ -185,20 +178,13 @@ pub enum ConflictStrategy {
 #[derive(Clone)]
 pub struct ExportOptions {
     password: String,
-    max_entries: usize,
 }
 
 impl ExportOptions {
     pub fn new(password: impl Into<String>) -> Self {
         Self {
             password: password.into(),
-            max_entries: MAX_EXPORT_ENTRIES,
         }
-    }
-
-    pub fn with_max_entries(mut self, max: usize) -> Self {
-        self.max_entries = max.min(MAX_EXPORT_ENTRIES);
-        self
     }
 
     /// Errors with [`PrivateStateError::PasswordTooShort`] when the password
@@ -216,7 +202,6 @@ impl ExportOptions {
 pub struct ImportOptions {
     password: String,
     conflict: ConflictStrategy,
-    max_entries: usize,
 }
 
 impl ImportOptions {
@@ -224,17 +209,11 @@ impl ImportOptions {
         Self {
             password: password.into(),
             conflict: ConflictStrategy::default(),
-            max_entries: MAX_EXPORT_ENTRIES,
         }
     }
 
     pub fn with_conflict(mut self, strategy: ConflictStrategy) -> Self {
         self.conflict = strategy;
-        self
-    }
-
-    pub fn with_max_entries(mut self, max: usize) -> Self {
-        self.max_entries = max.min(MAX_EXPORT_ENTRIES);
         self
     }
 }
@@ -244,7 +223,6 @@ impl std::fmt::Debug for ExportOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ExportOptions")
             .field("password", &"<redacted>")
-            .field("max_entries", &self.max_entries)
             .finish()
     }
 }
@@ -254,7 +232,6 @@ impl std::fmt::Debug for ImportOptions {
         f.debug_struct("ImportOptions")
             .field("password", &"<redacted>")
             .field("conflict", &self.conflict)
-            .field("max_entries", &self.max_entries)
             .finish()
     }
 }
