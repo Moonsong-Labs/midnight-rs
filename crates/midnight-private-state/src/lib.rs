@@ -114,7 +114,7 @@ pub enum SnapshotStatus {
 }
 
 /// One recorded snapshot of a contract's private state.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Snapshot {
     pub status: SnapshotStatus,
@@ -137,6 +137,20 @@ pub struct Snapshot {
     /// next call.
     #[serde(with = "base64_bytes")]
     pub data: Vec<u8>,
+}
+
+// The private state can hold secret keys, so `Debug` prints only its length.
+impl std::fmt::Debug for Snapshot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Snapshot")
+            .field("status", &self.status)
+            .field("extrinsic_hash", &self.extrinsic_hash)
+            .field("block_hash", &self.block_hash)
+            .field("block_height", &self.block_height)
+            .field("depends_on", &self.depends_on)
+            .field("data_len", &self.data.len())
+            .finish_non_exhaustive()
+    }
 }
 
 mod base64_bytes {
@@ -413,5 +427,22 @@ mod tests {
         for debug in [export, import] {
             assert!(!debug.contains(PASSWORD), "{debug}");
         }
+    }
+
+    /// `snapshots` returns every private state of a journal, and a `{:?}` of
+    /// it reaches logs and panic messages.
+    #[test]
+    fn the_debug_of_a_snapshot_hides_the_private_state() {
+        let data = vec![0xde, 0xad, 0xbe, 0xef];
+        let snapshot = Snapshot {
+            status: SnapshotStatus::Pending,
+            extrinsic_hash: "01".repeat(32),
+            block_hash: None,
+            block_height: None,
+            depends_on: None,
+            data: data.clone(),
+        };
+        let debug = format!("{snapshot:?}");
+        assert!(!debug.contains(&format!("{data:?}")), "{debug}");
     }
 }
