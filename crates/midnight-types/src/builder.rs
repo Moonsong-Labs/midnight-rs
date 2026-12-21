@@ -81,23 +81,29 @@ impl Funding {
         }
     }
 
-    /// The UTXOs that pay `payments`, taken in the order of `selection`, and
-    /// the change of each token. See [`select_per_token`].
+    /// The unshielded offer that spends this wallet's UTXOs to cover
+    /// `payments`, taken in the order of `selection`, and that holds `outputs`
+    /// and the change of each token. Also returns the spent UTXOs. See
+    /// [`select_per_token`].
     ///
     /// # Errors
     ///
     /// [`WalletError::InsufficientUnshielded`] when the UTXOs of a token hold
     /// less than the sum of its payments.
-    fn select_utxos(
+    fn unshielded_offer(
         &self,
         payments: impl IntoIterator<Item = (UnshieldedTokenType, u128)>,
+        mut outputs: Vec<UtxoOutput>,
         selection: CoinSelection,
-    ) -> Result<Selected<&TrackedUtxo, UnshieldedTokenType>, WalletError> {
+    ) -> Result<(PlaceholderOffer, Vec<SpentUtxoKey>), WalletError> {
         let utxos = self
             .utxos
             .iter()
             .map(|utxo| (utxo, utxo.token_type.into_ledger(), utxo.value));
-        select_per_token(
+        let Selected {
+            inputs: selected,
+            change,
+        } = select_per_token(
             payments,
             utxos,
             selection,
@@ -106,7 +112,20 @@ impl Funding {
                 required,
                 available,
             },
-        )
+        )?;
+        outputs.extend(change.into_iter().map(|(type_, value)| UtxoOutput {
+            value,
+            owner: self.own_address(),
+            type_,
+        }));
+        let offer = placeholder_offer(
+            selected.iter().map(|utxo| self.spend(utxo)).collect(),
+            outputs,
+        );
+        Ok((
+            offer,
+            selected.iter().map(|utxo| utxo.spent_key()).collect(),
+        ))
     }
 
     /// The Zswap offer that spends this wallet's coins to cover `spends`,
@@ -179,35 +198,21 @@ impl Funding {
     /// less than the sum of its outputs.
     fn unshielded_intent(
         &self,
-        mut outputs: Vec<UtxoOutput>,
+        outputs: Vec<UtxoOutput>,
         selection: CoinSelection,
     ) -> Result<(UnshieldedIntent, Vec<SpentUtxoKey>), WalletError> {
-        let Selected {
-            inputs: selected,
-            change,
-        } = self.select_utxos(
-            outputs.iter().map(|output| (output.type_, output.value)),
-            selection,
-        )?;
+        let payments: Vec<_> = outputs
+            .iter()
+            .map(|output| (output.type_, output.value))
+            .collect();
         let pays_night = outputs.iter().any(|output| output.type_ == NIGHT);
-        outputs.extend(change.into_iter().map(|(type_, value)| UtxoOutput {
-            value,
-            owner: self.own_address(),
-            type_,
-        }));
-        let offer = placeholder_offer(
-            selected.iter().map(|utxo| self.spend(utxo)).collect(),
-            outputs,
-        );
+        let (offer, spent) = self.unshielded_offer(payments, outputs, selection)?;
         let intent = if pays_night {
             UnshieldedIntent::Fallible(offer)
         } else {
             UnshieldedIntent::Guaranteed(offer)
         };
-        Ok((
-            intent,
-            selected.iter().map(|utxo| utxo.spent_key()).collect(),
-        ))
+        Ok((intent, spent))
     }
 }
 
@@ -571,8 +576,6 @@ pub struct TransferBuilder {
     funding: Funding,
     context: Arc<BuildContext>,
     proof_provider: Arc<dyn ProofProvider<DefaultDB>>,
-    coin_selection: CoinSelection,
-    ttl: Option<std::time::Duration>,
 }
 
 impl TransferBuilder {
@@ -585,8 +588,6 @@ impl TransferBuilder {
             funding,
             context,
             proof_provider,
-            coin_selection: CoinSelection::default(),
-            ttl: None,
         }
     }
 
@@ -608,29 +609,28 @@ impl TransferBuilder {
             ttl,
             coin_selection,
         } = request;
-        let builder = Self {
-            coin_selection,
-            ttl,
-            ..self
-        };
         match kind {
-            RequestKind::Transfer(payments) => builder.prepare_transfer(payments, pays_fee).await,
+            RequestKind::Transfer(payments) => {
+                self.prepare_transfer(payments, pays_fee, coin_selection, ttl)
+                    .await
+            }
             RequestKind::ShieldedSwap {
                 give_token,
                 give_amount,
                 receive_token,
                 receive_amount,
             } => {
-                builder
-                    .prepare_shielded_swap(
-                        give_token.into_ledger(),
-                        give_amount,
-                        receive_token.into_ledger(),
-                        receive_amount,
-                    )
-                    .await
+                self.prepare_shielded_swap(
+                    give_token.into_ledger(),
+                    give_amount,
+                    receive_token.into_ledger(),
+                    receive_amount,
+                    coin_selection,
+                    ttl,
+                )
+                .await
             }
-            RequestKind::RegisterDust { target } => builder.prepare_register_dust(target).await,
+            RequestKind::RegisterDust { target } => self.prepare_register_dust(target, ttl).await,
             RequestKind::Sponsor(_) | RequestKind::Contract(_) => Err(WalletError::Transfer(
                 "a sponsor or a contract part is not a transfer".into(),
             )),
@@ -653,6 +653,8 @@ impl TransferBuilder {
         self,
         payments: Vec<Payment>,
         pay_fees: bool,
+        coin_selection: CoinSelection,
+        ttl: Option<std::time::Duration>,
     ) -> Result<PreparedTransfer, WalletError> {
         let mut spends = Vec::new();
         let mut shielded: Vec<Box<dyn BuildOutput<DefaultDB, BuildContext>>> = Vec::new();
@@ -678,7 +680,7 @@ impl TransferBuilder {
                 }),
             }
         }
-        self.prepare_offers(spends, shielded, unshielded, pay_fees)
+        self.prepare_offers(spends, shielded, unshielded, pay_fees, coin_selection, ttl)
             .await
     }
 
@@ -706,6 +708,8 @@ impl TransferBuilder {
         give_amount: u128,
         receive_token: ShieldedTokenType,
         receive_amount: u128,
+        coin_selection: CoinSelection,
+        ttl: Option<std::time::Duration>,
     ) -> Result<PreparedTransfer, WalletError> {
         let payment = OutputInfo {
             destination: self.funding.own_shielded(),
@@ -718,6 +722,8 @@ impl TransferBuilder {
             vec![Box::new(payment)],
             Vec::new(),
             false,
+            coin_selection,
+            ttl,
         )
         .await
     }
@@ -733,13 +739,13 @@ impl TransferBuilder {
         shielded: Vec<Box<dyn BuildOutput<DefaultDB, BuildContext>>>,
         unshielded: Vec<UtxoOutput>,
         pay_fees: bool,
+        coin_selection: CoinSelection,
+        ttl: Option<std::time::Duration>,
     ) -> Result<PreparedTransfer, WalletError> {
         let TransferBuilder {
             mut funding,
             context,
             proof_provider,
-            coin_selection,
-            ttl,
         } = self;
 
         let mut tx_info = StandardTransactionInfo::new_from_context(context, proof_provider, None);
@@ -810,6 +816,7 @@ impl TransferBuilder {
     async fn prepare_register_dust(
         self,
         target: Option<DustPublicKey>,
+        ttl: Option<std::time::Duration>,
     ) -> Result<PreparedTransfer, WalletError> {
         let funding = &self.funding;
         let all_night: Vec<_> = funding.utxos.iter().filter(|u| u.is_night()).collect();
@@ -896,7 +903,7 @@ impl TransferBuilder {
 
         let spent_unshielded_inputs = vec![chosen.spent_key()];
         let mut prepared =
-            prepare_with_ttl(tx_info, Fee::Registration(Box::new(registration)), self.ttl).await?;
+            prepare_with_ttl(tx_info, Fee::Registration(Box::new(registration)), ttl).await?;
         prepared.spent_unshielded_inputs = spent_unshielded_inputs;
         Ok(prepared)
     }
@@ -1656,31 +1663,14 @@ fn unshielded_cover(
     if deficits.is_empty() {
         return Ok((None, Vec::new()));
     }
-    let Selected {
-        inputs: selected,
-        change,
-    } = funding.select_utxos(
+    let (offer, spent) = funding.unshielded_offer(
         deficits
             .iter()
             .map(|(&token_type, &deficit)| (token_type, deficit)),
+        Vec::new(),
         CoinSelection::LargestFirst,
     )?;
-    let outputs = change
-        .into_iter()
-        .map(|(type_, value)| UtxoOutput {
-            value,
-            owner: funding.own_address(),
-            type_,
-        })
-        .collect();
-    let offer = placeholder_offer(
-        selected.iter().map(|utxo| funding.spend(utxo)).collect(),
-        outputs,
-    );
-    Ok((
-        Some(offer),
-        selected.iter().map(|utxo| utxo.spent_key()).collect(),
-    ))
+    Ok((Some(offer), spent))
 }
 
 /// Upper bound on the rounds of a fee-balancing loop. Each round requests the
