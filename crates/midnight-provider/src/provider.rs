@@ -174,10 +174,10 @@ impl MidnightProvider {
     /// because its data travels in clear text.
     ///
     /// The provider writes the URL into its own logs with no query and no user
-    /// name or password. With a credential in the URL, the `DEBUG` level of
-    /// the targets `jsonrpsee-client` and `subxt-reconnecting-rpc-client`
-    /// writes the URL into the log on each connect and reconnect. Keep that
-    /// level off for those targets.
+    /// name or password. The `DEBUG` level of the targets `jsonrpsee-client`
+    /// and `subxt-reconnecting-rpc-client` writes the URL into the log on each
+    /// connect and reconnect. With a credential in the URL, keep that level
+    /// off for those targets.
     ///
     /// A wallet is built on its own and attached with
     /// [`Self::with_wallet`]. With the local implementation from
