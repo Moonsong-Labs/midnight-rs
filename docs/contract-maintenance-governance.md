@@ -67,7 +67,7 @@ pub enum SingleUpdate {
 | `verifier-key[v6]` (a ZKIR v2 circuit, from an older compactc) | `V3`, as `ContractOperationVersionedVerifierKey::V3(VerifierKey)` |
 | `verifier-key[v7]` (a ZKIR v3 circuit) | `V4`, as `ContractOperationVersionedVerifierKey::V4(VerifierKey)` |
 
-The SDK inserts and removes only a `verifier-key[v7]`, the key that the compactc of this repository writes, so each of its removals names `V4`. It leaves a `verifier-key[v6]` in the `V3` slot as it is.
+A circuit holds at most one key of each version. The SDK reads the version of an inserted key from the key's tag. A removal names a version, and the SDK names the newest version that the circuit holds.
 
 ## How an update is authorized: `MaintenanceUpdate`
 
@@ -204,7 +204,7 @@ contract.maintenance()
     .await?;
 ```
 
-The batch precondition check simulates each step in order, so `remove("x")` followed by `insert("x", ..)` is valid even though a lone `insert("x", ..)` on a circuit that holds a verifier key is not.
+The batch precondition check simulates each step in order, so `remove("x")` followed by `insert("x", ..)` is valid even though a lone `insert("x", ..)` on a circuit that holds a verifier key of the same version is not.
 
 For a **k-of-n** committee, distribute the bytes to sign and collect signatures out of band:
 
@@ -221,7 +221,7 @@ let pending = prepared
     .await?;
 ```
 
-`prepare()` fetches the current authority `counter` (the update must carry it) and runs the precondition check (`insert` fails if the key is not a `verifier-key[v7]` or the circuit already holds one; `remove` fails if the circuit holds no `verifier-key[v7]`). The returned [`PreparedMaintenance`] exposes `data_to_sign()` (the exact bytes a member signs, in the form above: the prefix, then the serialized contract address, the ordered update list, and the replay `counter` last; the `signatures` are not part of it), `add_signature(index, signature)` (attach an externally-produced `ContractMaintenanceSignature` at the signer's committee position), and `sign(index, &key)` (the local convenience). `.send().await` fills, funds, proves, signs and submits the update, and returns a `PendingTx`. The signed update rides the same dust-balancing path as a deploy. `.send()` submits with `send_tx_envelope`, so the fee Dust goes back to the wallet when the node never gets the update or rejects it as `Invalid`.
+`prepare()` fetches the current authority `counter` (the update must carry it) and runs the precondition check (`insert` fails if the circuit already holds a verifier key of the same version; `remove` fails if it holds none). The returned [`PreparedMaintenance`] exposes `data_to_sign()` (the exact bytes a member signs, in the form above: the prefix, then the serialized contract address, the ordered update list, and the replay `counter` last; the `signatures` are not part of it), `add_signature(index, signature)` (attach an externally-produced `ContractMaintenanceSignature` at the signer's committee position), and `sign(index, &key)` (the local convenience). `.send().await` fills, funds, proves, signs and submits the update, and returns a `PendingTx`. The signed update rides the same dust-balancing path as a deploy. `.send()` submits with `send_tx_envelope`, so the fee Dust goes back to the wallet when the node never gets the update or rejects it as `Invalid`.
 
 Before building, `.send()` runs the ledger's own check of the signed update (`MaintenanceUpdate::well_formed`, through `Intent::well_formed`) against the contract's state captured at `prepare()`, the check a node runs before it takes the update. A duplicate index, an out-of-range index, a signature that does not verify against its member, or too few signatures fail here with the ledger's error in a `ContractError::Maintenance`, rather than after the SDK builds and funds a transaction the chain would reject. At most one `replace_authority` is allowed per update (a second would silently overwrite the first on apply).
 
