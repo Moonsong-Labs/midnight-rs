@@ -1,6 +1,6 @@
 //! A contract maintenance update.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use midnight_helpers::{
@@ -22,19 +22,19 @@ use crate::maintenance::OpSpec;
 /// `address`, whose state is `state`.
 ///
 /// Each step sees the effect of the steps before it, as the ledger applies
-/// them. An insert needs the circuit to hold no verifier key, because an
-/// insert never replaces a key. A removal needs the circuit to hold a key.
-/// An entry with neither a v2 nor a v3 key holds none. So `remove("x")` then
-/// `insert("x", ..)` rotates the key of `x` in one update.
+/// them. A circuit holds at most one verifier key of each version. An insert
+/// needs the circuit to hold no key of the version of the inserted key,
+/// because an insert never replaces a key. A removal removes the key of the
+/// newest version that the circuit holds, and needs the circuit to hold a key.
+/// So `remove("x")` then `insert("x", ..)` rotates the key of `x` in one
+/// update.
 pub(crate) fn prepare_update(
     state: &ContractState<InMemoryDB>,
     address: midnight_types::ContractAddress,
     specs: &[OpSpec],
     counter: u32,
 ) -> Result<MaintenanceUpdate<DefaultDB>, ContractError> {
-    // A removal names the slot its key is in. A key inserted earlier in the
-    // same update is the one in that slot, whatever the chain holds.
-    let mut touched: HashMap<&str, Option<ContractOperationVersion>> = HashMap::new();
+    let mut held: HashMap<&str, BTreeSet<ContractOperationVersion>> = HashMap::new();
     let mut singles = Vec::with_capacity(specs.len());
     for spec in specs {
         singles.push(match spec {
@@ -42,25 +42,31 @@ pub(crate) fn prepare_update(
                 circuit,
                 verifier_key,
             } => {
-                if key_version(state, &touched, circuit).is_some() {
+                let operation = super::state::operation(circuit, verifier_key)?;
+                let version = midnight_helpers::contract_operation_version_of(&operation);
+                let versions = held
+                    .entry(circuit)
+                    .or_insert_with(|| held_versions(state, circuit));
+                if !versions.insert(version) {
                     return Err(ContractError::Maintenance(format!(
-                        "circuit '{circuit}' already has a verifier key; remove it before inserting"
+                        "circuit '{circuit}' already has a verifier key of this version; remove \
+                         it before inserting"
                     )));
                 }
-                let operation = super::state::operation(circuit, verifier_key)?;
-                touched.insert(
-                    circuit,
-                    Some(midnight_helpers::contract_operation_version_of(&operation)),
-                );
                 single_insert(circuit, versioned_verifier_key(verifier_key)?)
             }
             OpSpec::Remove { circuit } => {
-                let version = key_version(state, &touched, circuit).ok_or_else(|| {
-                    ContractError::Maintenance(format!(
-                        "circuit '{circuit}' has no verifier key to remove"
-                    ))
-                })?;
-                touched.insert(circuit, None);
+                // The last is the newest: the ledger declares its versions
+                // oldest first.
+                let version = held
+                    .entry(circuit)
+                    .or_insert_with(|| held_versions(state, circuit))
+                    .pop_last()
+                    .ok_or_else(|| {
+                        ContractError::Maintenance(format!(
+                            "circuit '{circuit}' has no verifier key to remove"
+                        ))
+                    })?;
                 single_remove(circuit, version)
             }
             OpSpec::Replace {
@@ -76,23 +82,24 @@ pub(crate) fn prepare_update(
     ))
 }
 
-/// The slot of the verifier key that `circuit` holds, or `None` when it holds
-/// no key. `touched` maps each circuit that an earlier step touched to its
-/// slot (`None` after a removal), and `state` decides for any other circuit.
-fn key_version(
+/// The versions of the verifier keys that `circuit` holds in `state`.
+fn held_versions(
     state: &ContractState<InMemoryDB>,
-    touched: &HashMap<&str, Option<ContractOperationVersion>>,
     circuit: &str,
-) -> Option<ContractOperationVersion> {
-    if let Some(version) = touched.get(circuit) {
-        return version.clone();
-    }
+) -> BTreeSet<ContractOperationVersion> {
     let entry_point: EntryPointBuf = circuit.as_bytes().into();
-    state
-        .operations
-        .get(&entry_point)
-        .filter(|op| op.v2.is_some() || op.v3.is_some())
-        .map(|op| midnight_helpers::contract_operation_version_of(&op))
+    let Some(op) = state.operations.get(&entry_point) else {
+        return BTreeSet::new();
+    };
+    // The slot of each version, as the ledger's crate-private
+    // `ContractOperationVersion::has` reads it.
+    [
+        (op.v2.is_some(), ContractOperationVersion::V3),
+        (op.v3.is_some(), ContractOperationVersion::V4),
+    ]
+    .into_iter()
+    .filter_map(|(present, version)| present.then_some(version))
+    .collect()
 }
 
 /// The raw bytes of a compiled `*.verifier` key, in the versioned form the
@@ -285,7 +292,7 @@ mod tests {
         prepare_update(state, address, specs, 0)
     }
 
-    const PRESENT: &str = "already has a verifier key; remove it before inserting";
+    const PRESENT: &str = "already has a verifier key of this version; remove it before inserting";
     const ABSENT: &str = "has no verifier key to remove";
 
     #[track_caller]
@@ -356,17 +363,42 @@ mod tests {
             ],
         )
         .unwrap();
-        let removed: Vec<ContractOperationVersion> = update
+        assert_eq!(
+            removed_versions(&update),
+            [ContractOperationVersion::V3, ContractOperationVersion::V4]
+        );
+    }
+
+    /// The ledger checks an insert only against the slot of its own version,
+    /// at apply, after it takes the fee.
+    #[test]
+    fn a_circuit_holds_one_key_of_each_version() {
+        let mut op = crate::ledger::state::operation("increment", &v6_key()).unwrap();
+        op.v3 = crate::ledger::state::operation("increment", &v7_key())
+            .unwrap()
+            .v3;
+        let both = state_with("increment", op);
+        let insert_newest = OpSpec::Insert {
+            circuit: "increment".into(),
+            verifier_key: v7_key(),
+        };
+
+        let update = prepare(&both, &[remove("increment"), insert_newest]).unwrap();
+        assert_eq!(removed_versions(&update), [ContractOperationVersion::V4]);
+        assert_refused(
+            prepare(&both, &[remove("increment"), insert("increment")]),
+            PRESENT,
+        );
+    }
+
+    fn removed_versions(update: &MaintenanceUpdate<DefaultDB>) -> Vec<ContractOperationVersion> {
+        update
             .updates
             .iter_deref()
             .filter_map(|single| match single {
                 SingleUpdate::VerifierKeyRemove(_, version) => Some(version.clone()),
                 _ => None,
             })
-            .collect();
-        assert_eq!(
-            removed,
-            [ContractOperationVersion::V3, ContractOperationVersion::V4]
-        );
+            .collect()
     }
 }
