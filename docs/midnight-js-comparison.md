@@ -44,7 +44,7 @@ Neither shape is right or wrong. The TS split lets you swap a remote prover, a b
 midnight-js names the public endpoints with `networks.preview()`, `networks.preprod(token)` and `networks.mainnet(token)`. Blockfrost serves the indexer and the node RPC of preprod and mainnet, and midnight-js puts the Blockfrost `project_id` in the query of each URL. midnight-rs has no presets, so the caller gives each URL:
 
 - The wallet sync takes an [`IndexerEndpoint`](../crates/midnight-indexer-client/src/endpoint.rs) or a URL string. `IndexerEndpoint::new("https://midnight-preprod.blockfrost.io/api/v0").with_credential("project_id", token)?` sends the token in a request header. The indexer client refuses a URL with a query, because it writes the URL into logs and error messages. It follows no redirect, so the header never goes to another host. The wallet keeps the endpoint for its later resyncs.
-- `MidnightProvider::new` takes the node URL as it is, so a Blockfrost node URL keeps its `?project_id=` query. The provider writes the URL into its logs and its `Debug` with no query and no user name or password.
+- `MidnightProvider::new` takes the node URL as it is, so a Blockfrost node URL keeps its `?project_id=` query. The provider writes the URL into its logs and its `Debug` with no query and no user name or password. With a credential in the URL, the `DEBUG` level of the targets `jsonrpsee-client` and `subxt-reconnecting-rpc-client` writes the URL into the log on each connect and reconnect, so keep that level off for those targets.
 - `Contract::latest_events` and `Contract::indexer_events_at` take an indexer URL with no credential, so they do not reach Blockfrost.
 
 ### Remote proving
