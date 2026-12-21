@@ -1,4 +1,5 @@
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+use tracing::warn;
 
 use crate::error::IndexerError;
 
@@ -52,9 +53,17 @@ impl IndexerEndpoint {
     /// [`IndexerClient::new`](crate::IndexerClient::new) and each subscription
     /// with [`IndexerError::Config`]. Send a token with
     /// [`Self::with_credential`].
+    ///
+    /// An `http://` or `ws://` URL to a host other than loopback logs a
+    /// warning, because the queries, the events and the credential travel in
+    /// clear text.
     pub fn new(url: impl Into<String>) -> Self {
+        let url = url.into();
+        if let Some(host) = clear_text_remote_host(&url) {
+            warn!(host, "the connection to a remote indexer is not encrypted");
+        }
         Self {
-            url: url.into(),
+            url,
             headers: HeaderMap::new(),
         }
     }
@@ -154,6 +163,21 @@ impl IndexerEndpoint {
     }
 }
 
+/// The host that `url` reaches in clear text, when that host is not loopback.
+fn clear_text_remote_host(url: &str) -> Option<String> {
+    let url = reqwest::Url::parse(url).ok()?;
+    if matches!(url.scheme(), "https" | "wss") {
+        return None;
+    }
+    let host = url.host()?;
+    let loopback = match host {
+        url::Host::Domain(domain) => domain == "localhost",
+        url::Host::Ipv4(ip) => ip.is_loopback(),
+        url::Host::Ipv6(ip) => ip.is_loopback(),
+    };
+    (!loopback).then(|| host.to_string())
+}
+
 impl From<&str> for IndexerEndpoint {
     fn from(url: &str) -> Self {
         Self::new(url)
@@ -216,6 +240,29 @@ mod tests {
                 (graphql.to_owned(), ws.to_owned()),
                 "{url}"
             );
+        }
+    }
+
+    /// It catches a rule that names a loopback host, so a local devnet warns,
+    /// a rule that names a host behind TLS or misses a `ws` URL, and a rule
+    /// that names the user info with the host.
+    #[test]
+    fn only_a_remote_host_without_tls_is_named() {
+        for (url, host) in [
+            (
+                "http://user:secret@indexer.example:8088/api/v3/graphql",
+                Some("indexer.example"),
+            ),
+            (
+                "ws://indexer.example/api/v3/graphql/ws",
+                Some("indexer.example"),
+            ),
+            ("https://indexer.example", None),
+            ("http://localhost:8088", None),
+            ("http://127.0.0.1:8088", None),
+            ("http://[::1]:8088", None),
+        ] {
+            assert_eq!(clear_text_remote_host(url).as_deref(), host, "{url}");
         }
     }
 
