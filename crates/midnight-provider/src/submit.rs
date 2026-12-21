@@ -316,12 +316,11 @@ pub enum NotApplied {
 ///
 /// # Timeouts and cancellation
 ///
-/// The SDK sets no deadline on the wait, but subxt can end it. On a node that
-/// offers the `chainHead_v1` RPC methods, as the Midnight node does, subxt has
-/// a transaction timeout. The timeout starts at the submit, and it is 240 s by
-/// default. When it passes, subxt ends the watch, and the wait fails with
-/// [`SubmitError::WatchStream`]. subxt checks the timeout only when a block
-/// arrives, so a chain that produces no blocks keeps the wait open. Callers
+/// The SDK sets no deadline on the wait. The node reports a transaction that
+/// has not landed when its TTL passes as invalid, and the wait fails with
+/// [`SubmitError::Invalid`]. A chain that produces no blocks keeps the wait
+/// open. A reconnect of the node connection ends the wait with
+/// [`SubmitError::WatchStream`], and the transaction can still land. Callers
 /// that need a deadline should wrap the wait in [`tokio::time::timeout`]:
 ///
 /// ```rust,no_run

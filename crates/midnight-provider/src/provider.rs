@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use subxt::OnlineClient;
-use subxt::backend::CombinedBackend;
+use subxt::backend::{ChainHeadBackend, CombinedBackend};
 use subxt::config::RpcConfigFor;
 use subxt::ext::futures::StreamExt;
 use subxt::rpcs::client::reconnecting_rpc_client::RpcClient as ReconnectingRpcClient;
@@ -407,9 +407,15 @@ impl<W> MidnightProvider<W> {
             .await
             .map_err(|e| ProviderError::Rpc(e.to_string()))?;
         let rpc = RpcClient::new(reconnecting);
+        // No subxt deadline on a verdict wait: see the timeouts of `PendingTx`.
+        let (chain_head, mut driver) = ChainHeadBackend::builder()
+            .transaction_timeout(usize::MAX)
+            .build(rpc.clone());
         // The runtime-aware client shares the same auto-reconnecting
-        // transport.
-        let (backend, mut driver) = CombinedBackend::builder()
+        // transport. Its driver drives only a chainHead backend that it
+        // builds itself.
+        let (backend, _) = CombinedBackend::builder()
+            .with_chainhead_backend(chain_head)
             .build(rpc.clone())
             .await
             .map_err(|e| ProviderError::Rpc(format!("building the node backend: {e}")))?;
@@ -1185,6 +1191,15 @@ mod tests {
                                 Some("rpc_methods") => json!({"methods": []}),
                                 Some("chain_getBlockHash") => {
                                     json!(format!("0x{}", "00".repeat(32)))
+                                }
+                                Some("chainHead_v1_follow") => {
+                                    let refusal = json!({
+                                        "jsonrpc": "2.0",
+                                        "id": request["id"],
+                                        "error": {"code": -32601, "message": "Method not found"},
+                                    });
+                                    testutil::send_json(&mut ws, &refusal).await;
+                                    continue;
                                 }
                                 _ => continue,
                             };
