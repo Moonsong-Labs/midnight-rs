@@ -51,8 +51,10 @@ impl Prover {
     /// [`Self::local`]. At most 10 requests of this prover wait at the server
     /// at once, the size of its default job queue. Each `/check` or `/prove`
     /// request has a deadline of 300 s, the wait for its turn included. A full
-    /// queue (429) or another transient failure is retried within that
-    /// deadline, after the server's `Retry-After` or an exponential backoff.
+    /// queue (429) is retried until that deadline. Another transient failure
+    /// is retried up to three times within it. Each retry waits for the
+    /// server's `Retry-After`, or for a backoff that starts at 1 s and doubles
+    /// up to 10 s.
     /// The client follows no redirect, so `url` must name the server itself.
     /// A failed proof fails the fill with
     /// [`WalletError::Proving`](midnight_types::WalletError::Proving).
