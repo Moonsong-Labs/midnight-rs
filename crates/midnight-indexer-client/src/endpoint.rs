@@ -258,6 +258,7 @@ mod tests {
                 Some("indexer.example"),
             ),
             ("https://indexer.example", None),
+            ("wss://indexer.example/api/v3/graphql/ws", None),
             ("http://localhost:8088", None),
             ("http://127.0.0.1:8088", None),
             ("http://[::1]:8088", None),
