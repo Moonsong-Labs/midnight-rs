@@ -7,7 +7,8 @@ use std::ops::Range;
 
 use midnight_typed_state::{Aligned, AlignedValue};
 
-use compact_analyzed_ir::{Curve, Type, uint_byte_width};
+use compact_analyzed_ir::{Curve, FieldType, Type, uint_byte_width};
+use midnight_transient_crypto::curve::EmbeddedFr;
 use num_bigint::BigUint;
 
 use crate::conversions::{value_to_biguint, value_to_fr, value_to_u128};
@@ -231,7 +232,7 @@ pub fn merkle_leaf_hash(av: AlignedValue) -> AlignedValue {
 /// `Uint<128>` becomes a 16-byte atom, not the 8-byte default
 /// `try_to_aligned_value` would produce. Integers that exceed the declared
 /// bound (e.g. 300 for `Uint{maxval: 255}`) are an error, never a silent
-/// wrap.
+/// wrap. So is a `JubjubScalar` at or above the order of its field.
 pub fn encode_typed(val: &Value, ty: &Type) -> Result<AlignedValue, InterpreterError> {
     use midnight_base_crypto::fab;
     let unsupported =
@@ -246,6 +247,16 @@ pub fn encode_typed(val: &Value, ty: &Type) -> Result<AlignedValue, InterpreterE
             let n = value_to_biguint(val).ok_or_else(unsupported)?;
             check_uint_range(&n, maxval)?;
             bytes_aligned_value(n.to_bytes_le(), uint_byte_width(maxval))
+        }
+        Type::Field(FieldType::Scalar(Curve::Jubjub)) => {
+            let fr = value_to_fr(val).ok_or_else(unsupported)?;
+            if EmbeddedFr::try_from(fr).is_err() {
+                return Err(InterpreterError::TypeError(format!(
+                    "expected value of type JubjubScalar but received {}",
+                    BigUint::from_bytes_le(&fr.as_le_bytes())
+                )));
+            }
+            Ok(AlignedValue::from(fr))
         }
         Type::Field(field) => match (ForeignField::of(field), val) {
             (Some(foreign), _) => foreign.encode(val),

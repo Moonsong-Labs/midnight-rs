@@ -482,7 +482,7 @@ fn infer_type_of_expr(ctx: &ExecContext, expr: &ir::Expr) -> Option<Type> {
         | E::CastFromEnum { ty, .. }
         | E::CastToEnum { ty, .. }
         | E::SafeCast { ty, .. } => Some(ty.clone()),
-        E::CastToField { .. } => Some(Type::Field(ir::FieldType::Native)),
+        E::CastToField { field_type, .. } => Some(Type::Field(field_type.clone())),
         E::CastFromField { maxval, .. } => Some(Type::Unsigned(maxval.clone())),
         E::DowncastUnsigned { to_maxval, .. } => Some(Type::Unsigned(to_maxval.clone())),
         E::EnumRef { ty, .. } => Some(ty.clone()),
@@ -783,7 +783,7 @@ fn eval_expr(ctx: &mut ExecContext, expr: &ir::Expr) -> Result<Value, Interprete
                 refuse_foreign_cast(from_field)?;
             }
             let val = eval_expr(ctx, expr)?;
-            eval_cast(val, from, &Type::Field(ir::FieldType::Native))
+            eval_cast(val, from, &Type::Field(field_type.clone()))
         }
 
         E::CastFromField {
@@ -1089,6 +1089,8 @@ fn eval_expr(ctx: &mut ExecContext, expr: &ir::Expr) -> Result<Value, Interprete
 /// The value of a cast from `from` to `to`, by the target type.
 ///
 /// - To `Field`: a Field element, whatever numeric form the value has.
+/// - To `JubjubScalar`: the value of a Field, a `Uint` or `Bytes<32>` modulo
+///   the order of the Jubjub scalar field, as a Field element.
 /// - To a `Uint`: a [`Value::Integer`], or a [`Value::BigInteger`] above
 ///   `u128::MAX`, checked against the bound of `to`.
 /// - To an enum: the index of the variant as a [`Value::Integer`], checked
@@ -1111,6 +1113,7 @@ fn eval_cast(val: Value, from: &Type, to: &Type) -> Result<Value, InterpreterErr
             };
             Ok(foreign.from_le_bytes(value_to_byte_string(&val, ir_length(*length)?)?))
         }
+        Type::Field(ir::FieldType::Scalar(ir::Curve::Jubjub)) => cast_to_jubjub_scalar(&val, from),
         Type::Field(_) => cast_to_field(&val, from),
         Type::Unsigned(maxval) => cast_to_uint(&val, from, maxval),
         Type::Enum { name, variants } => cast_to_enum(&val, name, variants),
@@ -1139,6 +1142,23 @@ fn cast_to_field(val: &Value, from: &Type) -> Result<Value, InterpreterError> {
             InterpreterError::TypeError(format!("{n} exceeds the maximum value of the Field type"))
         })?
     };
+    Ok(Value::AlignedValue(AlignedValue::from(fr)))
+}
+
+/// A cast to `JubjubScalar`, which takes any value modulo the order of the
+/// Jubjub scalar field, as the TS runtime does.
+fn cast_to_jubjub_scalar(val: &Value, from: &Type) -> Result<Value, InterpreterError> {
+    use midnight_transient_crypto::curve::{EmbeddedFr, Fr};
+
+    let le_bytes = if let Type::Bytes(length) = from.resolved() {
+        value_to_byte_string(val, ir_length(*length)?)?.to_vec()
+    } else {
+        numeric_value(val)?.to_bytes_le()
+    };
+    let scalar = EmbeddedFr::from_le_bytes_wide(&le_bytes).ok_or_else(|| {
+        InterpreterError::TypeError(format!("no cast from {from:?} to JubjubScalar"))
+    })?;
+    let fr = Fr::try_from(scalar).expect("the Jubjub scalar order is below the Field modulus");
     Ok(Value::AlignedValue(AlignedValue::from(fr)))
 }
 

@@ -123,3 +123,19 @@ export circuit counter_as_field(): Field {
   scratch = f;
   return f;
 }
+
+// The casts to JubjubScalar reduce modulo the order of the Jubjub scalar
+// field, from a Field, a Uint and Bytes<32>. The cast back to Field shows the
+// reduced value.
+export circuit jubjub_casts(f: Field, n: Uint<64>, b: Bytes<32>): Vector<3, Field> {
+  const r = [(f as JubjubScalar) as Field, (n as JubjubScalar) as Field, (b as JubjubScalar) as Field];
+  scratch = disclose(r[0] + r[1] + r[2]);
+  return r;
+}
+
+// A JubjubScalar argument must be below the order of the Jubjub scalar field.
+export circuit jubjub_arg(s: JubjubScalar): Field {
+  const f = s as Field;
+  scratch = disclose(f);
+  return f;
+}
