@@ -397,19 +397,28 @@ struct ExecContext<'a> {
     coin_public_key: Option<CoinPublicKey>,
 }
 
+/// The bit length of the largest `Uint`: the whole bytes that a field element
+/// holds.
+const MAX_UINT_BITS: u64 = 248;
+
 /// Best-effort static type inference for an expression, consulting the current
 /// `ExecContext.local_types` environment and the struct layout registry.
 /// Returns `None` when the type cannot be determined; callers must treat that
 /// as "unknown" (never fabricate a type).
 ///
-/// An integer literal is typed as a field element, because that is the width
-/// its encoding in flight has.
+/// An integer literal n has the type that compactc gives it: `Uint<0..n>` up
+/// to the largest `Uint`, and `Field` above.
 fn infer_type_of_expr(ctx: &ExecContext, expr: &ir::Expr) -> Option<Type> {
     use ir::Expr as E;
     match expr {
         E::VarRef(id) => ctx.local_types.get(id.0.as_str()).cloned(),
         E::Quote(ir::Literal::Bool(_)) => Some(Type::Boolean),
-        E::Quote(ir::Literal::Int(_)) => Some(Type::Field(ir::FieldType::Native)),
+        // compactc casts a literal wherever its context has another type. That
+        // holds while the fork prints the IR before circuit-passes.
+        E::Quote(ir::Literal::Int(n)) => Some(match n.to_biguint() {
+            Some(n) if n.bits() <= MAX_UINT_BITS => Type::Unsigned(n),
+            _ => Type::Field(ir::FieldType::Native),
+        }),
         E::Quote(ir::Literal::Bytes(bytes)) => Some(Type::Bytes(bytes.len() as u64)),
         E::Call { name, .. } => ctx.program.result_type(name).cloned(),
         E::PublicLedger { result_type, .. } => Some(result_type.clone()),
