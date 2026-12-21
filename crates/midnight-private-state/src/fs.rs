@@ -33,7 +33,6 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::Mutex as StdMutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
@@ -74,19 +73,18 @@ struct ExportEntry {
 /// Every change to a journal, `forget` and `forget_all` included, holds an
 /// exclusive lock on `<root>/journal.lock`. So stores on one root, in one
 /// process or in several, never interleave their changes. A call that waits
-/// for the lock blocks its thread.
+/// for the lock of another store blocks its thread.
 ///
-/// Where the platform or the filesystem has no file lock, the store makes
-/// the change without it. Then only clones of one store wait for each other,
-/// and only for changes to one address.
+/// Clones of one store share a mutex, which each change takes before the
+/// file lock. So a call that waits for a change of a clone does not block
+/// its thread. Where the platform or the filesystem has no file lock, the
+/// store makes the change without it. Then only clones of one store wait for
+/// each other.
 #[derive(Debug, Clone)]
 pub struct FsPrivateStateProvider {
     root: PathBuf,
-    /// Per-address mutexes, shared by clones. A task that changes the journal
-    /// of one address waits here without blocking its thread, then takes the
-    /// file lock of [`Self::with_journal_lock`]. `forget_all` and
-    /// `import_private_states` take only the file lock.
-    locks: Arc<StdMutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
+    /// The mutex that clones share; see the type docs.
+    change_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// `~/.midnight/private-state/`, the base that holds one store per wallet.
@@ -108,7 +106,7 @@ impl FsPrivateStateProvider {
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self {
             root: root.into(),
-            locks: Arc::new(StdMutex::new(HashMap::new())),
+            change_lock: Arc::default(),
         }
     }
 
@@ -127,26 +125,18 @@ impl FsPrivateStateProvider {
         default_dir().map(|base| Self::for_wallet(base, wallet_address))
     }
 
-    /// Locks the mutex of `address` in `locks`, created on first use.
-    async fn lock_address(&self, address: &str) -> tokio::sync::OwnedMutexGuard<()> {
-        let lock = {
-            let mut map = self.locks.lock().expect("private-state lock map poisoned");
-            map.entry(address.to_string()).or_default().clone()
-        };
-        lock.lock_owned().await
-    }
-
-    /// Runs `f` under the exclusive lock on `<root>/journal.lock` (see the
-    /// type docs). `f` is synchronous because the lock blocks the thread. If
-    /// a holder awaited, a waiter could block the one worker thread that the
-    /// holder needs.
+    /// Runs `f` under the mutex that clones share, then under the exclusive
+    /// lock on `<root>/journal.lock` (see the type docs). `f` is synchronous
+    /// because the file lock blocks the thread. If a holder awaited, a waiter
+    /// could block the one worker thread that the holder needs.
     ///
     /// Runs `f` with no file lock when the platform or the filesystem has
     /// none (`ErrorKind::Unsupported`).
-    fn with_journal_lock<T>(
+    async fn with_journal_lock<T>(
         &self,
         f: impl FnOnce() -> Result<T, PrivateStateError>,
     ) -> Result<T, PrivateStateError> {
+        let _guard = self.change_lock.lock().await;
         create_private_dir(&self.root)?;
         let path = self.root.join(JOURNAL_LOCK);
         let lock_error = |e| PrivateStateError::Io(format!("lock {}: {e}", path.display()));
@@ -271,7 +261,6 @@ impl PrivateStateProvider for FsPrivateStateProvider {
         depends_on: Option<[u8; 32]>,
         state: &[u8],
     ) -> Result<(), PrivateStateError> {
-        let _journal_guard = self.lock_address(address).await;
         self.with_journal_lock(|| {
             let ext_hex = hex::encode(extrinsic_hash);
             self.ensure_address_marker(address)?;
@@ -326,6 +315,7 @@ impl PrivateStateProvider for FsPrivateStateProvider {
             );
             Ok(())
         })
+        .await
     }
 
     async fn confirm(
@@ -335,7 +325,6 @@ impl PrivateStateProvider for FsPrivateStateProvider {
         block_height: Option<u64>,
         block_hash: [u8; 32],
     ) -> Result<(), PrivateStateError> {
-        let _journal_guard = self.lock_address(address).await;
         self.with_journal_lock(|| {
             let ext_hex = hex::encode(extrinsic_hash);
             let block_hash_hex = hex::encode(block_hash);
@@ -387,6 +376,7 @@ impl PrivateStateProvider for FsPrivateStateProvider {
             );
             Ok(())
         })
+        .await
     }
 
     async fn mark_failed(
@@ -394,8 +384,8 @@ impl PrivateStateProvider for FsPrivateStateProvider {
         address: &str,
         extrinsic_hash: [u8; 32],
     ) -> Result<(), PrivateStateError> {
-        let _journal_guard = self.lock_address(address).await;
-        self.with_journal_lock(|| cascade_drop(self, address, &hex::encode(extrinsic_hash)))?;
+        self.with_journal_lock(|| cascade_drop(self, address, &hex::encode(extrinsic_hash)))
+            .await?;
         debug!(address, extrinsic_hash = %hex::encode(extrinsic_hash), "marked snapshot failed");
         Ok(())
     }
@@ -426,12 +416,13 @@ impl PrivateStateProvider for FsPrivateStateProvider {
     }
 
     async fn forget(&self, address: &str) -> Result<(), PrivateStateError> {
-        let _journal_guard = self.lock_address(address).await;
         self.with_journal_lock(|| clear_dir(&self.address_dir(address)))
+            .await
     }
 
     async fn forget_all(&self) -> Result<(), PrivateStateError> {
         self.with_journal_lock(|| clear_dir(&self.states_dir()))
+            .await
     }
 
     async fn export_private_states(
@@ -452,6 +443,7 @@ impl PrivateStateProvider for FsPrivateStateProvider {
     ) -> Result<ImportResult, PrivateStateError> {
         let entries = crypto::open(FORMAT_STATES, data, opts)?;
         self.with_journal_lock(|| apply_import_entries(self, entries, opts.conflict))
+            .await
     }
 }
 
