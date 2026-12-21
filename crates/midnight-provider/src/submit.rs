@@ -316,12 +316,17 @@ pub enum NotApplied {
 ///
 /// # Timeouts and cancellation
 ///
-/// The SDK sets no deadline on the wait. The node reports a transaction that
-/// has not landed when its TTL passes as invalid, and the wait fails with
+/// The SDK sets no deadline on the wait. On a node that offers the
+/// `chainHead_v1` RPC methods, as the Midnight node does, the wait reads the
+/// chainHead follow of the connection. When the node stops that follow, the
+/// wait fails with [`SubmitError::WatchStream`], and the transaction can still
+/// land. A reconnect stops the follow. The node can also stop it during a long
+/// wait, because the wait keeps each new block pinned until the transaction is
+/// in a finalized block. The node reports a transaction that can no longer
+/// apply, such as one whose TTL passed, as invalid, and the wait fails with
 /// [`SubmitError::Invalid`]. A chain that produces no blocks keeps the wait
-/// open. A reconnect of the node connection ends the wait with
-/// [`SubmitError::WatchStream`], and the transaction can still land. Callers
-/// that need a deadline should wrap the wait in [`tokio::time::timeout`]:
+/// open. Callers that need a deadline should wrap the wait in
+/// [`tokio::time::timeout`]:
 ///
 /// ```rust,no_run
 /// # async fn f(pending: midnight_provider::PendingTx) -> anyhow::Result<()> {
