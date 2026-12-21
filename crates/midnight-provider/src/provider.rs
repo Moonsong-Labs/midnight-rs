@@ -418,8 +418,8 @@ impl<W> MidnightProvider<W> {
             .transaction_timeout(usize::MAX)
             .build(rpc.clone());
         // The runtime-aware client shares the same auto-reconnecting
-        // transport. Its driver drives only a chainHead backend that it
-        // builds itself.
+        // transport. Drop the combined driver: it drives nothing for a
+        // supplied chainHead backend, so the follow task polls `driver`.
         let (backend, _) = CombinedBackend::builder()
             .with_chainhead_backend(chain_head)
             .build(rpc.clone())
