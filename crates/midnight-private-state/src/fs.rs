@@ -76,7 +76,9 @@ struct ExportEntry {
 /// interleave their changes, and an export never reads a journal in the
 /// middle of a change. A call that waits for the lock of another store blocks
 /// its thread. A call that takes the lock creates the root and the lock file
-/// when they do not exist.
+/// when they do not exist. It opens the lock file for writing, so an export
+/// fails where the caller cannot write that file, for example on a read-only
+/// filesystem.
 ///
 /// Clones of one store share a mutex, which each change takes before the
 /// file lock. So a call that waits for a change of a clone does not block
@@ -429,8 +431,10 @@ impl PrivateStateProvider for FsPrivateStateProvider {
 
     /// Errors with [`PrivateStateError::InvalidFormat`] when a journal is
     /// malformed (more than one head, a cycle, or a missing parent), because
-    /// an import refuses such a journal. The journal lock covers the read of
-    /// the journals, not the encryption.
+    /// an import refuses such a journal. Errors with [`PrivateStateError::Io`]
+    /// when the caller cannot write `<root>/journal.lock`, for example on a
+    /// read-only filesystem. The journal lock covers the read of the journals,
+    /// not the encryption.
     async fn export_private_states(
         &self,
         opts: &ExportOptions,
