@@ -123,6 +123,39 @@ async fn a_subscription_sends_the_credential_on_the_upgrade() {
     );
 }
 
+/// It catches an upgrade refused for the credential that a caller retries,
+/// so a sync with a wrong token reconnects to its bound. It also catches a
+/// rule that makes every refused upgrade final, such as the 503 of a gateway
+/// while the indexer restarts.
+#[tokio::test]
+async fn an_upgrade_refused_for_the_credential_is_final() {
+    for (status, refused_for_the_credential) in [
+        ("401 Unauthorized", true),
+        ("403 Forbidden", true),
+        ("503 Service Unavailable", false),
+    ] {
+        let (listener, url) = bind().await;
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            if read_http_request(&mut stream).await.is_some() {
+                write_json_response(&mut stream, status, "").await;
+            }
+        });
+
+        let err = SubscriptionClient::new(blockfrost_layout(&url))
+            .with_connect_timeout(Duration::from_secs(5))
+            .subscribe::<serde_json::Value>("subscription { events }", serde_json::json!({}))
+            .await
+            .expect_err("a refused upgrade");
+
+        assert_eq!(
+            (matches!(err, IndexerError::Config(_)), err.is_retryable()),
+            (refused_for_the_credential, !refused_for_the_credential),
+            "{status}: {err:?}"
+        );
+    }
+}
+
 /// Both clients refuse `url` with an error that a caller cannot retry, that
 /// points to `with_credential`, and that does not repeat `SECRET`.
 async fn assert_both_clients_refuse(url: &str) {

@@ -110,16 +110,18 @@ impl<P> Contract<P> {
     ///
     /// - [`ContractError::Indexer`] when the read fails. `retryable` is true
     ///   in these cases:
-    ///   - the WebSocket connection fails;
+    ///   - the WebSocket connection fails, other than a refused upgrade with
+    ///     401 or 403;
     ///   - the connection closes before the indexer completes the read;
     ///   - the indexer sends no row for 60 s;
-    ///   - the latest-block query fails before a response, or gets a 5xx
-    ///     status.
+    ///   - the indexer answers with its own `Internal Server Error`;
+    ///   - the latest-block query fails before a response, or gets a 429 or
+    ///     5xx status.
     ///
     ///   `retryable` is false in these cases:
-    ///   - the indexer answers with a GraphQL error, for example a refusal
-    ///     from an indexer with no `contractEvents`, or its own
-    ///     `Internal Server Error`;
+    ///   - the indexer answers with another GraphQL error, for example a
+    ///     refusal from an indexer with no `contractEvents`;
+    ///   - the indexer refuses the WebSocket upgrade with 401 or 403;
     ///   - the latest-block query times out, or gets another status;
     ///   - the indexer's latest height is negative;
     ///   - a row is not a ledger 9 event of this contract in the range.
@@ -163,15 +165,18 @@ impl<P> Contract<P> {
     ///
     /// - [`ContractError::Indexer`] when the read fails. `retryable` is true
     ///   in these cases:
-    ///   - the block query fails before a response, or gets a 5xx status;
-    ///   - the WebSocket connection fails;
+    ///   - the block query fails before a response, or gets a 429 or 5xx
+    ///     status;
+    ///   - the WebSocket connection fails, other than a refused upgrade with
+    ///     401 or 403;
     ///   - the connection closes before the indexer completes the read;
-    ///   - the indexer sends no row for 60 s.
+    ///   - the indexer sends no row for 60 s;
+    ///   - the indexer answers with its own `Internal Server Error`.
     ///
     ///   `retryable` is false in these cases:
-    ///   - the indexer answers with a GraphQL error, for example a refusal
-    ///     from an indexer with no `contractEvents`, or its own
-    ///     `Internal Server Error`;
+    ///   - the indexer answers with another GraphQL error, for example a
+    ///     refusal from an indexer with no `contractEvents`;
+    ///   - the indexer refuses the WebSocket upgrade with 401 or 403;
     ///   - the block query times out, or gets another status;
     ///   - the block that the indexer gives has another hash, or a negative
     ///     height;

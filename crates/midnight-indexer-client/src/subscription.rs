@@ -37,8 +37,9 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use serde::de::DeserializeOwned;
 use tokio::sync::mpsc;
+use tokio_tungstenite::tungstenite;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-use tokio_tungstenite::tungstenite::http::Uri;
+use tokio_tungstenite::tungstenite::http::{StatusCode, Uri};
 use tokio_tungstenite::tungstenite::{ClientRequestBuilder, Message};
 use tracing::{debug, warn};
 
@@ -185,7 +186,8 @@ impl SubscriptionClient {
     /// # Errors
     ///
     /// [`IndexerError::Config`] when the endpoint URL has a query or user
-    /// info, or does not parse. The connect and the handshake fail as the
+    /// info, or does not parse, and when the indexer refuses the WebSocket
+    /// upgrade with 401 or 403. The connect and the handshake fail as the
     /// module doc states.
     pub async fn subscribe<T: DeserializeOwned + Send + 'static>(
         &self,
@@ -219,7 +221,21 @@ impl SubscriptionClient {
         )
         .await
         .map_err(|_| IndexerError::Transport(format!("timeout connecting to {ws_url}")))?
-        .map_err(|e| IndexerError::Transport(format!("WS connect to {ws_url}: {e}")))?;
+        .map_err(|e| match e {
+            tungstenite::Error::Http(response)
+                if matches!(
+                    response.status(),
+                    StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+                ) =>
+            {
+                IndexerError::Config(format!(
+                    "the indexer at {ws_url} refused the WebSocket upgrade with {}: \
+                     check the credential of the endpoint",
+                    response.status()
+                ))
+            }
+            e => IndexerError::Transport(format!("WS connect to {ws_url}: {e}")),
+        })?;
 
         let (mut sink, mut stream) = ws_stream.split();
 
