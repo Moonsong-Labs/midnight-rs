@@ -105,7 +105,10 @@ impl IndexerEndpoint {
             ));
         }
         // reqwest sends user info as Basic auth, and tungstenite drops it from
-        // the WebSocket upgrade.
+        // the WebSocket upgrade. The text check also covers a URL that the
+        // parse refuses or reads with no authority, which still reaches the logs.
+        let parsed_user_info = reqwest::Url::parse(&self.url)
+            .is_ok_and(|url| !url.username().is_empty() || url.password().is_some());
         let after_scheme = self
             .url
             .split_once("://")
@@ -113,7 +116,7 @@ impl IndexerEndpoint {
         let authority = after_scheme
             .split_once('/')
             .map_or(after_scheme, |(authority, _)| authority);
-        if authority.contains('@') {
+        if parsed_user_info || authority.contains('@') {
             return Err(IndexerError::Config(
                 "the indexer URL has user info: send a credential with \
                  IndexerEndpoint::with_credential"

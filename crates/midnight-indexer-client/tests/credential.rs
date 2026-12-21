@@ -189,8 +189,14 @@ async fn a_url_with_a_query_is_refused() {
 
 /// It catches a client that accepts user info. The queries then send it as
 /// Basic auth, each subscription upgrade goes without it, and the logs and
-/// errors repeat the password.
+/// errors repeat the password. The URLs with one or three slashes after the
+/// scheme catch a check that looks for the user info only after `://`.
 #[tokio::test]
 async fn a_url_with_user_info_is_refused() {
-    assert_both_clients_refuse(&format!("https://user:{SECRET}@indexer.example/api/v0")).await;
+    for slashes in ["//", "/", "///"] {
+        assert_both_clients_refuse(&format!(
+            "https:{slashes}user:{SECRET}@indexer.example/api/v0"
+        ))
+        .await;
+    }
 }
