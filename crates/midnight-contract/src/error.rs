@@ -282,7 +282,8 @@ pub enum ContractError {
     Indexer {
         /// True when a retry is likely to clear the failure. Each read lists
         /// the failures of each kind. A read that failed with false can still
-        /// succeed later, for example after an internal error of the indexer.
+        /// succeed later, for example after an upgrade of an indexer with no
+        /// `contractEvents`.
         retryable: bool,
         /// The cause: the indexer client's error, or why the read refused
         /// the indexer's answer.

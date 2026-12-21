@@ -112,7 +112,8 @@ pub enum WalletError {
     Indexer {
         /// Whether a later sync can succeed: true for a transient failure,
         /// such as a dropped connection, and false for one that repeats, such
-        /// as a GraphQL error.
+        /// as a query that the indexer refuses, or a credential that it
+        /// refuses with 401 or 403.
         retryable: bool,
         /// The error that the indexer client returned.
         source: Box<dyn std::error::Error + Send + Sync>,
