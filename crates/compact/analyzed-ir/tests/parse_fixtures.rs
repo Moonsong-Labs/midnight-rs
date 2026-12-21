@@ -206,10 +206,6 @@ fn adt_default_operands_carry_types() {
 
     fn walk(o: &Operand, null: &mut bool, adt: &mut bool) {
         match o {
-            Operand::Add(a, b) => {
-                walk(a, null, adt);
-                walk(b, null, adt);
-            }
             Operand::Null(Type::Unsigned(_) | Type::Adt { .. }) => *null = true,
             Operand::StateValue(StateValue::Adt(v, Type::Adt { .. })) => {
                 *adt = true;
@@ -235,28 +231,19 @@ fn adt_default_operands_carry_types() {
     assert!(saw_adt, "no typed `state-value ADT` operand");
 }
 
-/// `+` heads both a deferred VM addition and a source-level one. They differ
-/// by arity, and the source-level form must not be read as the VM one.
+/// An addition needs a type and two operands. A form with fewer is an error
+/// that names it, not a panic.
 #[test]
-fn a_source_level_addition_is_not_a_vm_addition() {
-    let src = r#"(analyzed-ir (compiler-version "0.33.122") (language-version "0.25.107")
-      (runtime-version "0.18.107") (exports (c . %c.0)) (contract-types)
+fn an_addition_with_a_missing_operand_is_an_error() {
+    let src = r#"(analyzed-ir (compiler-version "0.37.0") (language-version "0.29.0")
+      (runtime-version "0.22.0") (exports (c . %c.0)) (contract-types)
       (circuit %c.0 (exported #t) (pure #f) (proof #t) () (ttuple)
-        (public-ledger %f.1 write (0) write (ttuple)
-          (instructions
-            (push (value (+ (tunsigned 255) (var-ref %a.2) (var-ref %b.3))))
-            (concat (n (+ 2 (value->int (stack))))))
+        (public-ledger %f.1 read (0) read (ttuple)
+          (instructions (concat (n (+ (tunsigned 8) (var-ref %a.2)))))
           (var-ref %a.2))))"#;
-    let ir = parse_str(src).expect("parses");
-    let mut kinds = Vec::new();
-    each_ledger_instruction(&ir, &mut |i| {
-        for (_, o) in &i.args {
-            kinds.push(match o {
-                Operand::Add(..) => "vm-add",
-                Operand::Expr(_) => "expr",
-                _ => "other",
-            });
-        }
-    });
-    assert_eq!(kinds, ["expr", "vm-add"]);
+    let err = parse_str(src).expect_err("an addition with one operand parses");
+    assert!(
+        err.to_string().contains("(+ (tunsigned 8) (var-ref %a.2))"),
+        "{err}"
+    );
 }

@@ -352,11 +352,6 @@ fn operand(o: &Operand) -> TokenStream {
             let t = type_ref(t);
             quote! { __ir::Operand::Null(#t) }
         }
-        Operand::Add(a, b) => {
-            let a = bx(operand(a));
-            let b = bx(operand(b));
-            quote! { __ir::Operand::Add(#a, #b) }
-        }
         Operand::LeafHash(x) => {
             let x = bx(operand(x));
             quote! { __ir::Operand::LeafHash(#x) }

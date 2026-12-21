@@ -8,7 +8,7 @@ use midnight_types::{BlockHash, ExtrinsicHash, MidnightWallet, TxEnvelope};
 
 use crate::address::IntoContractAddress;
 use crate::constructor::Constructor;
-use crate::deploy::{deploy_funded, deployed_state};
+use crate::deploy::deployed_state;
 use crate::error::ContractError;
 use crate::state::populate_verifier_keys;
 use crate::zk_config::{IntoZkConfig, ZkConfigProvider};
@@ -427,7 +427,6 @@ pub struct PendingCall<T> {
     pending: PendingTx,
     value: T,
     events: Vec<crate::runtime::VersionedLogItem<InMemoryDB>>,
-    address: String,
     /// The call's `Pending` snapshot, or `None` when the call recorded none.
     snapshot: Option<NextPrivateState>,
 }
@@ -470,7 +469,6 @@ impl<T> PendingCall<T> {
             pending,
             value,
             events,
-            address: _,
             snapshot,
         } = self;
         let extrinsic_hash = pending.extrinsic_hash();
@@ -490,7 +488,6 @@ impl<T> PendingCall<T> {
 impl<T: std::fmt::Debug> std::fmt::Debug for PendingCall<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PendingCall")
-            .field("address", &self.address)
             .field("pending", &self.pending)
             .field("value", &self.value)
             .field("snapshot_written", &self.snapshot.is_some())
@@ -854,7 +851,14 @@ where
             state = crate::maintenance::set_maintenance_authority(state, committee, threshold);
         }
 
-        let result = deploy_funded(&state, provider, self.shielded_offer, self.ttl).await?;
+        // Boxed; see the frame-size note on `MidnightProvider::fund_prove_sign`.
+        let result = Box::pin(crate::ledger::deploy::deploy_funded(
+            provider,
+            &state,
+            self.shielded_offer.as_ref(),
+            self.ttl,
+        ))
+        .await?;
         let address = result.address_hex();
         let prepared = Box::pin(provider.prepare(result.transaction)).await?;
         // The address is new, so its journal is empty.
@@ -1776,7 +1780,6 @@ impl<P> Contract<P> {
             pending,
             value,
             events,
-            address: self.address.clone(),
             snapshot,
         })
     }

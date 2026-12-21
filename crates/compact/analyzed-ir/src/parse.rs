@@ -207,12 +207,6 @@ fn operand(s: &Sexp) -> R<Operand> {
         Some("void") => Ok(Operand::Void),
         Some("value->int") => Ok(Operand::ValueToInt(Box::new(operand(&l[1])?))),
         Some("null") => Ok(Operand::Null(ty(&l[1])?)),
-        // A source-level addition shares the head and carries a type first,
-        // so match the deferred VM one on its arity.
-        Some("+") if l.len() == 3 => Ok(Operand::Add(
-            Box::new(operand(&l[1])?),
-            Box::new(operand(&l[2])?),
-        )),
         Some("leaf-hash") => Ok(Operand::LeafHash(Box::new(operand(&l[1])?))),
         Some("coin-commit") => Ok(Operand::CoinCommit(
             Box::new(operand(&l[1])?),
@@ -356,8 +350,9 @@ fn bx(s: &Sexp) -> R<Box<Expr>> {
     Ok(Box::new(expr(s)?))
 }
 
-fn ty_expr_expr(l: &[Sexp], make: fn(Type, Box<Expr>, Box<Expr>) -> Expr) -> R<Expr> {
-    Ok(make(ty(&l[1])?, bx(&l[2])?, bx(&l[3])?))
+fn ty_expr_expr(s: &Sexp, make: fn(Type, Box<Expr>, Box<Expr>) -> Expr) -> R<Expr> {
+    let [_, t, left, right] = fixed(s, "expression")?;
+    Ok(make(ty(t)?, bx(left)?, bx(right)?))
 }
 
 fn nat_expr_expr(l: &[Sexp], head: &str, make: fn(u64, Box<Expr>, Box<Expr>) -> Expr) -> R<Expr> {
@@ -406,29 +401,29 @@ pub fn expr(s: &Sexp) -> R<Expr> {
             index: nat(&l[3], "tuple-slice index")?,
             len: nat(&l[4], "tuple-slice len")?,
         }),
-        "vector-ref" => ty_expr_expr(l, |ty, expr, index| Expr::VectorRef { ty, expr, index }),
+        "vector-ref" => ty_expr_expr(s, |ty, expr, index| Expr::VectorRef { ty, expr, index }),
         "vector-slice" => Ok(Expr::VectorSlice {
             ty: ty(&l[1])?,
             expr: bx(&l[2])?,
             index: bx(&l[3])?,
             len: nat(&l[4], "vector-slice len")?,
         }),
-        "bytes-ref" => ty_expr_expr(l, |ty, expr, index| Expr::BytesRef { ty, expr, index }),
+        "bytes-ref" => ty_expr_expr(s, |ty, expr, index| Expr::BytesRef { ty, expr, index }),
         "bytes-slice" => Ok(Expr::BytesSlice {
             ty: ty(&l[1])?,
             expr: bx(&l[2])?,
             index: bx(&l[3])?,
             len: nat(&l[4], "bytes-slice len")?,
         }),
-        "+" => ty_expr_expr(l, |ty, left, right| Expr::Add { ty, left, right }),
-        "-" => ty_expr_expr(l, |ty, left, right| Expr::Sub { ty, left, right }),
-        "*" => ty_expr_expr(l, |ty, left, right| Expr::Mul { ty, left, right }),
+        "+" => ty_expr_expr(s, |ty, left, right| Expr::Add { ty, left, right }),
+        "-" => ty_expr_expr(s, |ty, left, right| Expr::Sub { ty, left, right }),
+        "*" => ty_expr_expr(s, |ty, left, right| Expr::Mul { ty, left, right }),
         "<" => nat_expr_expr(l, head, |bits, left, right| Expr::Lt { bits, left, right }),
         "<=" => nat_expr_expr(l, head, |bits, left, right| Expr::Le { bits, left, right }),
         ">" => nat_expr_expr(l, head, |bits, left, right| Expr::Gt { bits, left, right }),
         ">=" => nat_expr_expr(l, head, |bits, left, right| Expr::Ge { bits, left, right }),
-        "==" => ty_expr_expr(l, |ty, left, right| Expr::Eq { ty, left, right }),
-        "!=" => ty_expr_expr(l, |ty, left, right| Expr::Neq { ty, left, right }),
+        "==" => ty_expr_expr(s, |ty, left, right| Expr::Eq { ty, left, right }),
+        "!=" => ty_expr_expr(s, |ty, left, right| Expr::Neq { ty, left, right }),
         "map" => Ok(Expr::Map {
             len: nat(&l[1], "map len")?,
             fun: fun(&l[2])?,

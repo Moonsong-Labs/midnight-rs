@@ -1,17 +1,11 @@
-//! Contract deploy paths.
-//!
-//! - [`deploy_funded`] is the production path: takes a provider with a synced
-//!   wallet, balances Dust fees, proves, and returns a [`DeployResult`].
-//! - `deployed_state` reads the deployed contract at the block that applied
-//!   the deploy.
+//! A deploy before its submit, and the read of the deployed contract.
 
 use std::time::Duration;
 
 use midnight_provider::{MidnightProvider, TransactionReceipt};
 use midnight_typed_state::{ContractState, InMemoryDB};
-use midnight_types::{ContractAddress, MidnightWallet, TxEnvelope};
+use midnight_types::{ContractAddress, TxEnvelope};
 
-use crate::ShieldedOffer;
 use crate::address::format_contract_address;
 use crate::error::ContractError;
 use crate::state::fetch_state;
@@ -23,9 +17,7 @@ pub(crate) struct DeployResult {
     pub address: ContractAddress,
     /// The signed deploy transaction, which carries the reservation of the
     /// inputs that the wallet spends: the fee Dust, and the coins of a
-    /// shielded offer. Send it with [`MidnightProvider::send_tx_envelope`],
-    /// which hands the inputs back when the node never gets the deploy or
-    /// rejects it.
+    /// shielded offer.
     pub transaction: TxEnvelope,
 }
 
@@ -33,54 +25,6 @@ impl DeployResult {
     /// The contract address as a hex string.
     pub fn address_hex(&self) -> String {
         format_contract_address(&self.address)
-    }
-}
-
-/// Deploy a contract with Dust fee payment from the provider's funded wallet.
-///
-/// Builds the deploy, runs the helpers' fee-balancing / proving pipeline,
-/// and returns a [`DeployResult`] containing the contract address and the
-/// proven transaction with the inputs its build reserved. A `shielded_offer`
-/// rides in the same transaction, as
-/// [`DeployBuilder::with_shielded_offer`](crate::DeployBuilder::with_shielded_offer)
-/// describes. `ttl` sets the TTL of the transaction, as
-/// [`DeployBuilder::with_ttl`](crate::DeployBuilder::with_ttl) describes.
-///
-/// # Errors
-///
-/// Returns [`ContractError::Provider`] when the chain refuses `ttl`, when the
-/// wallet cannot spend a coin of the offer or holds too little of a token
-/// that the offer pays, when the fee balancing fails, or when proving fails.
-pub(crate) async fn deploy_funded<W: MidnightWallet>(
-    initial_state: &ContractState<InMemoryDB>,
-    provider: &MidnightProvider<W>,
-    shielded_offer: Option<ShieldedOffer>,
-    ttl: Option<Duration>,
-) -> Result<DeployResult, ContractError> {
-    // Boxed; see the frame-size note on `MidnightProvider::fund_prove_sign`.
-    Box::pin(crate::ledger::deploy::deploy_funded(
-        provider,
-        recharged(initial_state),
-        shielded_offer.as_ref(),
-        ttl,
-    ))
-    .await
-}
-
-/// `state` with the charged keys of its data, as the ledger computes them for
-/// a deploy.
-///
-/// The charged keys of a state that the interpreter or a simulator updated
-/// come from each update in turn, and they can differ from the keys of the
-/// data. The ledger refuses such a deploy with `IncorrectChargedState`.
-fn recharged(state: &ContractState<InMemoryDB>) -> ContractState<InMemoryDB> {
-    ContractState {
-        balance: state.balance.clone(),
-        ..ContractState::new(
-            (*state.data.get()).clone(),
-            state.operations.clone(),
-            state.maintenance_authority.clone(),
-        )
     }
 }
 

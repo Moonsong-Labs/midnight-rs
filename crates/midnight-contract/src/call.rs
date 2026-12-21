@@ -1,7 +1,7 @@
 //! Circuit calls: run the circuit IR, and encode its input and transcript.
 //!
 //! State reading, address parsing, the call's transaction, and the deploy path
-//! live in [`crate::state`], `address`, `ledger::call`, and [`crate::deploy`]
+//! live in [`crate::state`], `address`, `ledger::call`, and `ledger::deploy`
 //! respectively.
 
 use midnight_base_crypto::time::Timestamp;

@@ -1974,18 +1974,10 @@ fn operand<'a>(i: &'a ir::Instruction, name: &str) -> Result<&'a ir::Operand, In
 }
 
 fn u64_arg(i: &ir::Instruction, name: &str) -> Result<u64, InterpreterError> {
-    count_operand(&i.op, name, operand(i, name)?)
-}
-
-/// Resolve an instruction operand that counts stack slots or bytes: a
-/// literal, or a deferred VM `(+ x y)` of counts.
-fn count_operand(op: &ir::OpName, name: &str, o: &ir::Operand) -> Result<u64, InterpreterError> {
-    match o {
+    let op = &i.op;
+    match operand(i, name)? {
         ir::Operand::Int(n) => u64::try_from(n)
             .map_err(|_| InterpreterError::TypeError(format!("{op}: {name} out of range"))),
-        ir::Operand::Add(left, right) => count_operand(op, name, left)?
-            .checked_add(count_operand(op, name, right)?)
-            .ok_or_else(|| InterpreterError::TypeError(format!("{op}: {name} out of range"))),
         other => Err(InterpreterError::TypeError(format!(
             "{op}: {name} is not a count: {other:?}"
         ))),
@@ -2229,9 +2221,7 @@ fn reduce_operand(o: &ir::Operand) -> VmArg<'_> {
         }
         O::StateValue(ir::StateValue::Null) => VmArg::Null,
         O::StateValue(_) => VmArg::State,
-        O::Null(_) | O::Add(..) | O::LeafHash(_) | O::CoinCommit(..) | O::AlignedConcat(_) => {
-            VmArg::Vm(o)
-        }
+        O::Null(_) | O::LeafHash(_) | O::CoinCommit(..) | O::AlignedConcat(_) => VmArg::Vm(o),
         O::Expr(e) => VmArg::Expr(e),
         O::List(_) => VmArg::List,
     }
