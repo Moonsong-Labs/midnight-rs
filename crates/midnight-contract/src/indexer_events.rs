@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use midnight_helpers::mn_ledger::events::EventDetails;
 use midnight_helpers::{DefaultDB, Event};
-use midnight_indexer_client::{BlockOffset, IndexerClient, IndexerError, SubscriptionClient};
+use midnight_indexer_client::{
+    BlockOffset, IndexerClient, IndexerEndpoint, IndexerError, SubscriptionClient,
+};
 use midnight_provider::TransactionHash;
 use midnight_typed_state::{InMemoryDB, tagged_deserialize};
 use midnight_types::convert::IntoSdk;
@@ -200,7 +202,8 @@ async fn read_latest(
     address: &ContractAddress,
     from: FromBlock,
 ) -> Result<LatestEvents, ContractError> {
-    let latest = IndexerClient::new(indexer_url)
+    let endpoint = IndexerEndpoint::new(indexer_url);
+    let latest = IndexerClient::new(endpoint.clone())
         .map_err(indexer_error)?
         .get_block(None)
         .await
@@ -218,7 +221,7 @@ async fn read_latest(
         });
     };
     Ok(LatestEvents {
-        blocks: read_blocks(indexer_url, address, range).await?,
+        blocks: read_blocks(endpoint, address, range).await?,
         next_height,
     })
 }
@@ -228,7 +231,8 @@ async fn read_at(
     address: &ContractAddress,
     block_hash: BlockHash,
 ) -> Result<Option<Vec<ContractEvent>>, ContractError> {
-    let Some(block) = IndexerClient::new(indexer_url)
+    let endpoint = IndexerEndpoint::new(indexer_url);
+    let Some(block) = IndexerClient::new(endpoint.clone())
         .map_err(indexer_error)?
         .get_block(Some(BlockOffset::hash(format!("{block_hash:x}"))))
         .await
@@ -248,7 +252,7 @@ async fn read_at(
             block.height
         ))
     })?;
-    let mut blocks = read_blocks(indexer_url, address, height..=height).await?;
+    let mut blocks = read_blocks(endpoint, address, height..=height).await?;
     match blocks.pop() {
         None => Ok(Some(Vec::new())),
         Some(block) if block.hash == block_hash => Ok(Some(block.events)),
@@ -262,7 +266,7 @@ async fn read_at(
 /// The events of `address` in the blocks of `range`, by height. Every row
 /// must lie in `range`.
 async fn read_blocks(
-    indexer_url: &str,
+    endpoint: IndexerEndpoint,
     address: &ContractAddress,
     range: RangeInclusive<u64>,
 ) -> Result<Vec<BlockEvents>, ContractError> {
@@ -271,7 +275,7 @@ async fn read_blocks(
         "fromBlock": range.start(),
         "toBlock": range.end(),
     });
-    let mut rows = SubscriptionClient::new(indexer_url)
+    let mut rows = SubscriptionClient::new(endpoint)
         .subscribe::<Rows>(CONTRACT_EVENTS, serde_json::json!({ "filter": filter }))
         .await
         .map_err(indexer_error)?;
