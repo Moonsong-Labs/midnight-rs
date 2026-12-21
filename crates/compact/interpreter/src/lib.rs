@@ -406,8 +406,9 @@ const MAX_UINT_BITS: u64 = 248;
 /// Returns `None` when the type cannot be determined; callers must treat that
 /// as "unknown" (never fabricate a type).
 ///
-/// An integer literal n has the type that compactc gives it: `Uint<0..n>` up
-/// to the largest `Uint`, and `Field` above.
+/// An integer literal n has the type that compactc gives it: the `Uint` whose
+/// largest value is n (`Uint<0..n+1>`). A literal larger than the largest
+/// `Uint` value has the type `Field`.
 fn infer_type_of_expr(ctx: &ExecContext, expr: &ir::Expr) -> Option<Type> {
     use ir::Expr as E;
     match expr {
