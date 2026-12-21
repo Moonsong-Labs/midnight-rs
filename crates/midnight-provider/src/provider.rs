@@ -125,9 +125,9 @@ pub struct MidnightProvider<W = ()> {
     node_url: String,
     wallet: W,
     pub(crate) prover: Prover,
-    /// Optional store for per-contract private state and maintenance signing
-    /// keys. Set with [`Self::with_private_state`]; absent for contracts whose
-    /// witnesses are stateless.
+    /// Optional store for per-contract private state. Set with
+    /// [`Self::with_private_state`]; absent for contracts whose witnesses are
+    /// stateless.
     private_state: Option<Arc<dyn PrivateStateProvider>>,
     conn: Arc<RwLock<Option<CachedConnection>>>,
 }
