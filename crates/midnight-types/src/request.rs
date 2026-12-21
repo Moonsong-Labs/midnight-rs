@@ -163,7 +163,8 @@ impl TransactionRequest {
     /// either party or a third one, merges the two halves into a balanced,
     /// fee-less transaction with `merge_transactions`, and sends it with
     /// [`Self::sponsor`]. The two halves must carry exactly mirrored
-    /// `(token, amount)` pairs, or the merge does not balance.
+    /// `(token, amount)` pairs. Otherwise the merge holds a deficit or a
+    /// surplus of a token, and the sponsor refuses it.
     ///
     /// The fill fails with [`WalletError::Transfer`](crate::WalletError::Transfer)
     /// when an amount is 0.
@@ -227,8 +228,8 @@ impl TransactionRequest {
     /// that pays the fee, and leaves `tx` and its proofs as they are.
     ///
     /// It covers the fee only. `tx` must balance every other token, and the
-    /// fill refuses a deficit of one. A `tx` that already pays its own fee
-    /// comes back unchanged, with nothing reserved.
+    /// fill refuses a deficit or a surplus of one. A `tx` that already pays
+    /// its own fee comes back unchanged, with nothing reserved.
     ///
     /// The Dust that the part spends stays reserved until the reservation
     /// expires (see
