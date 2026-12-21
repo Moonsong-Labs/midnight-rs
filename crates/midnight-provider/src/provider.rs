@@ -168,8 +168,10 @@ impl MidnightProvider {
     /// Create a provider from the node's WebSocket URL.
     ///
     /// The node connection is **not** established here; it is deferred to
-    /// the first call that requires it. A `ws://` URL to a host other than
-    /// loopback logs a warning, because its data travels in clear text.
+    /// the first call that requires it. That call fails with
+    /// [`ProviderError::Rpc`] when the scheme of the URL is not `ws` or
+    /// `wss`. A `ws://` URL to a host other than loopback logs a warning,
+    /// because its data travels in clear text.
     ///
     /// A wallet is built on its own and attached with
     /// [`Self::with_wallet`]. With the local implementation from
@@ -390,6 +392,15 @@ impl<W> MidnightProvider<W> {
             return Ok(conn.clone());
         }
 
+        // The client build retries a scheme refusal forever.
+        if let Ok(url) = reqwest::Url::parse(&self.node_url)
+            && !matches!(url.scheme(), "ws" | "wss")
+        {
+            return Err(ProviderError::Rpc(format!(
+                "the node URL {} needs the scheme ws or wss",
+                redact_url(&self.node_url)
+            )));
+        }
         info!(url = %redact_url(&self.node_url), "Connecting to Midnight node");
         let reconnecting = ReconnectingRpcClient::builder()
             .build(&self.node_url)
@@ -825,6 +836,24 @@ mod tests {
 
         assert!(!debug.contains("alice"), "{debug}");
         assert!(!debug.contains("hunter2"), "{debug}");
+    }
+
+    /// The refusal shows the URL with no credential, as the logs of the
+    /// provider do.
+    #[tokio::test]
+    async fn a_query_on_a_node_url_that_is_not_ws_or_wss_fails_at_once() {
+        let provider =
+            MidnightProvider::new("https://alice:hunter2@127.0.0.1:9944/rpc?project_id=tok123");
+
+        let err = tokio::time::timeout(Duration::from_secs(2), provider.best_block_hash())
+            .await
+            .expect("the query ends at once")
+            .unwrap_err();
+
+        assert_eq!(
+            err.to_string(),
+            "RPC error: the node URL https://127.0.0.1:9944/rpc needs the scheme ws or wss"
+        );
     }
 
     /// A mock node: a listener and the `ws://` URL that dials it.
