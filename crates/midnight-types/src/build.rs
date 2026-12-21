@@ -519,9 +519,8 @@ mod tests {
     /// would pass a zero payment beside a non-zero one.
     #[test]
     fn a_payment_or_a_swap_amount_of_0_is_refused() {
-        let to = crate::hd::Seed::from_bytes(&[1; 32])
-            .unwrap()
-            .unshielded_recipient();
+        let seed = crate::hd::Seed::from_bytes(&[1; 32]).unwrap();
+        let to = seed.unshielded_recipient();
         let night = |amount| crate::Payment::Unshielded {
             token: crate::NIGHT,
             amount,
@@ -534,6 +533,13 @@ mod tests {
         };
 
         assert!(refused(TransactionRequest::transfer([night(1), night(0)])));
+        assert!(refused(TransactionRequest::transfer([
+            crate::Payment::Shielded {
+                token,
+                amount: 0,
+                to: seed.shielded_recipient(),
+            }
+        ])));
         assert!(refused(swap(0, 1)));
         assert!(refused(swap(1, 0)));
         assert!(refuse_unsupported(&swap(1, 1)).is_ok());
