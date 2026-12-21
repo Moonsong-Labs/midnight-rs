@@ -128,7 +128,7 @@ impl TransactionRequest {
     /// [`Seed::unshielded_recipient`](crate::hd::Seed::unshielded_recipient).
     ///
     /// The fill fails with [`WalletError::Transfer`](crate::WalletError::Transfer)
-    /// when `payments` is empty.
+    /// when `payments` is empty or a payment has an amount of 0.
     ///
     /// ```
     /// use midnight_types::{
@@ -164,6 +164,9 @@ impl TransactionRequest {
     /// fee-less transaction with `merge_transactions`, and sends it with
     /// [`Self::sponsor`]. The two halves must carry exactly mirrored
     /// `(token, amount)` pairs, or the merge does not balance.
+    ///
+    /// The fill fails with [`WalletError::Transfer`](crate::WalletError::Transfer)
+    /// when an amount is 0.
     pub fn shielded_swap(
         give: ShieldedTokenType,
         give_amount: u128,

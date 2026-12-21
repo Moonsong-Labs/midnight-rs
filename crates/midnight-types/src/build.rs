@@ -17,7 +17,7 @@ pub use crate::builder::{
     Cover, DUST_FEE_SEGMENT, Funding, PreparedTransfer, TransferBuilder, balance_external,
     chain_time, execution_context, prepare_no_validate,
 };
-use crate::request::{RequestKind, TransactionRequest};
+use crate::request::{Payment, RequestKind, TransactionRequest};
 use crate::stage::FinalizedTx;
 pub use crate::sync::TrackedUtxo;
 pub use crate::transfer::{ReservedInput, SpentInputs, SpentUtxoKey};
@@ -98,8 +98,9 @@ impl std::fmt::Debug for ContractPart {
 ///
 /// # Errors
 ///
-/// [`WalletError::Transfer`] for a transfer with no payment, for a request
-/// that its kind refuses (see [`TransactionRequest::without_fee`] and
+/// [`WalletError::Transfer`] for a transfer with no payment, for a payment
+/// or a swap amount of 0, for a request that its kind refuses (see
+/// [`TransactionRequest::without_fee`] and
 /// [`TransactionRequest::with_ttl`]), for sponsored bytes that are no
 /// transaction, and for a covered contract part that the ledger refuses,
 /// before its proof. A sponsor decodes its bytes before it awaits
@@ -161,13 +162,14 @@ pub async fn fill<E: From<WalletError>>(
     Ok(FilledTx(fill))
 }
 
-/// Refuse a transfer that pays nobody, and a modifier that the kind of
-/// `request` cannot honour.
+/// Refuse a transfer that pays nobody, an amount of 0, and a modifier that
+/// the kind of `request` cannot honour.
 fn refuse_unsupported(request: &TransactionRequest) -> Result<(), WalletError> {
     let refusal = match (&request.kind, request.pays_fee, request.ttl) {
         (RequestKind::Transfer(payments), _, _) if payments.is_empty() => {
             "a transfer needs at least one payment"
         }
+        (kind, _, _) if has_zero_amount(kind) => "a payment or a swap needs an amount above 0",
         (RequestKind::RegisterDust { .. }, false, _) => {
             "a Dust registration pays its own fee, so it cannot be built without one"
         }
@@ -183,6 +185,26 @@ fn refuse_unsupported(request: &TransactionRequest) -> Result<(), WalletError> {
         _ => return Ok(()),
     };
     Err(WalletError::Transfer(refusal.into()))
+}
+
+/// Whether `kind` pays or swaps an amount of 0.
+fn has_zero_amount(kind: &RequestKind) -> bool {
+    match kind {
+        RequestKind::Transfer(payments) => payments.iter().any(|payment| {
+            matches!(
+                payment,
+                Payment::Shielded { amount: 0, .. } | Payment::Unshielded { amount: 0, .. }
+            )
+        }),
+        RequestKind::ShieldedSwap {
+            give_amount,
+            receive_amount,
+            ..
+        } => *give_amount == 0 || *receive_amount == 0,
+        RequestKind::RegisterDust { .. } | RequestKind::Sponsor(_) | RequestKind::Contract(_) => {
+            false
+        }
+    }
 }
 
 /// Whether the transaction of `request` pays its own fee. A request made
@@ -490,5 +512,30 @@ mod tests {
                 .unshielded_recipient(),
         };
         assert!(refuse_unsupported(&TransactionRequest::transfer([night])).is_ok());
+    }
+
+    /// An output of amount 0 still costs a fee, and the node refuses an
+    /// unshielded one only after the proof. A check of the sum of a token
+    /// would pass a zero payment beside a non-zero one.
+    #[test]
+    fn a_payment_or_a_swap_amount_of_0_is_refused() {
+        let to = crate::hd::Seed::from_bytes(&[1; 32])
+            .unwrap()
+            .unshielded_recipient();
+        let night = |amount| crate::Payment::Unshielded {
+            token: crate::NIGHT,
+            amount,
+            to,
+        };
+        let token = crate::ShieldedTokenType(HashOutput([1; 32]));
+        let swap = |give, receive| TransactionRequest::shielded_swap(token, give, token, receive);
+        let refused = |request: TransactionRequest| {
+            matches!(refuse_unsupported(&request), Err(WalletError::Transfer(_)))
+        };
+
+        assert!(refused(TransactionRequest::transfer([night(1), night(0)])));
+        assert!(refused(swap(0, 1)));
+        assert!(refused(swap(1, 0)));
+        assert!(refuse_unsupported(&swap(1, 1)).is_ok());
     }
 }
