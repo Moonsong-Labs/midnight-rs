@@ -61,6 +61,9 @@ pub(crate) fn http_client() -> reqwest::Client {
 
 /// POST `body` to the proof server's `endpoint` and return the response body.
 ///
+/// The request URL is `base_url` with `endpoint` added to its path. The path
+/// loses a trailing `/` first, and the query of `base_url` stays after the
+/// new path.
 /// `timeout` bounds the whole request, retries and the waits for a permit
 /// included. Each attempt holds one of `permits` until its answer is read.
 /// This function retries a transient failure (see [`is_transient`]) only
@@ -69,20 +72,27 @@ pub(crate) fn http_client() -> reqwest::Client {
 /// [`MAX_RETRIES`] times. The wait is the server's `Retry-After` when it gives
 /// one, and the backoff when it does not. A non-2xx status becomes
 /// [`ProofServerError::Http`]. A transport failure, a timeout included,
-/// passes through as a `reqwest::Error`. `base_url` is the URL of a
+/// passes through as a `reqwest::Error` with no URL (see
+/// [`RemoteProofServer::url`]). `base_url` is the URL of a
 /// [`RemoteProofServer`], which [`RemoteProofServer::new`] checked.
 pub(crate) async fn post(
     http: &reqwest::Client,
     permits: &Semaphore,
-    base_url: &str,
+    base_url: &reqwest::Url,
     endpoint: &'static str,
     body: Vec<u8>,
     timeout: Duration,
 ) -> Result<Vec<u8>, anyhow::Error> {
+    let mut url = base_url.clone();
+    url.set_path(&format!(
+        "{}{endpoint}",
+        base_url.path().trim_end_matches('/')
+    ));
     let request = http
-        .post(format!("{base_url}{endpoint}"))
+        .post(url)
         .body(body)
-        .build()?;
+        .build()
+        .map_err(reqwest::Error::without_url)?;
     let deadline = Instant::now() + timeout;
     let mut backoff = INITIAL_BACKOFF;
     let mut retries = 0;
@@ -127,7 +137,10 @@ async fn send(
     };
     let _permit = permit.expect("the permits are never closed");
     *request.timeout_mut() = Some(remaining());
-    let resp = http.execute(request).await?;
+    let resp = http
+        .execute(request)
+        .await
+        .map_err(reqwest::Error::without_url)?;
     let status = resp.status();
     if !status.is_success() {
         let retry_after = resp
@@ -143,7 +156,8 @@ async fn send(
         }
         .into());
     }
-    Ok(resp.bytes().await?.to_vec())
+    let bytes = resp.bytes().await.map_err(reqwest::Error::without_url)?;
+    Ok(bytes.to_vec())
 }
 
 /// Whether `err` is worth retrying.
@@ -199,9 +213,10 @@ const MAX_IN_FLIGHT: usize = 10;
 /// A failed proof unwinds `prove` with a `String` message, which a fill
 /// returns as [`WalletError::Proving`](midnight_types::WalletError::Proving).
 pub(crate) struct RemoteProofServer {
-    /// The base URL of the server as the parser writes it, with no fragment
-    /// and no trailing `/`. Each request appends `/check` or `/prove`.
-    pub(crate) url: String,
+    /// The base URL of the server, with no fragment. Its user info and its
+    /// query can hold a credential, so no log line, error or `Debug` shows
+    /// them.
+    pub(crate) url: reqwest::Url,
     /// One permit per request in flight. Every proof through this server
     /// shares them.
     pub(crate) permits: Arc<Semaphore>,
@@ -212,24 +227,18 @@ impl RemoteProofServer {
     ///
     /// # Errors
     ///
-    /// A message when `url` does not parse, when its scheme is not `http` or
-    /// `https`, or when it has a query. The message holds no part of `url`,
-    /// which can hold a credential.
+    /// A message when `url` does not parse, or when its scheme is not `http`
+    /// or `https`. The message holds no part of `url`, which can hold a
+    /// credential.
     pub(crate) fn new(url: &str) -> Result<Self, String> {
         let mut parsed = reqwest::Url::parse(url)
             .map_err(|e| format!("the proof server URL does not parse: {e}"))?;
         if !matches!(parsed.scheme(), "http" | "https") {
             return Err("the proof server URL is not an http or https URL".into());
         }
-        if parsed.query().is_some() {
-            return Err(
-                "the proof server URL has a query, which would hold the paths /check and /prove"
-                    .into(),
-            );
-        }
         parsed.set_fragment(None);
         Ok(Self {
-            url: parsed.as_str().trim_end_matches('/').to_owned(),
+            url: parsed,
             permits: Arc::new(Semaphore::new(MAX_IN_FLIGHT)),
         })
     }
@@ -238,7 +247,7 @@ impl RemoteProofServer {
 impl std::fmt::Debug for RemoteProofServer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RemoteProofServer")
-            .field("url", &crate::provider::redact_url(&self.url))
+            .field("url", &crate::provider::redact_url(self.url.as_str()))
             .finish_non_exhaustive()
     }
 }
@@ -252,15 +261,15 @@ mod tests {
 
     use super::*;
 
-    /// A proof server that records the body of each request. It sends the
-    /// answers in turn and repeats the last one, or holds each connection
-    /// with no answer when `answers` is empty. It returns its URL and the
-    /// recorded bodies.
-    async fn proof_server(answers: Vec<String>) -> (String, Arc<Mutex<Vec<Vec<u8>>>>) {
+    /// A proof server that records the target and the body of each request.
+    /// It sends the answers in turn and repeats the last one, or holds each
+    /// connection with no answer when `answers` is empty. It returns its URL
+    /// and the recorded requests.
+    async fn proof_server(answers: Vec<String>) -> (String, Arc<Mutex<Vec<(String, Vec<u8>)>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
-        let bodies = Arc::new(Mutex::new(Vec::new()));
-        let recorded = Arc::clone(&bodies);
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&requests);
         let answers = Arc::new(answers);
         tokio::spawn(async move {
             loop {
@@ -268,10 +277,10 @@ mod tests {
                 let recorded = Arc::clone(&recorded);
                 let answers = Arc::clone(&answers);
                 tokio::spawn(async move {
-                    let body = read_request_body(&mut stream).await;
+                    let request = read_request(&mut stream).await;
                     let index = {
                         let mut recorded = recorded.lock().unwrap();
-                        recorded.push(body);
+                        recorded.push(request);
                         recorded.len() - 1
                     };
                     match answers.get(index).or(answers.last()) {
@@ -281,7 +290,7 @@ mod tests {
                 });
             }
         });
-        (url, bodies)
+        (url, requests)
     }
 
     /// An HTTP/1.1 answer that closes the connection. Each of `headers` ends
@@ -293,13 +302,13 @@ mod tests {
         )
     }
 
-    /// POST a preimage to `/prove` at `url`, with permits of its own.
+    /// POST a preimage to `/prove` of the proof server at `url`.
     async fn post_preimage(url: &str, timeout: Duration) -> Result<Vec<u8>, anyhow::Error> {
-        let permits = Semaphore::new(MAX_IN_FLIGHT);
+        let server = RemoteProofServer::new(url).unwrap();
         post(
             &http_client(),
-            &permits,
-            url,
+            &server.permits,
+            &server.url,
             "/prove",
             b"preimage".to_vec(),
             timeout,
@@ -308,8 +317,8 @@ mod tests {
     }
 
     /// Read one HTTP request to its end, so that the close after the answer
-    /// does not reset the connection, and return its body.
-    async fn read_request_body(stream: &mut TcpStream) -> Vec<u8> {
+    /// does not reset the connection, and return its target and its body.
+    async fn read_request(stream: &mut TcpStream) -> (String, Vec<u8>) {
         let mut request = Vec::new();
         let mut chunk = [0; 4096];
         loop {
@@ -319,14 +328,16 @@ mod tests {
             let Some(head_end) = request.windows(4).position(|w| w == b"\r\n\r\n") else {
                 continue;
             };
-            let head = String::from_utf8_lossy(&request[..head_end]).to_ascii_lowercase();
+            let head = String::from_utf8_lossy(&request[..head_end]);
+            let target = head.split(' ').nth(1).unwrap().to_owned();
             let body_len: usize = head
+                .to_ascii_lowercase()
                 .lines()
                 .find_map(|line| line.strip_prefix("content-length:"))
                 .map_or(0, |len| len.trim().parse().unwrap());
             let body = head_end + 4..head_end + 4 + body_len;
             if request.len() >= body.end {
-                return request[body].to_vec();
+                return (target, request[body].to_vec());
             }
         }
     }
@@ -334,7 +345,7 @@ mod tests {
     /// A timed-out attempt leaves no time for a retry.
     #[tokio::test]
     async fn a_server_that_does_not_answer_fails_the_request_at_its_deadline() {
-        let (url, bodies) = proof_server(vec![]).await;
+        let (url, requests) = proof_server(vec![]).await;
 
         let request = post_preimage(&url, Duration::from_millis(200));
         let err = tokio::time::timeout(Duration::from_secs(10), request)
@@ -347,12 +358,12 @@ mod tests {
                 .is_some_and(reqwest::Error::is_timeout),
             "{err:#}"
         );
-        assert_eq!(bodies.lock().unwrap().len(), 1);
+        assert_eq!(requests.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]
     async fn a_5xx_is_retried_with_the_same_body_until_the_retries_run_out() {
-        let (url, bodies) = proof_server(vec![answer("503 Service Unavailable", "", "")]).await;
+        let (url, requests) = proof_server(vec![answer("503 Service Unavailable", "", "")]).await;
 
         let err = post_preimage(&url, Duration::from_secs(60))
             .await
@@ -367,22 +378,22 @@ mod tests {
         );
         let attempts = MAX_RETRIES as usize + 1;
         assert_eq!(
-            *bodies.lock().unwrap(),
-            vec![b"preimage".to_vec(); attempts]
+            *requests.lock().unwrap(),
+            vec![("/prove".to_owned(), b"preimage".to_vec()); attempts]
         );
     }
 
     /// The body is the proof preimage, which holds the witness values.
     #[tokio::test]
     async fn a_redirect_fails_the_request_and_its_target_gets_no_preimage() {
-        let (target, target_bodies) = proof_server(vec![answer("200 OK", "", "proof")]).await;
+        let (target, target_requests) = proof_server(vec![answer("200 OK", "", "proof")]).await;
         let location = format!("location: {target}/prove\r\n");
-        let (url, bodies) =
+        let (url, requests) =
             proof_server(vec![answer("307 Temporary Redirect", &location, "")]).await;
 
         let result = post_preimage(&url, Duration::from_secs(60)).await;
 
-        assert!(target_bodies.lock().unwrap().is_empty());
+        assert!(target_requests.lock().unwrap().is_empty());
         let err = result.unwrap_err();
         assert!(
             matches!(
@@ -391,7 +402,7 @@ mod tests {
             ),
             "{err:#}"
         );
-        assert_eq!(bodies.lock().unwrap().len(), 1);
+        assert_eq!(requests.lock().unwrap().len(), 1);
     }
 
     /// A full job queue answers 429. The deadline ends before the first
@@ -399,7 +410,7 @@ mod tests {
     /// retry.
     #[tokio::test]
     async fn a_full_queue_is_retried_after_the_wait_that_the_server_asks_for() {
-        let (url, bodies) = proof_server(vec![
+        let (url, requests) = proof_server(vec![
             answer("429 Too Many Requests", "retry-after: 0\r\n", ""),
             answer("200 OK", "", "proof"),
         ])
@@ -408,7 +419,7 @@ mod tests {
         let proof = post_preimage(&url, INITIAL_BACKOFF / 2).await.unwrap();
 
         assert_eq!(proof, b"proof");
-        assert_eq!(bodies.lock().unwrap().len(), 2);
+        assert_eq!(requests.lock().unwrap().len(), 2);
     }
 
     /// The full answers outnumber the 64 doublings of a backoff of 1 s that
@@ -427,7 +438,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_retry_after_past_the_deadline_fails_the_request_at_once() {
-        let (url, bodies) = proof_server(vec![answer(
+        let (url, requests) = proof_server(vec![answer(
             "429 Too Many Requests",
             "retry-after: 3600\r\n",
             "",
@@ -447,14 +458,14 @@ mod tests {
             ),
             "{err:#}"
         );
-        assert_eq!(bodies.lock().unwrap().len(), 1);
+        assert_eq!(requests.lock().unwrap().len(), 1);
     }
 
     /// The first requests hold every permit, so the next one waits for a
     /// permit until its deadline and never reaches the server.
     #[tokio::test]
     async fn no_more_than_the_job_queue_of_requests_reach_the_server_at_once() {
-        let (url, bodies) = proof_server(vec![]).await;
+        let (url, requests) = proof_server(vec![]).await;
         let server = RemoteProofServer::new(&url).unwrap();
         for _ in 0..MAX_IN_FLIGHT {
             let permits = Arc::clone(&server.permits);
@@ -466,7 +477,7 @@ mod tests {
             });
         }
         let first_requests_arrive = async {
-            while bodies.lock().unwrap().len() < MAX_IN_FLIGHT {
+            while requests.lock().unwrap().len() < MAX_IN_FLIGHT {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         };
@@ -495,35 +506,63 @@ mod tests {
             ),
             "{err:#}"
         );
-        assert_eq!(bodies.lock().unwrap().len(), MAX_IN_FLIGHT);
+        assert_eq!(requests.lock().unwrap().len(), MAX_IN_FLIGHT);
     }
 
-    /// Each request adds its path to the base URL. A trailing `/` posts to
-    /// `//prove`, which the proof server does not serve. A fragment holds the
-    /// path. The parser drops a space at the end, but the space stops the
-    /// parse of the URL with a path after it. Reqwest sends the user name and
-    /// password as Basic auth.
-    #[test]
-    fn the_base_url_is_the_parsed_url_with_no_trailing_slash_or_fragment() {
-        for (url, base) in [
-            ("http://localhost:6300/", "http://localhost:6300"),
-            ("http://localhost:6300 ", "http://localhost:6300"),
-            ("http://localhost:6300/#x", "http://localhost:6300"),
-            (
-                "http://alice:hunter2@localhost:6300/proof/",
-                "http://alice:hunter2@localhost:6300/proof",
-            ),
-        ] {
-            let server = RemoteProofServer::new(url).unwrap();
+    /// A hosted proof server can take a token in the query. A trailing `/`
+    /// of the base path gives `//prove`, which the proof server does not
+    /// serve. The parser drops a space at the end, but the space stops the
+    /// parse of the URL with a path after it.
+    #[tokio::test]
+    async fn a_request_goes_to_its_endpoint_under_the_base_path_with_the_query_after_it() {
+        let (url, requests) = proof_server(vec![answer("200 OK", "", "proof")]).await;
+        let cases = [
+            ("/proof/?token=T", "/proof/prove?token=T"),
+            ("/", "/prove"),
+            (" ", "/prove"),
+            ("/proof#x", "/proof/prove"),
+        ];
+        for (suffix, _) in cases {
+            post_preimage(&format!("{url}{suffix}"), Duration::from_secs(60))
+                .await
+                .unwrap();
+        }
 
-            assert_eq!(server.url, base, "{url:?}");
+        let targets: Vec<_> = requests
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|r| r.0.clone())
+            .collect();
+        assert_eq!(targets, cases.map(|(_, target)| target));
+    }
+
+    #[tokio::test]
+    async fn a_transport_failure_shows_no_query_token_or_password() {
+        let closed = TcpListener::bind("127.0.0.1:0")
+            .await
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let url = format!("http://alice:hunter2@{closed}/proof?token=SECRET");
+
+        let err = post_preimage(&url, INITIAL_BACKOFF / 2).await.unwrap_err();
+
+        assert!(
+            err.downcast_ref::<reqwest::Error>()
+                .is_some_and(reqwest::Error::is_connect),
+            "{err:#}"
+        );
+        for text in [format!("{err:#}"), format!("{err:?}")] {
+            assert!(!text.contains("SECRET"), "{text}");
+            assert!(!text.contains("hunter2"), "{text}");
         }
     }
 
     #[test]
     fn debug_of_a_remote_prover_shows_no_credential() {
         for url in [
-            "http://alice:hunter2@localhost:6300",
+            "http://alice:hunter2@localhost:6300/?token=hunter2",
             "http://alice:hunter2@localhost:99999",
             "alice:hunter2@localhost:6300",
         ] {

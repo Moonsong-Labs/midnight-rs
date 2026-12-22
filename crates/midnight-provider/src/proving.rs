@@ -28,8 +28,8 @@ impl<D: DB + Clone> ProofProvider<D> for RemoteProofServer {
         resolver: &'static Resolver,
         cost_model: CostModel,
     ) -> ProvenTransaction<D> {
-        info!(url = %crate::provider::redact_url(&self.url), "remote proving");
-        let base_url = self.url.clone();
+        info!(url = %crate::provider::redact_url(self.url.as_str()), "remote proving");
+        let url = self.url.clone();
         let permits = Arc::clone(&self.permits);
 
         // A ledger 9 proof is not `Send`, so it runs to completion on a thread
@@ -40,7 +40,12 @@ impl<D: DB + Clone> ProofProvider<D> for RemoteProofServer {
         // runtimes.
         let proving = tokio::task::spawn_blocking(move || {
             let client = ProofServerClient {
-                server: ProofServerProvider { base_url, resolver },
+                // This client sends the requests, so the upstream base URL stays unused.
+                server: ProofServerProvider {
+                    base_url: String::new(),
+                    resolver,
+                },
+                url,
                 http: http_client(),
                 permits,
             };
@@ -74,6 +79,7 @@ impl<D: DB + Clone> ProofProvider<D> for RemoteProofServer {
 #[derive(Clone)]
 struct ProofServerClient<'a> {
     server: ProofServerProvider<'a>,
+    url: reqwest::Url,
     http: reqwest::Client,
     permits: Arc<Semaphore>,
 }
@@ -91,7 +97,7 @@ impl ProofServerClient<'_> {
         let bytes = post(
             &self.http,
             &self.permits,
-            &self.server.base_url,
+            &self.url,
             "/check",
             ser,
             REQUEST_TIMEOUT,
@@ -117,7 +123,7 @@ impl ProofServerClient<'_> {
         let bytes = post(
             &self.http,
             &self.permits,
-            &self.server.base_url,
+            &self.url,
             "/prove",
             ser,
             REQUEST_TIMEOUT,

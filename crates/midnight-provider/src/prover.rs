@@ -60,11 +60,15 @@ impl Prover {
     /// A failed proof fails the fill with
     /// [`WalletError::Proving`](midnight_types::WalletError::Proving).
     ///
-    /// A `url` that does not parse, whose scheme is not `http` or `https`, or
-    /// that has a query fails each transaction with `WalletError::Proving` too,
-    /// before the wallet funds it. The fill of a `TransactionRequest` fails
-    /// before it queries the node. Each request adds `/check` or `/prove` to
-    /// the end of `url`, so a query would hold that path.
+    /// Each request goes to `/check` or `/prove` under the path of `url`, and
+    /// keeps the query of `url` after that path. So a hosted proof server can
+    /// take a token in the query. The provider keeps the query, the user name
+    /// and the password of `url` out of its logs, its errors and its `Debug`.
+    ///
+    /// The provider refuses a `url` that does not parse, or whose scheme is
+    /// not `http` or `https`. Each transaction then fails with
+    /// `WalletError::Proving`, before the wallet funds it. The fill of a
+    /// `TransactionRequest` fails before it queries the node.
     ///
     /// An `http://` URL to a host other than loopback logs a warning, because
     /// each proof request sends the witness values in clear text.

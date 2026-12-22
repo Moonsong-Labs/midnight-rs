@@ -802,11 +802,10 @@ mod tests {
         );
     }
 
-    /// The paths `/check` and `/prove` would land in the query.
     #[tokio::test]
-    async fn a_proof_server_url_with_a_query_fails_the_fill_before_the_node() {
+    async fn a_refused_proof_server_url_fails_the_fill_before_the_node() {
         let err = MidnightProvider::new("ws://test")
-            .with_prover(Prover::remote("http://localhost:6300/?token=SECRET"))
+            .with_prover(Prover::remote("ftp://alice:hunter2@localhost:6300"))
             .with_wallet(UnreachedWallet)
             .fill(midnight_types::TransactionRequest::register_dust())
             .await
@@ -815,7 +814,7 @@ mod tests {
             matches!(
                 err,
                 ProviderError::Wallet(midnight_types::WalletError::Proving(ref m))
-                    if !m.contains("SECRET")
+                    if !m.contains("hunter2")
             ),
             "got {err:?}"
         );

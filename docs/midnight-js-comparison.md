@@ -49,7 +49,7 @@ midnight-js names the public endpoints with `networks.preview()`, `networks.prep
 
 ### Remote proving
 
-`Prover::remote(url)` follows the request rules of midnight-js's `httpClientProofProvider`. Each `/check` or `/prove` request has a deadline of 300 s, retries included. The client retries a 5xx answer or a transport failure up to three times. It waits for the server's `Retry-After`, or for an exponential backoff. It follows no redirect, because the request body holds the witness values. Like midnight-js, it logs a warning for an `http://` URL to a host other than loopback.
+`Prover::remote(url)` follows the request rules of midnight-js's `httpClientProofProvider`. Each `/check` or `/prove` request has a deadline of 300 s, retries included. The client retries a 5xx answer or a transport failure up to three times. It waits for the server's `Retry-After`, or for an exponential backoff. It follows no redirect, because the request body holds the witness values. Like midnight-js, it logs a warning for an `http://` URL to a host other than loopback. As in midnight-js, each request goes to `/check` or `/prove` under the path of the URL, with the query of the URL after that path. So a token in the query reaches the server.
 
 The differences:
 
@@ -57,7 +57,7 @@ The differences:
 - midnight-js retries a full queue (429) up to three times. midnight-rs retries it until the deadline, with a backoff of at most 10 s, as the wallet SDK does.
 - midnight-rs keeps at most 10 requests of one `Prover` at its server, the default job queue of a ledger 9 proof server, as the wallet SDK does. midnight-js sets no such limit.
 - midnight-js takes a timeout and request headers, such as an API key. `Prover::remote` takes a URL only.
-- midnight-rs keeps the user name and the password of the URL out of its logs, its errors and its `Debug`. It refuses a URL with a query, because each request adds `/check` or `/prove` to the end of the URL.
+- midnight-rs keeps the user name, the password and the query of the URL out of its logs, its errors and its `Debug`. midnight-js writes the URL, its query included, into its errors.
 - midnight-js refuses a URL that does not parse, or whose scheme is not `http` or `https`, when the provider is made. `Prover::remote` cannot fail, so the provider refuses such a URL at each transaction, before the wallet funds it.
 
 ## Transaction lifecycle
@@ -377,7 +377,7 @@ This section lists what a program can do with the JavaScript tooling and cannot 
 
 #### Proving and artifacts
 
-- **Proof server options.** midnight-js takes a timeout and request headers, such as an API key, for its proof server. `Prover::remote` takes a URL only (see [Remote proving](#remote-proving)). *Waits on:* a consumer.
+- **Proof server options.** midnight-js takes a timeout and request headers, such as an API key, for its proof server. `Prover::remote` takes a URL only. A token in the query of that URL reaches the server, as in midnight-js (see [Remote proving](#remote-proving)). *Waits on:* a consumer.
 - **A custom proof backend.** midnight-js takes any `ProofProvider`. midnight-rs proves in process or on a proof server, and `Prover::custom` exists only with the `test-util` feature. *Waits on:* a consumer.
 - **ZK artifacts over HTTP, and their manifest.** midnight-js fetches artifacts over HTTP, and checks each file against the integrity manifest that compactc writes (see [ZK artifacts](#zk-artifacts)). midnight-rs reads the file system, or a `ZkConfigProvider` that the caller writes, and checks no manifest. *Waits on:* a consumer for an HTTP provider, and implementation work only for the manifest check.
 
