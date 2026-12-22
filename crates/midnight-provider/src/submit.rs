@@ -323,7 +323,8 @@ pub enum NotApplied {
 /// wait fails with [`SubmitError::WatchStream`], and the transaction can still
 /// land. A node reconnect stops the follow, and so does the chainHead pin
 /// limit of the node (`MAX_PINNED_BLOCKS` and `MAX_PINNED_DURATION` in
-/// `sc-rpc-spec-v2`).
+/// `sc-rpc-spec-v2`). The limit counts the blocks that open waits keep pinned.
+/// A stop ends every wait of the provider.
 ///
 /// A chain that produces no blocks keeps the wait open. Callers that need a
 /// deadline should wrap the wait in [`tokio::time::timeout`]. The timeout
