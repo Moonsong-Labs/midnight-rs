@@ -9,6 +9,10 @@ export ledger tag_cell: Bytes<32>;
 export ledger seen: Set<Bytes<32>>;
 export ledger scores: Map<Field, Uint<64>>;
 export ledger hits: Counter;
+export ledger level: Uint<8>;
+export ledger small_keys: Map<Uint<8>, Field>;
+export ledger widest: Uint<248>;
+export ledger bit: Uint<1>;
 
 // Full-width field arithmetic (the #97 bug class: operands near the field
 // modulus must stay field elements, not be rejected as "expected integer").
@@ -122,4 +126,35 @@ export circuit counter_as_field(): Field {
   const f = hits as Field;
   scratch = f;
   return f;
+}
+
+// The casts to JubjubScalar reduce modulo the order of the Jubjub scalar
+// field, from a Field, a Uint and Bytes<32>. The cast back to Field shows the
+// reduced value.
+export circuit jubjub_casts(f: Field, n: Uint<64>, b: Bytes<32>): Vector<3, Field> {
+  const r = [(f as JubjubScalar) as Field, (n as JubjubScalar) as Field, (b as JubjubScalar) as Field];
+  scratch = disclose(r[0] + r[1] + r[2]);
+  return r;
+}
+
+// A JubjubScalar argument must be below the order of the Jubjub scalar field.
+export circuit jubjub_arg(s: JubjubScalar): Field {
+  const f = s as Field;
+  scratch = disclose(f);
+  return f;
+}
+
+// A literal that is the largest value of its Uint type gets no cast, so it
+// reaches the ledger operand with the type of the literal. That type gives the
+// width of the declared Uint. A literal above the largest Uint is a Field.
+export circuit literal_max(): [] {
+  level = 255;
+  small_keys.insert(255, 1 as Field);
+  widest = 452312848583266388373324160190187140051835877600158453279131187530910662655;
+  scratch = 452312848583266388373324160190187140051835877600158453279131187530910662656 as Field;
+}
+
+// The cast from true to Uint<1> gives the literal 1 with no cast.
+export circuit bool_bit(b: Boolean): [] {
+  bit = disclose(b) as Uint<1>;
 }
