@@ -199,8 +199,8 @@ const MAX_IN_FLIGHT: usize = 10;
 /// A failed proof unwinds `prove` with a `String` message, which a fill
 /// returns as [`WalletError::Proving`](midnight_types::WalletError::Proving).
 pub(crate) struct RemoteProofServer {
-    /// The base URL of the server, with no trailing `/`. Each request appends
-    /// `/check` or `/prove`.
+    /// The base URL of the server as the parser writes it, with no fragment
+    /// and no trailing `/`. Each request appends `/check` or `/prove`.
     pub(crate) url: String,
     /// One permit per request in flight. Every proof through this server
     /// shares them.
@@ -216,8 +216,7 @@ impl RemoteProofServer {
     /// `https`, or when it has a query. The message holds no part of `url`,
     /// which can hold a credential.
     pub(crate) fn new(url: &str) -> Result<Self, String> {
-        let url = url.trim_end_matches('/');
-        let parsed = reqwest::Url::parse(url)
+        let mut parsed = reqwest::Url::parse(url)
             .map_err(|e| format!("the proof server URL does not parse: {e}"))?;
         if !matches!(parsed.scheme(), "http" | "https") {
             return Err("the proof server URL is not an http or https URL".into());
@@ -228,8 +227,9 @@ impl RemoteProofServer {
                     .into(),
             );
         }
+        parsed.set_fragment(None);
         Ok(Self {
-            url: url.to_owned(),
+            url: parsed.as_str().trim_end_matches('/').to_owned(),
             permits: Arc::new(Semaphore::new(MAX_IN_FLIGHT)),
         })
     }
@@ -498,13 +498,26 @@ mod tests {
         assert_eq!(bodies.lock().unwrap().len(), MAX_IN_FLIGHT);
     }
 
-    /// A trailing `/` posts to `//prove`, which the proof server does not
-    /// serve.
+    /// Each request adds its path to the base URL. A trailing `/` posts to
+    /// `//prove`, which the proof server does not serve. A fragment holds the
+    /// path. The parser drops a space at the end, but the space stops the
+    /// parse of the URL with a path after it. Reqwest sends the user name and
+    /// password as Basic auth.
     #[test]
-    fn a_trailing_slash_of_the_base_url_is_trimmed() {
-        let server = RemoteProofServer::new("http://localhost:6300/").unwrap();
+    fn the_base_url_is_the_parsed_url_with_no_trailing_slash_or_fragment() {
+        for (url, base) in [
+            ("http://localhost:6300/", "http://localhost:6300"),
+            ("http://localhost:6300 ", "http://localhost:6300"),
+            ("http://localhost:6300/#x", "http://localhost:6300"),
+            (
+                "http://alice:hunter2@localhost:6300/proof/",
+                "http://alice:hunter2@localhost:6300/proof",
+            ),
+        ] {
+            let server = RemoteProofServer::new(url).unwrap();
 
-        assert_eq!(server.url, "http://localhost:6300");
+            assert_eq!(server.url, base, "{url:?}");
+        }
     }
 
     #[test]
