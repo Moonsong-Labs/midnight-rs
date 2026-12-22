@@ -250,10 +250,9 @@ pub enum NotApplied {
     /// `DeployBuilder` -> one deploy; maintenance -> one update; a transfer
     /// that pays NIGHT -> its unshielded payments), so within
     /// those flows `PartialSuccess` unambiguously means "my segment didn't
-    /// apply". A call, or a deploy with a shielded offer, pays its Dust fee
-    /// in an intent of its own, at segment `0xFEED` or at the first free
-    /// segment above it. A transfer with an unshielded payment, a Dust
-    /// registration, a deploy without a shielded offer or a maintenance
+    /// apply". A call pays its Dust fee in an intent of its own, at segment
+    /// `0xFEED` or at the first free segment above it. A transfer with an
+    /// unshielded payment, a Dust registration, a deploy or a maintenance
     /// update carries its Dust fee in its intent at segment 1. That intent
     /// also holds the unshielded payments, the registration or the contract
     /// action. A transfer with no unshielded payment has no other intent, so

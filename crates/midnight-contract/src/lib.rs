@@ -10,7 +10,6 @@ mod ledger;
 pub use compact_interpreter as interpreter;
 pub mod local;
 mod maintenance;
-mod offer;
 mod resolver;
 pub mod state;
 mod zk_config;
@@ -89,12 +88,11 @@ pub use midnight_provider::{
 // The signed transaction of a generated call builder's `without_fee`.
 pub use midnight_types::TxEnvelope;
 
-// Shielded recipients, their keys, and the shielded offer of a deploy.
+// Shielded recipients and their keys.
 pub use midnight_types::address::parse_shielded_recipient;
 pub use midnight_types::{
     CoinPublicKey, EncryptionPublicKey, ShieldedRecipient, ShieldedTokenType,
 };
-pub use offer::{ShieldedOffer, ShieldedPayment};
 // The shielded coin a caller spends, from `Wallet::spendable_shielded_coins` in
 // `midnight-wallet`.
 pub use midnight_types::SpendableShieldedCoin;

@@ -67,9 +67,9 @@ pub enum ContractPart {
     /// A deploy or a maintenance update, which carries no user circuit. The
     /// wallet pays its fee in its own intents, against mock proofs.
     Assembled(Box<StandardTransactionInfo<DefaultDB, BuildContext>>),
-    /// A contract call, or a deploy with a shielded offer. The fill proves it
-    /// with no fee. The wallet then covers its shortfalls in a part of its
-    /// own, and spends the coins of `pins` first.
+    /// A contract call. The fill proves it with no fee. The wallet then
+    /// covers its shortfalls in a part of its own, and spends the coins of
+    /// `pins` first.
     Covered {
         tx_info: Box<StandardTransactionInfo<DefaultDB, BuildContext>>,
         pins: Vec<Nullifier>,

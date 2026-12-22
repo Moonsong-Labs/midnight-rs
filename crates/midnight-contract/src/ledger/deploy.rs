@@ -3,16 +3,15 @@
 use std::sync::Arc;
 
 use midnight_helpers::{
-    BuildContext, BuildContractAction, BuildOutput, ContractDeploy, DefaultDB, IntentInfo,
-    OfferInfo, OutputInfo, ShieldedWallet, StandardTransactionInfo,
+    BuildContext, BuildContractAction, ContractDeploy, DefaultDB, IntentInfo, OfferInfo,
+    StandardTransactionInfo,
 };
 use midnight_provider::MidnightProvider;
 use midnight_typed_state::{ContractState, InMemoryDB};
 use midnight_types::MidnightWallet;
 use midnight_types::build::ContractPart;
-use midnight_types::convert::{IntoLedger, IntoSdk};
+use midnight_types::convert::IntoSdk;
 
-use crate::ShieldedOffer;
 use crate::deploy::DeployResult;
 use crate::error::ContractError;
 
@@ -21,21 +20,17 @@ use crate::error::ContractError;
 ///
 /// Builds the deploy, runs the helpers' fee-balancing / proving pipeline,
 /// and returns a [`DeployResult`] containing the contract address and the
-/// proven transaction with the inputs its build reserved. A `shielded_offer`
-/// rides in the same transaction, as
-/// [`DeployBuilder::with_shielded_offer`](crate::DeployBuilder::with_shielded_offer)
-/// describes. `ttl` sets the TTL of the transaction, as
+/// proven transaction with the inputs its build reserved. `ttl` sets the TTL
+/// of the transaction, as
 /// [`DeployBuilder::with_ttl`](crate::DeployBuilder::with_ttl) describes.
 ///
 /// # Errors
 ///
 /// Returns [`ContractError::Provider`] when the chain refuses `ttl`, when the
-/// wallet cannot spend a coin of the offer or holds too little of a token
-/// that the offer pays, when the fee balancing fails, or when proving fails.
+/// fee balancing fails, or when proving fails.
 pub(crate) async fn deploy_funded<W: MidnightWallet>(
     provider: &MidnightProvider<W>,
     initial_state: &ContractState<InMemoryDB>,
-    shielded_offer: Option<&ShieldedOffer>,
     ttl: Option<std::time::Duration>,
 ) -> Result<DeployResult, ContractError> {
     let tx_info = provider.transaction_info().await?;
@@ -61,10 +56,7 @@ pub(crate) async fn deploy_funded<W: MidnightWallet>(
     }
 
     let tx_info = with_single_action(tx_info, DeployAction { deploy });
-    let part = match shielded_offer {
-        None => assembled(tx_info),
-        Some(offer) => with_offer(tx_info, offer),
-    };
+    let part = assembled(tx_info);
     let transaction = Box::pin(provider.fill(super::request(part, ttl))).await?;
 
     Ok(DeployResult {
@@ -127,37 +119,4 @@ pub(super) fn assembled(
     });
     tx_info.use_mock_proofs_for_fees(true);
     ContractPart::Assembled(Box::new(tx_info))
-}
-
-/// The deploy in `tx_info` with the payments of `offer`, for the wallet to
-/// cover.
-///
-/// The deploy proves with no fee. The wallet then covers it in a part of its
-/// own, as it does for a circuit call: the coins of `offer` first, then coins
-/// that it selects for what they leave, the change, and the Dust fee. One
-/// reservation holds what the part spends, and the result carries it.
-fn with_offer(
-    mut tx_info: StandardTransactionInfo<DefaultDB, BuildContext>,
-    offer: &ShieldedOffer,
-) -> ContractPart {
-    let payments = offer.outputs.iter().map(|payment| {
-        Box::new(OutputInfo {
-            destination: ShieldedWallet::<DefaultDB>::from_pub_keys(
-                payment.recipient.coin_public_key.into_ledger(),
-                payment.recipient.enc_public_key.into_ledger(),
-            ),
-            token_type: payment.token_type.into_ledger(),
-            value: payment.value,
-        }) as Box<dyn BuildOutput<DefaultDB, BuildContext>>
-    });
-    tx_info.set_guaranteed_offer(OfferInfo {
-        inputs: vec![],
-        outputs: payments.collect(),
-        transients: vec![],
-    });
-
-    ContractPart::Covered {
-        tx_info: Box::new(tx_info),
-        pins: offer.coins.iter().map(|coin| coin.nullifier).collect(),
-    }
 }

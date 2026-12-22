@@ -16,8 +16,7 @@ pub(crate) struct DeployResult {
     /// The contract's on-chain address.
     pub address: ContractAddress,
     /// The signed deploy transaction, which carries the reservation of the
-    /// inputs that the wallet spends: the fee Dust, and the coins of a
-    /// shielded offer.
+    /// fee Dust that the wallet spends.
     pub transaction: TxEnvelope,
 }
 
