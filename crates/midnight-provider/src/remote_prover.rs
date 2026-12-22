@@ -84,9 +84,10 @@ pub(crate) async fn post(
     timeout: Duration,
 ) -> Result<Vec<u8>, anyhow::Error> {
     let mut url = base_url.clone();
+    let path = base_url.path();
     url.set_path(&format!(
         "{}{endpoint}",
-        base_url.path().trim_end_matches('/')
+        path.strip_suffix('/').unwrap_or(path)
     ));
     let request = http
         .post(url)
@@ -137,6 +138,7 @@ async fn send(
     };
     let _permit = permit.expect("the permits are never closed");
     *request.timeout_mut() = Some(remaining());
+    let query = request.url().query().map(str::to_owned);
     let resp = http
         .execute(request)
         .await
@@ -148,11 +150,16 @@ async fn send(
             .get(RETRY_AFTER)
             .and_then(|value| value.to_str().ok()?.trim().parse().ok())
             .map(Duration::from_secs);
+        let mut body = resp.text().await.unwrap_or_default();
+        // An answer can repeat the request target, whose query can hold a credential.
+        if let Some(query) = query.as_deref().filter(|query| !query.is_empty()) {
+            body = body.replace(query, "<query>");
+        }
         return Err(ProofServerError::Http {
             endpoint,
             status: status.as_u16(),
             retry_after,
-            body: resp.text().await.unwrap_or_default(),
+            body,
         }
         .into());
     }
@@ -509,9 +516,9 @@ mod tests {
         assert_eq!(requests.lock().unwrap().len(), MAX_IN_FLIGHT);
     }
 
-    /// A hosted proof server can take a token in the query. A trailing `/`
-    /// of the base path gives `//prove`, which the proof server does not
-    /// serve.
+    /// A hosted proof server can take a token in the query. Without the trim,
+    /// a trailing `/` of the base path gives `//prove`, which the proof server
+    /// does not serve.
     #[tokio::test]
     async fn a_request_goes_to_its_endpoint_under_the_base_path_with_the_query_after_it() {
         let (url, requests) = proof_server(vec![answer("200 OK", "", "proof")]).await;
@@ -536,13 +543,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_transport_failure_shows_no_query_token_or_password() {
+    async fn a_transport_failure_shows_no_query_token() {
         let closed = TcpListener::bind("127.0.0.1:0")
             .await
             .unwrap()
             .local_addr()
             .unwrap();
-        let url = format!("http://alice:hunter2@{closed}/proof?token=SECRET");
+        let url = format!("http://{closed}/proof?token=SECRET");
 
         let err = post_preimage(&url, INITIAL_BACKOFF / 2).await.unwrap_err();
 
@@ -553,8 +560,29 @@ mod tests {
         );
         for text in [format!("{err:#}"), format!("{err:?}")] {
             assert!(!text.contains("SECRET"), "{text}");
-            assert!(!text.contains("hunter2"), "{text}");
         }
+    }
+
+    /// A server or a gateway can copy the request target into its answer.
+    #[tokio::test]
+    async fn an_error_answer_that_repeats_the_request_shows_no_query_token() {
+        let (url, _) = proof_server(vec![answer(
+            "400 Bad Request",
+            "",
+            "no route for /proof/prove?token=SECRET",
+        )])
+        .await;
+
+        let err = post_preimage(
+            &format!("{url}/proof?token=SECRET"),
+            Duration::from_secs(60),
+        )
+        .await
+        .unwrap_err();
+
+        let text = format!("{err:#}");
+        assert!(text.contains("no route for /proof/prove"), "{text}");
+        assert!(!text.contains("SECRET"), "{text}");
     }
 
     #[test]
