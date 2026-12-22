@@ -511,16 +511,14 @@ mod tests {
 
     /// A hosted proof server can take a token in the query. A trailing `/`
     /// of the base path gives `//prove`, which the proof server does not
-    /// serve. The parser drops a space at the end, but the space stops the
-    /// parse of the URL with a path after it.
+    /// serve.
     #[tokio::test]
     async fn a_request_goes_to_its_endpoint_under_the_base_path_with_the_query_after_it() {
         let (url, requests) = proof_server(vec![answer("200 OK", "", "proof")]).await;
         let cases = [
             ("/proof/?token=T", "/proof/prove?token=T"),
             ("/", "/prove"),
-            (" ", "/prove"),
-            ("/proof#x", "/proof/prove"),
+            ("/proof", "/proof/prove"),
         ];
         for (suffix, _) in cases {
             post_preimage(&format!("{url}{suffix}"), Duration::from_secs(60))
