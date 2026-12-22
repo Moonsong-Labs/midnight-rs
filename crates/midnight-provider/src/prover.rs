@@ -19,7 +19,8 @@ pub struct Prover(Backend);
 
 enum Backend {
     Local,
-    Remote(Arc<RemoteProofServer>),
+    /// The server, or the refusal of its URL.
+    Remote(Result<Arc<RemoteProofServer>, String>),
     #[cfg(feature = "test-util")]
     Custom(Arc<dyn ProofProvider<DefaultDB>>),
 }
@@ -59,6 +60,11 @@ impl Prover {
     /// A failed proof fails the fill with
     /// [`WalletError::Proving`](midnight_types::WalletError::Proving).
     ///
+    /// A `url` that does not parse, whose scheme is not `http` or `https`, or
+    /// that has a query fails each fill with `WalletError::Proving` too, before
+    /// the fill queries the node. Each request adds `/check` or `/prove` to the
+    /// end of `url`, so a query would hold that path.
+    ///
     /// An `http://` URL to a host other than loopback logs a warning, because
     /// each proof request sends the witness values in clear text.
     ///
@@ -73,7 +79,7 @@ impl Prover {
         if let Some(host) = clear_text_remote_host(url) {
             warn!(host, "proof requests to a remote host are not encrypted");
         }
-        Self(Backend::Remote(Arc::new(RemoteProofServer::new(url))))
+        Self(Backend::Remote(RemoteProofServer::new(url).map(Arc::new)))
     }
 
     /// Prove with `prover`, such as a test prover that counts or fails
@@ -83,14 +89,16 @@ impl Prover {
         Self(Backend::Custom(prover))
     }
 
-    /// The ledger's prover behind this one.
-    pub(crate) fn proof_provider(&self) -> Arc<dyn ProofProvider<DefaultDB>> {
-        match &self.0 {
+    /// The ledger's prover behind this one, or the refusal of the URL of
+    /// [`Self::remote`].
+    pub(crate) fn proof_provider(&self) -> Result<Arc<dyn ProofProvider<DefaultDB>>, String> {
+        Ok(match &self.0 {
             Backend::Local => Arc::new(LocalProver),
-            Backend::Remote(server) => server.clone(),
+            Backend::Remote(Ok(server)) => server.clone(),
+            Backend::Remote(Err(refusal)) => return Err(refusal.clone()),
             #[cfg(feature = "test-util")]
             Backend::Custom(prover) => prover.clone(),
-        }
+        })
     }
 }
 
@@ -117,8 +125,11 @@ impl ProofProvider<DefaultDB> for Prover {
         resolver: &'static midnight_helpers::Resolver,
         cost_model: midnight_helpers::CostModel,
     ) -> midnight_helpers::ProvenTransaction<DefaultDB> {
-        self.proof_provider()
-            .prove(tx, rng, resolver, cost_model)
-            .await
+        // Unwind as a failed remote proof does, so the build reports the
+        // refusal as `WalletError::Proving`.
+        let prover = self
+            .proof_provider()
+            .unwrap_or_else(|refusal| std::panic::resume_unwind(Box::new(refusal)));
+        prover.prove(tx, rng, resolver, cost_model).await
     }
 }

@@ -68,8 +68,9 @@ pub(crate) fn http_client() -> reqwest::Client {
 /// often as that allows, and another transient failure at most
 /// [`MAX_RETRIES`] times. The wait is the server's `Retry-After` when it gives
 /// one, and the backoff when it does not. A non-2xx status becomes
-/// [`ProofServerError::Http`]. A malformed URL or a transport failure, a
-/// timeout included, passes through as a `reqwest::Error`.
+/// [`ProofServerError::Http`]. A transport failure, a timeout included,
+/// passes through as a `reqwest::Error`. `base_url` is the URL of a
+/// [`RemoteProofServer`], which [`RemoteProofServer::new`] checked.
 pub(crate) async fn post(
     http: &reqwest::Client,
     permits: &Semaphore,
@@ -81,9 +82,7 @@ pub(crate) async fn post(
     let request = http
         .post(format!("{base_url}{endpoint}"))
         .body(body)
-        .build()
-        // The error of a URL with no host shows the URL, credential included.
-        .map_err(reqwest::Error::without_url)?;
+        .build()?;
     let deadline = Instant::now() + timeout;
     let mut backoff = INITIAL_BACKOFF;
     let mut retries = 0;
@@ -209,11 +208,30 @@ pub(crate) struct RemoteProofServer {
 }
 
 impl RemoteProofServer {
-    pub(crate) fn new(url: &str) -> Self {
-        Self {
-            url: url.trim_end_matches('/').to_owned(),
-            permits: Arc::new(Semaphore::new(MAX_IN_FLIGHT)),
+    /// A client of the proof server at `url`.
+    ///
+    /// # Errors
+    ///
+    /// A message when `url` does not parse, when its scheme is not `http` or
+    /// `https`, or when it has a query. The message holds no part of `url`,
+    /// which can hold a credential.
+    pub(crate) fn new(url: &str) -> Result<Self, String> {
+        let url = url.trim_end_matches('/');
+        let parsed = reqwest::Url::parse(url)
+            .map_err(|e| format!("the proof server URL does not parse: {e}"))?;
+        if !matches!(parsed.scheme(), "http" | "https") {
+            return Err("the proof server URL is not an http or https URL".into());
         }
+        if parsed.query().is_some() {
+            return Err(
+                "the proof server URL has a query, which would hold the paths /check and /prove"
+                    .into(),
+            );
+        }
+        Ok(Self {
+            url: url.to_owned(),
+            permits: Arc::new(Semaphore::new(MAX_IN_FLIGHT)),
+        })
     }
 }
 
@@ -437,7 +455,7 @@ mod tests {
     #[tokio::test]
     async fn no_more_than_the_job_queue_of_requests_reach_the_server_at_once() {
         let (url, bodies) = proof_server(vec![]).await;
-        let server = RemoteProofServer::new(&url);
+        let server = RemoteProofServer::new(&url).unwrap();
         for _ in 0..MAX_IN_FLIGHT {
             let permits = Arc::clone(&server.permits);
             let url = server.url.clone();
@@ -480,25 +498,11 @@ mod tests {
         assert_eq!(bodies.lock().unwrap().len(), MAX_IN_FLIGHT);
     }
 
-    #[tokio::test]
-    async fn a_url_with_no_host_fails_the_request_with_no_panic_and_no_credential() {
-        let err = post_preimage("alice:hunter2@localhost:6300", Duration::from_secs(60))
-            .await
-            .unwrap_err();
-
-        assert!(
-            err.downcast_ref::<reqwest::Error>()
-                .is_some_and(reqwest::Error::is_builder),
-            "{err:#}"
-        );
-        assert!(!format!("{err:#}").contains("hunter2"), "{err:#}");
-    }
-
     /// A trailing `/` posts to `//prove`, which the proof server does not
     /// serve.
     #[test]
     fn a_trailing_slash_of_the_base_url_is_trimmed() {
-        let server = RemoteProofServer::new("http://localhost:6300/");
+        let server = RemoteProofServer::new("http://localhost:6300/").unwrap();
 
         assert_eq!(server.url, "http://localhost:6300");
     }

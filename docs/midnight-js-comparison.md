@@ -57,7 +57,8 @@ The differences:
 - midnight-js retries a full queue (429) up to three times. midnight-rs retries it until the deadline, with a backoff of at most 10 s, as the wallet SDK does.
 - midnight-rs keeps at most 10 requests of one `Prover` at its server, the default job queue of a ledger 9 proof server, as the wallet SDK does. midnight-js sets no such limit.
 - midnight-js takes a timeout and request headers, such as an API key. `Prover::remote` takes a URL only.
-- midnight-rs keeps the user name and the password of the URL out of its logs, its errors and its `Debug`. Its `Debug` and its log line for each proof also leave out the query.
+- midnight-rs keeps the user name and the password of the URL out of its logs, its errors and its `Debug`. It refuses a URL with a query, because each request adds `/check` or `/prove` to the end of the URL.
+- midnight-js refuses a URL that does not parse, or whose scheme is not `http` or `https`, when the provider is made. `Prover::remote` cannot fail, so each fill refuses such a URL before it queries the node.
 
 ## Transaction lifecycle
 

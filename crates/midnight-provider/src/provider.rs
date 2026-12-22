@@ -802,6 +802,46 @@ mod tests {
         );
     }
 
+    /// The paths `/check` and `/prove` would land in the query.
+    #[tokio::test]
+    async fn a_proof_server_url_with_a_query_fails_the_fill_before_the_node() {
+        let err = MidnightProvider::new("ws://test")
+            .with_prover(Prover::remote("http://localhost:6300/?token=SECRET"))
+            .with_wallet(UnreachedWallet)
+            .fill(midnight_types::TransactionRequest::register_dust())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                ProviderError::Wallet(midnight_types::WalletError::Proving(ref m))
+                    if !m.contains("SECRET")
+            ),
+            "got {err:?}"
+        );
+    }
+
+    /// A URL with no scheme parses with the user name as its scheme and no
+    /// host. midnight-contract builds each transaction on `transaction_info`.
+    #[tokio::test]
+    async fn a_proof_server_url_with_no_host_fails_transaction_info_before_the_node() {
+        let Err(err) = MidnightProvider::new("ws://test")
+            .with_prover(Prover::remote("alice:hunter2@localhost:6300"))
+            .transaction_info()
+            .await
+        else {
+            panic!("a proof server URL with no host must fail transaction_info");
+        };
+        assert!(
+            matches!(
+                err,
+                ProviderError::Wallet(midnight_types::WalletError::Proving(ref m))
+                    if !m.contains("hunter2")
+            ),
+            "got {err:?}"
+        );
+    }
+
     #[test]
     fn debug_of_a_provider_shows_the_node_url_with_no_credential() {
         let provider =
