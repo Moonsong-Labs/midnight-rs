@@ -261,6 +261,7 @@ pub(crate) fn emit_ledger_wrapper(
             /// Uses the `midnight_contractState` node RPC which is available
             /// on all standard devnet nodes.
             pub async fn ledger(&self) -> Result<#struct_name, midnight_contract::ContractError> {
+                midnight_contract::parse_contract_address(self.0.address())?;
                 let provider = self.0.provider().as_midnight_provider();
                 let state = midnight_contract::state::fetch_state(
                     provider,
