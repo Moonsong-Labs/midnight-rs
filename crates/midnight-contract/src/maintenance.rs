@@ -310,7 +310,6 @@ impl<'a, P> ContractMaintenance<'a, P> {
         Ok(PreparedMaintenance {
             contract: self.contract,
             update,
-            state,
             ttl: self.ttl,
         })
     }
@@ -345,9 +344,6 @@ pub struct PreparedMaintenance<'a, P> {
     contract: &'a Contract<P>,
     /// The update, with the signatures attached so far.
     update: midnight_helpers::MaintenanceUpdate<midnight_helpers::DefaultDB>,
-    /// The contract's state at prepare time, which the ledger's check of the
-    /// signed update reads.
-    state: ContractState<InMemoryDB>,
     ttl: Option<std::time::Duration>,
 }
 
@@ -383,10 +379,14 @@ impl<'a, P> PreparedMaintenance<'a, P> {
     /// Fill, fund, prove and sign the transaction, then send it and return the
     /// [`PendingTx`] to wait on.
     ///
-    /// Before it builds anything, it runs the ledger's own check of the signed
-    /// update against the contract's state at prepare time, the check a node
-    /// runs before it takes the update. It errors when a signature index is
-    /// used twice or outside the committee, when a signature does not verify
+    /// Before it builds anything, it reads the contract's state again at the
+    /// node's best block. It errors when the contract's maintenance counter
+    /// differs from the update's. That means another update applied after
+    /// [`ContractMaintenance::prepare`], so prepare the update again and
+    /// collect new signatures. Then it runs the ledger's own check of the
+    /// signed update against that state, the check a node runs before it
+    /// takes the update. It errors when a signature index is used twice or
+    /// outside the committee. It also errors when a signature does not verify
     /// against its member, or when fewer than the threshold signed.
     ///
     /// The send goes through
@@ -413,8 +413,9 @@ impl<'a, P> PreparedMaintenance<'a, P> {
         P: AsMidnightProvider,
         P::Wallet: MidnightWallet,
     {
-        crate::ledger::maintenance::check(&self.update, &self.state)?;
         let provider = self.contract.provider().as_midnight_provider();
+        let state = crate::state::fetch_state(provider, self.contract.address(), None).await?;
+        crate::ledger::maintenance::check(&self.update, &state)?;
         // Boxed; see the frame-size note on `MidnightProvider::fund_prove_sign`.
         Box::pin(crate::ledger::maintenance::maintenance_funded(
             provider,
