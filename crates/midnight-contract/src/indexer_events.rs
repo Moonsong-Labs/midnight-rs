@@ -121,7 +121,7 @@ impl<P> Contract<P> {
     ///     5xx status.
     ///
     ///   `retryable` is false in these cases:
-    ///   - the indexer URL has a query or user info;
+    ///   - the indexer URL does not parse, or has a query or user info;
     ///   - the indexer answers with another GraphQL error, for example a
     ///     refusal from an indexer with no `contractEvents`;
     ///   - the indexer refuses the WebSocket upgrade with 401 or 403;
@@ -177,7 +177,7 @@ impl<P> Contract<P> {
     ///   - the indexer answers with its own `Internal Server Error`.
     ///
     ///   `retryable` is false in these cases:
-    ///   - the indexer URL has a query or user info;
+    ///   - the indexer URL does not parse, or has a query or user info;
     ///   - the indexer answers with another GraphQL error, for example a
     ///     refusal from an indexer with no `contractEvents`;
     ///   - the indexer refuses the WebSocket upgrade with 401 or 403;

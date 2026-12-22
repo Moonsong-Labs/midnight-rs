@@ -341,8 +341,8 @@ impl WalletBuilder {
     ///   the node reports none.
     /// - [`WalletError::NetworkMismatch`], [`WalletError::ChainMismatch`] and
     ///   [`WalletError::IndexerChainMismatch`] as above.
-    /// - [`WalletError::Indexer`], not retryable, when the indexer URL has a
-    ///   query or user info.
+    /// - [`WalletError::Indexer`], not retryable, when the indexer URL does
+    ///   not parse or has a query or user info.
     /// - The [`WalletError`] of a replay that fails.
     pub async fn sync(
         self,
@@ -377,11 +377,11 @@ impl WalletBuilder {
     ///
     /// The errors of the network check, the chain pin check and the indexer
     /// check of [`Self::sync`], and [`WalletError::Indexer`] when the indexer
-    /// URL has a query or user info, or the indexer does not answer, before
-    /// anything spawns. After the spawn, the [`SyncHandle`] resolves to
-    /// [`WalletError::SyncCancelled`] when the caller drops the receiver, to
-    /// [`WalletError::SyncTaskJoin`] when the task panics or is aborted, and
-    /// to the error of a replay that fails.
+    /// URL does not parse or has a query or user info, or the indexer does not
+    /// answer, before anything spawns. After the spawn, the [`SyncHandle`]
+    /// resolves to [`WalletError::SyncCancelled`] when the caller drops the
+    /// receiver, to [`WalletError::SyncTaskJoin`] when the task panics or is
+    /// aborted, and to the error of a replay that fails.
     pub async fn sync_with_progress(
         self,
         source: &dyn SyncSource,
