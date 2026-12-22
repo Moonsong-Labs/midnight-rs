@@ -318,16 +318,16 @@ pub enum NotApplied {
 ///
 /// The SDK sets no deadline on the wait. On a node that offers the
 /// `chainHead_v1` RPC methods, as the Midnight node does, the wait reads the
-/// chainHead follow of the connection. When the follow stops, the wait fails
-/// with [`SubmitError::WatchStream`], and the transaction can still land. A
-/// reconnect stops the follow. The wait keeps each new block pinned until the
-/// transaction is in a finalized block. For this reason, the node can also
-/// stop the follow during a long wait.
+/// chainHead follow of the connection. It keeps each new block pinned until
+/// the transaction is in a finalized block. When the follow stops, the wait
+/// fails with [`SubmitError::WatchStream`], and the transaction can still
+/// land. A node reconnect stops the follow, and so does the chainHead pin
+/// limit of the node (`MAX_PINNED_BLOCKS` and `MAX_PINNED_DURATION` in
+/// `sc-rpc-spec-v2`).
 ///
-/// The node reports a transaction that can no longer apply, such as one whose
-/// TTL passed, as invalid, and the wait fails with [`SubmitError::Invalid`]. A
-/// chain that produces no blocks keeps the wait open. Callers that need a
-/// deadline should wrap the wait in [`tokio::time::timeout`]:
+/// A chain that produces no blocks keeps the wait open. Callers that need a
+/// deadline should wrap the wait in [`tokio::time::timeout`], which works only
+/// up to the stop of the follow:
 ///
 /// ```rust,no_run
 /// # async fn f(pending: midnight_provider::PendingTx) -> anyhow::Result<()> {
