@@ -280,8 +280,8 @@ impl<'a, P> ContractMaintenance<'a, P> {
         let address = crate::address::parse_contract_address(address_hex)?;
 
         // Read the current authority at the node's best block, not at a
-        // pinned block: the signed counter must match what the chain checks
-        // at submission.
+        // pinned block: the ledger compares the signed counter with the
+        // contract's when it applies the update.
         let state = crate::state::fetch_state(provider, address_hex, None).await?;
         let counter = state.maintenance_authority.counter;
 
