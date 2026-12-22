@@ -165,13 +165,14 @@ fn make_dust_checkpoint(
     })
 }
 
-/// The time a build needs from its sync to its block: proving, submission and
-/// inclusion. A contract call that pays its fee proves in three remote requests
-/// in sequence (`/check`, the call's `/prove`, then the Dust `/prove`). The
-/// margin covers each at the whole deadline of `Prover::remote`
-/// (midnight-provider), then the inclusion and an indexer that lags.
+/// The time a build needs from its sync to its block. After the sync that
+/// funds it, a build proves its parts in one round of parallel requests, then
+/// it signs and submits, and the chain includes it. The margin holds the
+/// deadline of one `Prover::remote` request (midnight-provider) for the
+/// proofs, and as much again for the rest. `chain_now` is the time of the
+/// indexer's latest block, so an indexer that lags uses part of that rest.
 const DUST_ANCHOR_MARGIN: midnight_helpers::Duration =
-    midnight_helpers::Duration::from_secs(20 * 60);
+    midnight_helpers::Duration::from_secs(10 * 60);
 
 /// The `tblock` that a wallet anchors its block context at, after a replay
 /// whose last Dust event carried `last_dust_block_time`.
