@@ -1684,6 +1684,7 @@ mod tests {
             (Some(at(now - 4 * HOUR)), None, at(now)),
             // Inside the Dust grace period, but too close to its end to land.
             (None, Some(oldest_kept - second), at(now)),
+            // Far enough from the end of the Dust grace period.
             (None, Some(oldest_kept), oldest_kept),
         ];
         for (last_dust, previous, expected) in cases {
