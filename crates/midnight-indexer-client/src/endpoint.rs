@@ -49,9 +49,9 @@ pub struct IndexerEndpoint {
 impl IndexerEndpoint {
     /// An endpoint at `url` with no credential.
     ///
-    /// A URL with a query or with user info (`user:password@`) fails
-    /// [`IndexerClient::new`](crate::IndexerClient::new) and each subscription
-    /// with [`IndexerError::Config`]. Send a token with
+    /// A URL that does not parse, or that has a query or user info
+    /// (`user:password@`), fails [`IndexerClient::new`](crate::IndexerClient::new)
+    /// and each subscription with [`IndexerError::Config`]. Send a token with
     /// [`Self::with_credential`].
     ///
     /// An `http://` or `ws://` URL to a host other than loopback logs a
@@ -113,11 +113,10 @@ impl IndexerEndpoint {
                     .into(),
             ));
         }
-        // reqwest sends user info as Basic auth, and tungstenite drops it from
-        // the WebSocket upgrade. The text check also covers a URL that the
-        // parse refuses or reads with no authority, which still reaches the logs.
-        let parsed_user_info = reqwest::Url::parse(&self.url)
-            .is_ok_and(|url| !url.username().is_empty() || url.password().is_some());
+        let parsed = reqwest::Url::parse(&self.url)
+            .map_err(|e| IndexerError::Config(format!("the indexer URL does not parse: {e}")))?;
+        // reqwest sends user info as Basic auth, and tungstenite drops it from the upgrade.
+        // The text check also finds it in a URL with no scheme, such as `user:pw@host`.
         let after_scheme = self
             .url
             .split_once("://")
@@ -125,7 +124,7 @@ impl IndexerEndpoint {
         let authority = after_scheme
             .split_once('/')
             .map_or(after_scheme, |(authority, _)| authority);
-        if parsed_user_info || authority.contains('@') {
+        if !parsed.username().is_empty() || parsed.password().is_some() || authority.contains('@') {
             return Err(IndexerError::Config(
                 "the indexer URL has user info: send a credential with \
                  IndexerEndpoint::with_credential"

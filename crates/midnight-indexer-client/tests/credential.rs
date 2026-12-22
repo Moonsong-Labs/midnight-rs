@@ -190,7 +190,9 @@ async fn a_url_with_a_query_is_refused() {
 /// It catches a client that accepts user info. The queries then send it as
 /// Basic auth, each subscription upgrade goes without it, and the logs and
 /// errors repeat the password. The URLs with one or three slashes after the
-/// scheme catch a check that looks for the user info only after `://`.
+/// scheme catch a check that looks for the user info only after `://`. The
+/// URL with no scheme catches a check that reads the user info from the parse
+/// alone.
 #[tokio::test]
 async fn a_url_with_user_info_is_refused() {
     for slashes in ["//", "/", "///"] {
@@ -199,4 +201,19 @@ async fn a_url_with_user_info_is_refused() {
         ))
         .await;
     }
+    assert_both_clients_refuse(&format!("user:{SECRET}@indexer.example")).await;
+}
+
+/// It catches a client that accepts a URL that does not parse, such as one
+/// with a port out of range. Each query then logs the URL with its user info.
+/// It also catches a refusal that repeats the URL.
+#[tokio::test]
+async fn a_url_that_does_not_parse_is_refused() {
+    let url = format!("https:/user:{SECRET}@indexer.example:99999/api/v0");
+    let err = IndexerClient::new(url).err().expect("a refusal");
+    assert!(
+        !err.is_retryable()
+            && matches!(&err, IndexerError::Config(message) if !message.contains(SECRET)),
+        "{err:?}"
+    );
 }
