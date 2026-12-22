@@ -428,7 +428,7 @@ let pending = provider
     .await?;
 ```
 
-The shielded payments go in one Zswap offer, and the unshielded payments go in one unshielded offer in the intent at segment 1. The transaction pays one Dust fee. For each token, the wallet selects inputs that cover the sum of that token's payments, and returns one change output for the token. `TransactionRequest::transfer` takes the payments as an iterator, so a list of any length works. The fill refuses an empty list with `WalletError::Transfer`.
+The shielded payments go in one Zswap offer, and the unshielded payments go in one unshielded offer in the intent at segment 1. The transaction pays one Dust fee. For each token, the wallet selects inputs that cover the sum of that token's payments, and returns one change output for the token. `TransactionRequest::transfer` takes the payments as an iterator, so a list of any length works. The fill refuses an empty list, and a payment of amount 0, with `WalletError::Transfer`.
 
 When an unshielded payment pays NIGHT, the unshielded offer goes in the fallible part of the transaction, as the TypeScript wallet SDK sends it. If that part fails, for example because another transaction spent one of its UTXOs first, the chain still applies the shielded payments and the fee, and drops every unshielded payment. `get_receipt` then fails with `NotApplied::PartialSuccess`. To retry, send only the unshielded payments again. A send of the whole list pays the shielded recipients twice.
 

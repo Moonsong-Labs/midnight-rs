@@ -1227,8 +1227,8 @@ fn fee_ttl(external: &FinalizedTx, context: &BuildContext) -> Timestamp {
 /// proves and merges in, so the transaction and its proofs stay as they are.
 #[derive(Debug, Clone)]
 pub enum Cover {
-    /// The Dust fee alone, as a sponsor pays it. A deficit or a surplus of any
-    /// other token is refused.
+    /// The Dust fee alone, as a sponsor pays it. The fill refuses a deficit or
+    /// a surplus of any other token.
     Fee,
     /// Each shielded deficit and each unshielded deficit at the guaranteed
     /// segment, with the change back to the wallet, and the Dust fee when

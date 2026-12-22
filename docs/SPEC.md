@@ -436,10 +436,10 @@ TransactionRequest::transfer(payments)                           // Payment::Shi
 
   ↓ provider.send_transaction(request).await? (or provider.fill(request).await? to stop before the send)
 
-build::fill(request, chain_context, prover)   // refuse a transfer with no payment, without_fee on
-                                     // register_dust and sponsor, and a TTL on sponsor; then node
-                                     // queries for the network, the ledger parameters and the
-                                     // best block's time
+build::fill(request, chain_context, prover)   // refuse a transfer with no payment, an amount of 0,
+                                     // without_fee on register_dust and sponsor, and a TTL on
+                                     // sponsor; then node queries for the network, the ledger
+                                     // parameters and the best block's time
   ↓
 MidnightWallet::fund_transaction(chain, filled)   // the wallet's sync, then one hold of the wallet
   funding (the funding view, with the wallet's Dust time; evicts expired pending)
