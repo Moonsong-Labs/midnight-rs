@@ -238,7 +238,8 @@ pub enum WalletError {
     /// task.
     ///
     /// The catch converts any unwind of the proving future, whatever its
-    /// message.
+    /// message. A prover that refuses its configuration before any proof also
+    /// reports here.
     #[error("proving failed: {0}")]
     Proving(String),
 
