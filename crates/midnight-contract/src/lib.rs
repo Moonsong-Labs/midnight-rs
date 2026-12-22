@@ -88,7 +88,7 @@ pub use midnight_provider::{
 // The signed transaction of a generated call builder's `without_fee`.
 pub use midnight_types::TxEnvelope;
 
-// Shielded recipients and their keys.
+// Shielded recipients, their keys and the shielded token type.
 pub use midnight_types::address::parse_shielded_recipient;
 pub use midnight_types::{
     CoinPublicKey, EncryptionPublicKey, ShieldedRecipient, ShieldedTokenType,
