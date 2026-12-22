@@ -242,9 +242,9 @@ mod tests {
         }
     }
 
-    /// It catches a rule that names a loopback host, so a local devnet warns,
-    /// a rule that names a host behind TLS or misses a `ws` URL, and a rule
-    /// that names the user info with the host.
+    /// It catches a rule that names a loopback host, so a local devnet warns.
+    /// It also catches a rule that names a host behind TLS, or that misses a
+    /// `ws` URL. It also catches a rule that names the user info with the host.
     #[test]
     fn only_a_remote_host_without_tls_is_named() {
         for (url, host) in [
