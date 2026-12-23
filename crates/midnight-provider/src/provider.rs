@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use subxt::OnlineClient;
-use subxt::backend::CombinedBackend;
+use subxt::backend::{ChainHeadBackend, CombinedBackend};
 use subxt::config::RpcConfigFor;
 use subxt::ext::futures::StreamExt;
 use subxt::rpcs::client::reconnecting_rpc_client::RpcClient as ReconnectingRpcClient;
@@ -168,8 +168,16 @@ impl MidnightProvider {
     /// Create a provider from the node's WebSocket URL.
     ///
     /// The node connection is **not** established here; it is deferred to
-    /// the first call that requires it. A `ws://` URL to a host other than
-    /// loopback logs a warning, because its data travels in clear text.
+    /// the first call that requires it. That call fails with
+    /// [`ProviderError::Rpc`] when the scheme of the URL is not `ws` or
+    /// `wss`. A `ws://` URL to a host other than loopback logs a warning,
+    /// because its data travels in clear text.
+    ///
+    /// The provider writes the URL into its own logs with no query and no user
+    /// name or password. The `DEBUG` level of the targets `jsonrpsee-client`
+    /// and `subxt-reconnecting-rpc-client` writes the URL into the log on each
+    /// connect and reconnect. With a credential in the URL, keep that level
+    /// off for those targets.
     ///
     /// A wallet is built on its own and attached with
     /// [`Self::with_wallet`]. With the local implementation from
@@ -390,15 +398,30 @@ impl<W> MidnightProvider<W> {
             return Ok(conn.clone());
         }
 
+        // The client build retries a scheme refusal forever.
+        if let Ok(url) = reqwest::Url::parse(&self.node_url)
+            && !matches!(url.scheme(), "ws" | "wss")
+        {
+            return Err(ProviderError::Rpc(format!(
+                "the node URL {} needs the scheme ws or wss",
+                redact_url(&self.node_url)
+            )));
+        }
         info!(url = %redact_url(&self.node_url), "Connecting to Midnight node");
         let reconnecting = ReconnectingRpcClient::builder()
             .build(&self.node_url)
             .await
             .map_err(|e| ProviderError::Rpc(e.to_string()))?;
         let rpc = RpcClient::new(reconnecting);
+        // No subxt deadline on a verdict wait: see the timeouts of `PendingTx`.
+        let (chain_head, mut driver) = ChainHeadBackend::builder()
+            .transaction_timeout(usize::MAX)
+            .build(rpc.clone());
         // The runtime-aware client shares the same auto-reconnecting
-        // transport.
-        let (backend, mut driver) = CombinedBackend::builder()
+        // transport. Drop the combined driver: it drives nothing for a
+        // supplied chainHead backend, so the follow task polls `driver`.
+        let (backend, _) = CombinedBackend::builder()
+            .with_chainhead_backend(chain_head)
             .build(rpc.clone())
             .await
             .map_err(|e| ProviderError::Rpc(format!("building the node backend: {e}")))?;
@@ -866,6 +889,24 @@ mod tests {
         assert!(!debug.contains("hunter2"), "{debug}");
     }
 
+    /// The refusal shows the URL with no credential, as the logs of the
+    /// provider do.
+    #[tokio::test]
+    async fn a_query_on_a_node_url_that_is_not_ws_or_wss_fails_at_once() {
+        let provider =
+            MidnightProvider::new("https://alice:hunter2@127.0.0.1:9944/rpc?project_id=tok123");
+
+        let err = tokio::time::timeout(Duration::from_secs(2), provider.best_block_hash())
+            .await
+            .expect("the query ends at once")
+            .unwrap_err();
+
+        assert_eq!(
+            err.to_string(),
+            "RPC error: the node URL https://127.0.0.1:9944/rpc needs the scheme ws or wss"
+        );
+    }
+
     /// A mock node: a listener and the `ws://` URL that dials it.
     async fn bind_node() -> (tokio::net::TcpListener, String) {
         let (listener, url) = testutil::bind().await;
@@ -1195,6 +1236,15 @@ mod tests {
                                 Some("rpc_methods") => json!({"methods": []}),
                                 Some("chain_getBlockHash") => {
                                     json!(format!("0x{}", "00".repeat(32)))
+                                }
+                                Some("chainHead_v1_follow") => {
+                                    let refusal = json!({
+                                        "jsonrpc": "2.0",
+                                        "id": request["id"],
+                                        "error": {"code": -32601, "message": "Method not found"},
+                                    });
+                                    testutil::send_json(&mut ws, &refusal).await;
+                                    continue;
                                 }
                                 _ => continue,
                             };

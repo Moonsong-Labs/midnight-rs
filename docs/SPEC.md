@@ -16,7 +16,6 @@ midnight-core                    meta-crate; re-exports the public API
   │     ├── maintenance.rs       verifier-key rotation, authority replacement
   │     ├── state.rs             state fetch (node RPC) + deserialization
   │     ├── zk_config.rs         ZkConfigProvider: where prover/verifier keys come from
-  │     ├── offer.rs             ShieldedOffer: coins and payments a deploy carries
   │     ├── indexer_events.rs    Contract::latest_events, LatestEvents, BlockEvents, FromBlock,
   │     │                        ContractEvent: the events of a contract up to the indexer's
   │     │                        latest block; Contract::indexer_events_at: its events in one block
@@ -172,7 +171,7 @@ A transfer request made `without_fee` gives a fee-less `TxEnvelope`, and a gener
 
 `PendingReservations` records the spends of builds that the chain has not yet confirmed. Every funding reserves its dust spends, unshielded UTXOs and shielded nullifiers before the proof, under the same hold of the wallet that selected them. Thus a second build in this process cannot pick the same input. A reservation reaches `pending.json` only when `sign_transaction` marks it proven, so a process that stops during the proof leaves the next process no reservation for those inputs. The set sits in a book behind a std mutex, apart from the wallet's state lock, and the `Reservation` that a funding makes holds the book weakly, so a drop of an unsent stage hands the inputs back with no async runtime.
 
-A `transfer_*` build fills a transfer, which the wallet selects and assembles. A deploy with no shielded offer and a maintenance update fill an assembled transaction, whose fee the wallet pays in its intent. A sponsor fills a sealed transaction with `Cover::Fee`, and the wallet pays only its fee. A call, or a deploy with a shielded offer, proves first. It then fills a sealed transaction with `Cover::Shortfalls`, and the wallet covers its shielded deficits, its unshielded deficits at the guaranteed segment and its fee in a part of its own, in one reservation.
+A `transfer_*` build fills a transfer, which the wallet selects and assembles. A deploy and a maintenance update fill an assembled transaction, whose fee the wallet pays in its intent. A sponsor fills a sealed transaction with `Cover::Fee`, and the wallet pays only its fee. A call proves first. It then fills a sealed transaction with `Cover::Shortfalls`, and the wallet covers its shielded deficits, its unshielded deficits at the guaranteed segment and its fee in a part of its own, in one reservation.
 
 A call that receives an unshielded token with `receiveUnshielded` in its guaranteed transcript lacks the token at the guaranteed segment. The part pays it from the wallet's UTXOs in the guaranteed unshielded offer of its own intent, which the ledger counts at that segment. A call that receives an unshielded token in its fallible transcript, such as after a `kernel.checkpoint()`, lacks it at the segment of the call's intent, and only that intent can carry the offer that pays it. So the wallet refuses that call with `WalletError::Transfer`.
 
@@ -239,27 +238,18 @@ refuse a private state that is not empty when no store is attached (Construction
 populate_verifier_keys(state, zk_config)      // load *.verifier files into state.operations,
                                               // on a blocking thread
   ↓
-deploy_funded(provider, state, shielded_offer, ttl)
+deploy_funded(provider, state, ttl)
   ├─ ContractState::new(data, ..)             // charged keys of the data, which the ledger rechecks
   ├─ provider.transaction_info().await        // hidden: node queries for the network,
   │                                           // get_ledger_parameters and the best block's time,
   │                                           // which the TTL counts from; the provider's prover
   ├─ build deploy intent
-  └─ provider.fill(TransactionRequest::contract(part)).await   → DeployResult { address, transaction: TxEnvelope }
-      ├─ no offer: ContractPart::Assembled
-      │   ├─ fund_transaction: resync, then one write lock adds the funding view,
-      │   │  balances the fee with mock proofs (speculative_spend loop) and
-      │   │  reserves what it drew
-      │   ├─ prove the balanced tx once, for real, with the wallet free
-      │   └─ sign_transaction: the reservation reaches pending.json
-      └─ an offer: ContractPart::Covered { pins: the offer's coins, .. }
-          ├─ guaranteed offer: the payments
-          ├─ the fill proves the deploy with no fee
-          ├─ a sealed fill with Cover::Shortfalls: fund_transaction spends the coins,
-          │  selects more for what they leave (InsufficientShielded when the wallet
-          │  holds too little), adds the change and the Dust fee in a part of its own,
-          │  and reserves it
-          └─ the part proves on its own and merges in, and sign_transaction keeps its reservation
+  └─ provider.fill(TransactionRequest::contract(ContractPart::Assembled(..))).await   → DeployResult { address, transaction: TxEnvelope }
+      ├─ fund_transaction: resync, then one write lock adds the funding view,
+      │  balances the fee with mock proofs (speculative_spend loop) and
+      │  reserves what it drew
+      ├─ prove the balanced tx once, for real, with the wallet free
+      └─ sign_transaction: the reservation reaches pending.json
   ↓
 provider.prepare(transaction).await           → PreparedTx (holds the reservation, knows the extrinsic hash)
   ↓
@@ -436,10 +426,10 @@ TransactionRequest::transfer(payments)                           // Payment::Shi
 
   ↓ provider.send_transaction(request).await? (or provider.fill(request).await? to stop before the send)
 
-build::fill(request, chain_context, prover)   // refuse a transfer with no payment, without_fee on
-                                     // register_dust and sponsor, and a TTL on sponsor; then node
-                                     // queries for the network, the ledger parameters and the
-                                     // best block's time
+build::fill(request, chain_context, prover)   // refuse a transfer with no payment, an amount of 0,
+                                     // without_fee on register_dust and sponsor, and a TTL on
+                                     // sponsor; then node queries for the network, the ledger
+                                     // parameters and the best block's time
   ↓
 MidnightWallet::fund_transaction(chain, filled)   // the wallet's sync, then one hold of the wallet
   funding (the funding view, with the wallet's Dust time; evicts expired pending)

@@ -180,8 +180,8 @@ impl<W: MidnightWallet> MidnightProvider<W> {
 /// - A random segment from 2 to below `0xFEED`: the intent of a contract
 ///   call, with its fallible Zswap offer.
 /// - The first free segment from `0xFEED` up: the part that a wallet adds to
-///   a call or to a deploy with a shielded offer (the fee and the UTXOs that
-///   the wallet spends), and the fee intent of a sponsor.
+///   a call (the fee and the UTXOs that the wallet spends), and the fee
+///   intent of a sponsor.
 ///
 /// So at most one input may carry an intent at segment 1, and at most one
 /// may carry a part that its wallet added at `0xFEED`. Two calls draw the

@@ -71,9 +71,14 @@ struct ExportEntry {
 /// They do not touch the store of another wallet under the same base.
 ///
 /// Every change to a journal, `forget` and `forget_all` included, holds an
-/// exclusive lock on `<root>/journal.lock`. So stores on one root, in one
-/// process or in several, never interleave their changes. A call that waits
-/// for the lock of another store blocks its thread.
+/// exclusive lock on `<root>/journal.lock`, and so does the read of an
+/// export. So stores on one root, in one process or in several, never
+/// interleave their changes, and an export never reads a journal in the
+/// middle of a change. A call that waits for the lock of another store blocks
+/// its thread. A call that takes the lock creates the root and the lock file
+/// when they do not exist. It opens the lock file for writing, so an export
+/// fails where the caller cannot write that file, for example on a read-only
+/// filesystem.
 ///
 /// Clones of one store share a mutex, which each change takes before the
 /// file lock. So a call that waits for a change of a clone does not block
@@ -424,12 +429,20 @@ impl PrivateStateProvider for FsPrivateStateProvider {
             .await
     }
 
+    /// Errors with [`PrivateStateError::InvalidFormat`] when a journal is
+    /// malformed (more than one head, a cycle, or a missing parent), because
+    /// an import refuses such a journal. Errors with [`PrivateStateError::Io`]
+    /// when the caller cannot write `<root>/journal.lock`, for example on a
+    /// read-only filesystem. The journal lock covers the read of the journals,
+    /// not the encryption.
     async fn export_private_states(
         &self,
         opts: &ExportOptions,
     ) -> Result<EncryptedExport, PrivateStateError> {
         opts.check_password()?;
-        let entries = collect_export_entries(self)?;
+        let entries = self
+            .with_journal_lock(|| collect_export_entries(self))
+            .await?;
         let export = crypto::seal(FORMAT_STATES, opts, &entries)?;
         debug!(count = entries.len(), "exported snapshot journal");
         Ok(export)
@@ -670,7 +683,9 @@ fn cascade_drop(
 
 /// Walk the per-address journal directories, collecting every snapshot
 /// alongside the address it belongs to. The address is recovered from the
-/// `address.txt` marker each per-address dir holds.
+/// `address.txt` marker each per-address dir holds. Errors with
+/// [`PrivateStateError::InvalidFormat`] for a journal that [`find_leaf`]
+/// refuses.
 fn collect_export_entries(
     provider: &FsPrivateStateProvider,
 ) -> Result<Vec<ExportEntry>, PrivateStateError> {
@@ -699,12 +714,14 @@ fn collect_export_entries(
                 expected.display(),
             )));
         }
-        for (_, snap) in read_json_dir::<Snapshot>(&dir)? {
-            out.push(ExportEntry {
-                address: address.clone(),
-                snapshot: snap,
-            });
-        }
+        let snapshots: Vec<Snapshot> = read_json_dir(&dir)?.into_iter().map(|(_, s)| s).collect();
+        find_leaf(snapshots.clone()).map_err(|e| {
+            PrivateStateError::InvalidFormat(format!("cannot export the journal at {address}: {e}"))
+        })?;
+        out.extend(snapshots.into_iter().map(|snapshot| ExportEntry {
+            address: address.clone(),
+            snapshot,
+        }));
     }
     Ok(out)
 }
@@ -1314,6 +1331,55 @@ mod tests {
         forget.join().unwrap().unwrap();
         forget_all.join().unwrap().unwrap();
         assert!(p.head("0200aa").await.unwrap().is_none());
+    }
+
+    /// An export that reads during a `mark_failed` of another store can see a
+    /// child without its parent, a journal that no import restores.
+    #[tokio::test]
+    async fn an_export_waits_for_the_journal_lock() {
+        let (dir, p) = provider();
+        p.append_pending("0200aa", ext(1), None, b"s1")
+            .await
+            .unwrap();
+        let held = open_lock_file(&dir.path().join(JOURNAL_LOCK)).unwrap();
+        held.lock().unwrap();
+
+        let export = {
+            let p = FsPrivateStateProvider::new(dir.path());
+            let rt = tokio::runtime::Handle::current();
+            std::thread::spawn(move || {
+                rt.block_on(p.export_private_states(&ExportOptions::new(PW)))
+            })
+        };
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        write_raw(&p, "0200aa", &pending(2, Some(1), b"s2"));
+        drop(held);
+
+        let entries = entries_of(&export.join().unwrap().unwrap());
+        assert_eq!(
+            entries.len(),
+            2,
+            "the export read the journal while another store held the lock"
+        );
+    }
+
+    /// An import refuses a branched journal, so an export that seals one
+    /// gives a backup that fails only at the restore.
+    #[tokio::test]
+    async fn an_export_refuses_a_journal_that_an_import_refuses() {
+        let (_dir, p) = provider();
+        for (hash, parent) in [(1, None), (2, Some(1)), (3, Some(1))] {
+            write_raw(&p, "0200aa", &pending(hash, parent, b"x"));
+        }
+        let err = p
+            .export_private_states(&ExportOptions::new(PW))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, PrivateStateError::InvalidFormat(ref m)
+                if m.contains("0200aa") && m.contains("branching")),
+            "expected InvalidFormat naming 0200aa, got {err:?}"
+        );
     }
 
     #[cfg(unix)]
