@@ -124,13 +124,17 @@ async fn main() -> anyhow::Result<()> {
 
     if env::var("REGISTER_DUST").is_ok() {
         println!("\n--- Dust Registration ---");
-        println!("Building + submitting dust registration transaction...");
-        let pending = provider
-            .send_transaction(TransactionRequest::register_dust())
-            .await?;
-        println!("Submitted! Tx hash: {:x}", pending.extrinsic_hash());
-        pending.get_receipt().await?;
-        println!("Finalized and applied.");
+        if balance.dust.unregistered_night_utxos > 0 {
+            println!("Building + submitting dust registration transaction...");
+            let pending = provider
+                .send_transaction(TransactionRequest::register_dust())
+                .await?;
+            println!("Submitted! Tx hash: {:x}", pending.extrinsic_hash());
+            pending.get_receipt().await?;
+            println!("Finalized and applied.");
+        } else {
+            println!("Skipped: the wallet holds no unregistered tNIGHT UTXO.");
+        }
     }
 
     if let Ok(amount_str) = env::var("TRANSFER_AMOUNT") {
