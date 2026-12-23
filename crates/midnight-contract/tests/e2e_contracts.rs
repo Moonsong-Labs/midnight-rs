@@ -211,6 +211,9 @@ fn every_election_circuit_runs_without_an_interpreter_error() {
 /// again under the ECDSA key. Each update is prepared, signed with the current
 /// committee key, and submitted. No key is stored by the SDK.
 ///
+/// After the first batch applies, a second update prepared at the batch's
+/// counter must fail its send with the prepare-again refusal.
+///
 /// One deploy serves every update. Two deploys from the dev seed race: a build
 /// only avoids inputs its own wallet reserved, `into_contract` returns at the
 /// best block rather than at finalization, and a second wallet syncing before
@@ -220,7 +223,9 @@ fn every_election_circuit_runs_without_an_interpreter_error() {
 /// Requires a devnet + indexer (MIDNIGHT_NODE_URL, MIDNIGHT_INDEXER_URL).
 #[tokio::test]
 async fn governance_applies_updates_under_each_kind_of_committee() {
-    use midnight_contract::{Contract, ContractMaintenanceSigningKey, ecdsa, schnorr};
+    use midnight_contract::{
+        Contract, ContractError, ContractMaintenanceSigningKey, ecdsa, schnorr,
+    };
     use midnight_onchain_runtime::state::EntryPointBuf;
 
     let Some((node_url, indexer_url)) = common::devnet_urls() else {
@@ -260,6 +265,14 @@ async fn governance_applies_updates_under_each_kind_of_committee() {
     assert_eq!(on_chain.threshold, 1);
     assert_eq!(on_chain.counter, 0);
 
+    let stale = contract
+        .maintenance()
+        .remove_verifier_key("increment")
+        .prepare()
+        .await
+        .expect("prepare a second update at counter 0")
+        .sign(0, &authority);
+
     // Batch maintenance: `with_zk_config` loaded the `increment` verifier key at
     // deploy, so it is defined. Rotate it, remove + insert in one signed update.
     let batch = contract
@@ -290,6 +303,15 @@ async fn governance_applies_updates_under_each_kind_of_committee() {
         "one maintenance update applied → counter 1"
     );
     eprintln!("governance: verifier key rotated in one batched tx ✓");
+
+    match stale.send().await {
+        Err(ContractError::Maintenance(message)) => {
+            assert!(message.contains("prepare the update again"), "{message}");
+        }
+        Err(other) => panic!("expected the stale counter refusal, got {other}"),
+        Ok(_) => panic!("the send took an update whose counter the batch used"),
+    }
+    eprintln!("governance: an update with a stale counter refused before the build ✓");
 
     // Rotate the committee itself, to an ECDSA key. The original key is still
     // the authority, so it signs this one too.

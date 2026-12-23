@@ -1241,12 +1241,24 @@ impl<P> Contract<P> {
     /// # Ok(())
     /// # }
     /// ```
+    ///
+    /// # Errors
+    ///
+    /// - [`ContractError::InvalidContractAddress`] when the handle's contract
+    ///   address does not parse. This check comes before any query to the
+    ///   node.
+    /// - [`ContractError::NotFound`] when the node has no contract at the
+    ///   address.
+    /// - [`ContractError::StateFetch`] when the node's contract state does not
+    ///   decode.
+    /// - [`ContractError::Provider`] when the state query fails.
     pub async fn maintenance_authority(
         &self,
     ) -> Result<midnight_typed_state::ContractMaintenanceAuthority, ContractError>
     where
         P: AsMidnightProvider,
     {
+        crate::address::parse_contract_address(&self.address)?;
         Ok(self.fetch_state().await?.maintenance_authority)
     }
 
