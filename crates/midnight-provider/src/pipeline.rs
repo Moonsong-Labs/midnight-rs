@@ -10,7 +10,7 @@ use midnight_helpers::{
     make_block_context,
 };
 use midnight_types::build;
-use midnight_types::{FilledTx, MidnightWallet, TransactionRequest, TxEnvelope, WalletError};
+use midnight_types::{FilledTx, MidnightWallet, TransactionRequest, TxEnvelope};
 
 use crate::provider::fee_less_refusal;
 use crate::{MidnightProvider, NodeApi, PendingTx, ProviderError};
@@ -47,10 +47,9 @@ impl<W: Send + Sync> MidnightProvider<W> {
     pub async fn transaction_info(
         &self,
     ) -> Result<StandardTransactionInfo<DefaultDB, BuildContext>, ProviderError> {
-        let prover = self.prover.proof_provider().map_err(WalletError::Proving)?;
         Ok(StandardTransactionInfo::new_from_context(
             self.chain_context().await?,
-            prover,
+            self.prover.proof_provider(),
             None,
         ))
     }
@@ -137,8 +136,8 @@ impl<W: MidnightWallet> MidnightProvider<W> {
 
     async fn fill_inner(&self, request: TransactionRequest) -> Result<TxEnvelope, ProviderError> {
         let pays_fee = build::pays_fee(&request);
-        let prover = self.prover.proof_provider().map_err(WalletError::Proving)?;
-        let filled = build::fill(request, self.chain_context(), prover).await?;
+        let filled =
+            build::fill(request, self.chain_context(), self.prover.proof_provider()).await?;
         let tx = self.fund_prove_sign(filled).await?;
         Ok(if pays_fee { tx } else { build::fee_less(tx) })
     }
