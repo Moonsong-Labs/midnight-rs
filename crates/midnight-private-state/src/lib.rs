@@ -23,10 +23,6 @@ use serde::{Deserialize, Serialize};
 
 pub use fs::FsPrivateStateProvider;
 
-/// Maximum number of snapshots a single export may contain. A guard against
-/// memory-exhaustion on import.
-pub(crate) const MAX_EXPORT_ENTRIES: usize = 10_000;
-
 /// Minimum length of an export password, in characters.
 const MIN_PASSWORD_LEN: usize = 16;
 
@@ -43,9 +39,6 @@ pub enum PrivateStateError {
 
     #[error("export password must be at least {MIN_PASSWORD_LEN} characters")]
     PasswordTooShort,
-
-    #[error("export exceeds the maximum of {MAX_EXPORT_ENTRIES} entries")]
-    TooManyEntries,
 
     #[error("encryption failed: {0}")]
     Encrypt(String),
@@ -114,7 +107,7 @@ pub enum SnapshotStatus {
 }
 
 /// One recorded snapshot of a contract's private state.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Snapshot {
     pub status: SnapshotStatus,
@@ -137,6 +130,20 @@ pub struct Snapshot {
     /// next call.
     #[serde(with = "base64_bytes")]
     pub data: Vec<u8>,
+}
+
+// The private state can hold secret keys, so `Debug` prints only its length.
+impl std::fmt::Debug for Snapshot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Snapshot")
+            .field("status", &self.status)
+            .field("extrinsic_hash", &self.extrinsic_hash)
+            .field("block_hash", &self.block_hash)
+            .field("block_height", &self.block_height)
+            .field("depends_on", &self.depends_on)
+            .field("data_len", &self.data.len())
+            .finish_non_exhaustive()
+    }
 }
 
 mod base64_bytes {
@@ -171,20 +178,13 @@ pub enum ConflictStrategy {
 #[derive(Clone)]
 pub struct ExportOptions {
     password: String,
-    max_entries: usize,
 }
 
 impl ExportOptions {
     pub fn new(password: impl Into<String>) -> Self {
         Self {
             password: password.into(),
-            max_entries: MAX_EXPORT_ENTRIES,
         }
-    }
-
-    pub fn with_max_entries(mut self, max: usize) -> Self {
-        self.max_entries = max.min(MAX_EXPORT_ENTRIES);
-        self
     }
 
     /// Errors with [`PrivateStateError::PasswordTooShort`] when the password
@@ -202,7 +202,6 @@ impl ExportOptions {
 pub struct ImportOptions {
     password: String,
     conflict: ConflictStrategy,
-    max_entries: usize,
 }
 
 impl ImportOptions {
@@ -210,17 +209,11 @@ impl ImportOptions {
         Self {
             password: password.into(),
             conflict: ConflictStrategy::default(),
-            max_entries: MAX_EXPORT_ENTRIES,
         }
     }
 
     pub fn with_conflict(mut self, strategy: ConflictStrategy) -> Self {
         self.conflict = strategy;
-        self
-    }
-
-    pub fn with_max_entries(mut self, max: usize) -> Self {
-        self.max_entries = max.min(MAX_EXPORT_ENTRIES);
         self
     }
 }
@@ -230,7 +223,6 @@ impl std::fmt::Debug for ExportOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ExportOptions")
             .field("password", &"<redacted>")
-            .field("max_entries", &self.max_entries)
             .finish()
     }
 }
@@ -240,7 +232,6 @@ impl std::fmt::Debug for ImportOptions {
         f.debug_struct("ImportOptions")
             .field("password", &"<redacted>")
             .field("conflict", &self.conflict)
-            .field("max_entries", &self.max_entries)
             .finish()
     }
 }
@@ -413,5 +404,22 @@ mod tests {
         for debug in [export, import] {
             assert!(!debug.contains(PASSWORD), "{debug}");
         }
+    }
+
+    /// `snapshots` returns every private state of a journal, and a `{:?}` of
+    /// it reaches logs and panic messages.
+    #[test]
+    fn the_debug_of_a_snapshot_hides_the_private_state() {
+        let data = vec![0xde, 0xad, 0xbe, 0xef];
+        let snapshot = Snapshot {
+            status: SnapshotStatus::Pending,
+            extrinsic_hash: "01".repeat(32),
+            block_hash: None,
+            block_height: None,
+            depends_on: None,
+            data: data.clone(),
+        };
+        let debug = format!("{snapshot:?}");
+        assert!(!debug.contains(&format!("{data:?}")), "{debug}");
     }
 }
