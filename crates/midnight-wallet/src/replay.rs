@@ -124,15 +124,14 @@ fn last_applied_before(start_id: i64) -> i64 {
 //
 // The indexer client bounds transport liveness (connect/handshake timeout,
 // keepalive ping, idle timeout — see `midnight_indexer_client::subscription`)
-// and surfaces connection failures as retryable errors. The replay loops own
-// the recovery: on a retryable failure they re-subscribe from the event after
-// the last one they read, with bounded exponential backoff. The retry counter
-// resets only on progress: a new event, or (in the unshielded loop) any
-// progress update, which signals server liveness. So the bound applies to
-// *consecutive failures without progress*, not the whole (potentially
-// hours-long) initial sync. Deduped re-deliveries of events already read do
-// not reset it: a non-compliant server that re-delivers one duplicate per
-// reconnect and then drops cannot defeat the bound.
+// and surfaces connection failures and the indexer's own server errors as
+// retryable errors. The replay loops own the recovery: on a retryable failure
+// they re-subscribe from the event after the last one they read, with bounded
+// exponential backoff. Only a new event resets the retry counter. So the bound
+// applies to *consecutive failures without a new event*, not the whole
+// (potentially hours-long) initial sync. A deduped re-delivery does not reset
+// it, and neither does a progress update: the indexer sends one at the start
+// of each connection, also when each of its transaction queries fails.
 // ---------------------------------------------------------------------------
 
 /// Maximum consecutive retryable failures before a replay loop gives up.
@@ -720,10 +719,6 @@ pub(crate) async fn replay_unshielded_events(
                             }
                         }
                         UnshieldedTxPayload::UnshieldedTransactionsProgress(prog) => {
-                            // Any progress update is genuine server liveness
-                            // (even a re-send of an unchanged target), so it
-                            // also resets the reconnect bound.
-                            retries = 0;
                             let target = prog.highest_transaction_id;
                             debug!(target, last_seen_tx_id, "unshielded progress update");
                             if target == 0 || last_seen_tx_id >= target {
@@ -1366,6 +1361,49 @@ mod tests {
                 connections.load(Ordering::SeqCst),
                 1 + RECONNECT_MAX_RETRIES as usize,
                 "client must give up after the bounded number of connections"
+            );
+        }
+
+        /// The indexer sends its progress first on each connection, so a
+        /// progress update that resets the bound makes this replay reconnect
+        /// without end.
+        #[tokio::test]
+        async fn an_indexer_that_fails_after_each_progress_update_exhausts_the_bound() {
+            use std::sync::Arc;
+            use std::sync::atomic::{AtomicUsize, Ordering};
+
+            let (listener, url) = bind().await;
+            let connections = Arc::new(AtomicUsize::new(0));
+            let server_connections = Arc::clone(&connections);
+            let server = tokio::spawn(async move {
+                loop {
+                    let (mut ws, sub) = accept_subscriber(&listener).await;
+                    server_connections.fetch_add(1, Ordering::SeqCst);
+                    send_next(&mut ws, &sub, unshielded_progress(3)).await;
+                    let error = json!({"errors": [{"message": "Internal Server Error"}]});
+                    let message = json!({"type": "next", "id": sub["id"], "payload": error});
+                    send_json(&mut ws, &message).await;
+                    while next_json(&mut ws).await.is_some() {}
+                }
+            });
+
+            let sub_client = SubscriptionClient::new(&url);
+            let err = tokio::time::timeout(
+                std::time::Duration::from_secs(15),
+                replay_unshielded_events(&sub_client, "addr", Vec::new(), 0, 0, false, None),
+            )
+            .await
+            .expect("the replay gives up")
+            .expect_err("no connection delivers a transaction");
+            server.abort();
+
+            assert!(
+                matches!(&err, WalletError::Indexer { retryable, .. } if *retryable),
+                "got: {err:?}"
+            );
+            assert_eq!(
+                connections.load(Ordering::SeqCst),
+                1 + RECONNECT_MAX_RETRIES as usize
             );
         }
 

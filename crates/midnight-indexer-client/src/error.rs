@@ -50,21 +50,59 @@ impl IndexerError {
     /// with any HTTP status. An HTTP query is retryable when it failed before
     /// a response arrived. Examples are a DNS, TCP or TLS connect failure,
     /// and a connection that the peer reset or closed. A query that got an
-    /// HTTP 5xx status is retryable too. A gateway in front of the indexer
-    /// can answer 502 or 503 while the indexer restarts.
+    /// HTTP 429 or 5xx status is retryable too. A gateway in front of the
+    /// indexer can answer 429 at its rate limit, or 502 or 503 while the
+    /// indexer restarts.
+    ///
+    /// A GraphQL error is retryable when each of its messages is the
+    /// indexer's `Internal Server Error`. The indexer gives this message for
+    /// each failure on its side, such as a failed database query.
     ///
     /// A query that timed out is not retryable, because it already used the
     /// whole client timeout. A query that got any other status is not
-    /// retryable. Protocol violations, GraphQL errors and deserialization
-    /// failures are not retryable either.
+    /// retryable. Protocol violations, other GraphQL errors and
+    /// deserialization failures are not retryable either.
     pub fn is_retryable(&self) -> bool {
         match self {
             IndexerError::Transport(_) => true,
             IndexerError::Http(e) => {
                 (e.is_request() && !e.is_timeout())
-                    || e.status().is_some_and(|s| s.is_server_error())
+                    || e.status().is_some_and(|s| {
+                        s == reqwest::StatusCode::TOO_MANY_REQUESTS || s.is_server_error()
+                    })
+            }
+            IndexerError::GraphQL(errors) => {
+                !errors.is_empty() && errors.iter().all(|e| e.message == "Internal Server Error")
             }
             _ => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_indexer_server_error_is_a_retryable_graphql_error() {
+        let server_error = "Internal Server Error";
+        let refusal = "block with height 9 not found";
+        for (messages, retryable) in [
+            (vec![server_error], true),
+            (vec![refusal], false),
+            (vec![server_error, refusal], false),
+        ] {
+            let errors = messages
+                .iter()
+                .map(|message| GraphQLError {
+                    message: (*message).into(),
+                })
+                .collect();
+            assert_eq!(
+                IndexerError::GraphQL(errors).is_retryable(),
+                retryable,
+                "{messages:?}"
+            );
         }
     }
 }
