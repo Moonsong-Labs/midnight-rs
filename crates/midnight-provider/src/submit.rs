@@ -315,13 +315,19 @@ pub enum NotApplied {
 ///
 /// # Timeouts and cancellation
 ///
-/// The SDK sets no deadline on the wait, but subxt can end it. On a node that
-/// offers the `chainHead_v1` RPC methods, as the Midnight node does, subxt has
-/// a transaction timeout. The timeout starts at the submit, and it is 240 s by
-/// default. When it passes, subxt ends the watch, and the wait fails with
-/// [`SubmitError::WatchStream`]. subxt checks the timeout only when a block
-/// arrives, so a chain that produces no blocks keeps the wait open. Callers
-/// that need a deadline should wrap the wait in [`tokio::time::timeout`]:
+/// The SDK sets no deadline on the wait. On a node that offers the
+/// `chainHead_v1` RPC methods, as the Midnight node does, the wait reads the
+/// chainHead follow of the connection. The wait keeps each new block pinned
+/// until the transaction is in a finalized block. When the follow stops, the
+/// wait fails with [`SubmitError::WatchStream`], and the transaction can still
+/// land. A node reconnect stops the follow, and so does the chainHead pin
+/// limit of the node (`MAX_PINNED_BLOCKS` and `MAX_PINNED_DURATION` in
+/// `sc-rpc-spec-v2`). The limit counts the blocks that open waits keep pinned.
+/// A stop ends every wait of the provider.
+///
+/// A chain that produces no blocks keeps the wait open. Callers that need a
+/// deadline should wrap the wait in [`tokio::time::timeout`]. The timeout
+/// works only up to the stop of the follow:
 ///
 /// ```rust,no_run
 /// # async fn f(pending: midnight_provider::PendingTx) -> anyhow::Result<()> {
