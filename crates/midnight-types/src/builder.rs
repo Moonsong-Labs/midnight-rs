@@ -1227,8 +1227,8 @@ fn fee_ttl(external: &FinalizedTx, context: &BuildContext) -> Timestamp {
 /// proves and merges in, so the transaction and its proofs stay as they are.
 #[derive(Debug, Clone)]
 pub enum Cover {
-    /// The Dust fee alone, as a sponsor pays it. A deficit of any other token
-    /// is refused.
+    /// The Dust fee alone, as a sponsor pays it. The fill refuses a deficit or
+    /// a surplus of any other token.
     Fee,
     /// Each shielded deficit and each unshielded deficit at the guaranteed
     /// segment, with the change back to the wallet, and the Dust fee when
@@ -1272,7 +1272,8 @@ pub enum Cover {
 ///
 /// # Errors
 ///
-/// [`WalletError::Transfer`] for a deficit that `cover` does not take,
+/// [`WalletError::Transfer`] for a deficit that `cover` does not take, and
+/// for a surplus of a token other than Dust under [`Cover::Fee`],
 /// [`WalletError::DuplicateInput`] when `cover` pins a coin twice,
 /// [`WalletError::InsufficientShielded`] when the coins of the wallet do not
 /// cover a deficit, [`WalletError::InsufficientUnshielded`] when its UTXOs do
@@ -1380,7 +1381,9 @@ type UnshieldedDeficits = BTreeMap<UnshieldedTokenType, u128>;
 /// shielded or unshielded deficit for [`Cover::Fee`], and an unshielded
 /// deficit at a fallible segment. A part of its own cannot cover that one: the
 /// ledger counts a fallible unshielded offer at the segment of its own intent,
-/// and a merge refuses a second intent there.
+/// and a merge refuses a second intent there. [`WalletError::Transfer`] also
+/// for any shielded or unshielded surplus for [`Cover::Fee`], which no output
+/// of the transaction gets.
 fn deficits_to_cover(
     balance: &BTreeMap<(TokenType, u16), i128>,
     cover: &Cover,
@@ -1389,20 +1392,30 @@ fn deficits_to_cover(
     let mut shielded = BTreeMap::new();
     let mut unshielded = BTreeMap::new();
     for (&(token, segment), &value) in balance {
-        if value >= 0 {
-            continue;
-        }
-        let lack = value.unsigned_abs();
         let refused = |reason: &str| {
             let what = match token {
                 TokenType::Shielded(token) => format!("shielded token {}", token.into_sdk()),
                 TokenType::Unshielded(token) => format!("unshielded token {}", token.into_sdk()),
                 TokenType::Dust => "Dust".into(),
             };
+            let imbalance = if value < 0 {
+                format!("lacks {}", value.unsigned_abs())
+            } else {
+                format!("has a surplus of {value}")
+            };
             WalletError::Transfer(format!(
-                "the transaction lacks {lack} of {what} at segment {segment}, and {reason}"
+                "the transaction {imbalance} of {what} at segment {segment}, and {reason}"
             ))
         };
+        if value > 0 && token != TokenType::Dust && matches!(cover, Cover::Fee) {
+            return Err(refused(
+                "a sponsor pays the Dust fee alone, so no output gets the surplus",
+            ));
+        }
+        if value >= 0 {
+            continue;
+        }
+        let lack = value.unsigned_abs();
         match (token, cover) {
             (TokenType::Dust, _) => {}
             (_, Cover::Fee) => return Err(refused("a sponsor pays the Dust fee alone")),
@@ -2509,21 +2522,28 @@ mod tests {
     }
 
     /// A sponsor that took a swap side or a deposit to a contract would pay
-    /// it from its own coins or UTXOs.
+    /// it from its own coins or UTXOs. A sponsor that accepted a token surplus
+    /// would land two swap halves that do not mirror, and no output would get
+    /// the difference.
     #[test]
     fn a_sponsor_pays_the_fee_alone() {
         let fee_only = BTreeMap::from([
             ((TokenType::Dust, 0), -500),
-            ((TokenType::Shielded(token(1)), 0), 10),
+            ((TokenType::Shielded(token(1)), 0), 0),
         ]);
-        assert_eq!(
-            deficits_to_cover(&fee_only, &Cover::Fee).unwrap(),
-            (BTreeMap::new(), BTreeMap::new())
-        );
+        let pays_its_own_fee = BTreeMap::from([((TokenType::Dust, 0), 30)]);
+        for balance in [&fee_only, &pays_its_own_fee] {
+            assert_eq!(
+                deficits_to_cover(balance, &Cover::Fee).unwrap(),
+                (BTreeMap::new(), BTreeMap::new()),
+                "{balance:?}"
+            );
+        }
 
         let swap_side = BTreeMap::from([((TokenType::Shielded(token(1)), 1), -10)]);
         let deposit = BTreeMap::from([((TokenType::Unshielded(unshielded_token(1)), 0), -10)]);
-        for balance in [&swap_side, &deposit] {
+        let surplus = BTreeMap::from([((TokenType::Shielded(token(1)), 0), 10)]);
+        for balance in [&swap_side, &deposit, &surplus] {
             assert!(
                 matches!(
                     deficits_to_cover(balance, &Cover::Fee),
