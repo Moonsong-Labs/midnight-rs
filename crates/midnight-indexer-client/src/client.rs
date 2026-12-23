@@ -40,8 +40,8 @@ impl IndexerClient {
     ///
     /// # Errors
     ///
-    /// [`IndexerError::Config`] when the endpoint URL does not parse or has a
-    /// query or user info, or when the HTTP client cannot be built.
+    /// [`IndexerError::Config`] when the endpoint URL has a query or user
+    /// info, or when the HTTP client cannot be built.
     pub fn new(endpoint: impl Into<IndexerEndpoint>) -> Result<Self, IndexerError> {
         let endpoint = endpoint.into();
         let http_url = endpoint.graphql_url()?;

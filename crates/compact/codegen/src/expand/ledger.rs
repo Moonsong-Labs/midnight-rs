@@ -261,6 +261,7 @@ pub(crate) fn emit_ledger_wrapper(
             /// Uses the `midnight_contractState` node RPC which is available
             /// on all standard devnet nodes.
             pub async fn ledger(&self) -> Result<#struct_name, midnight_contract::ContractError> {
+                midnight_contract::parse_contract_address(self.0.address())?;
                 let provider = self.0.provider().as_midnight_provider();
                 let state = midnight_contract::state::fetch_state(
                     provider,
@@ -467,14 +468,6 @@ fn emit_deploy(
             }
 
             #with_constructor_args
-
-            /// Attach a shielded offer that the deploy transaction carries: the
-            /// deploy spends the offer's coins from the attached wallet and pays
-            /// each of its outputs. See
-            /// [`midnight_contract::DeployBuilder::with_shielded_offer`].
-            pub fn with_shielded_offer(self, offer: midnight_contract::ShieldedOffer) -> Self {
-                Self { inner: self.inner.with_shielded_offer(offer), ..self }
-            }
 
             /// Make the deployed contract governable by setting its maintenance
             /// authority committee (verifying keys) and threshold. See

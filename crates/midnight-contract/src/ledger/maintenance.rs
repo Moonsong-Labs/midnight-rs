@@ -153,13 +153,25 @@ impl midnight_helpers::BuildContractAction<DefaultDB, BuildContext> for AttachMa
     }
 }
 
-/// Run the ledger's own check of the signed `update` (ordering, membership,
-/// signatures, threshold, counter) against `state`, the contract's state, as a
-/// node runs it before it takes the update.
+/// Check the signed `update` against `state`, the contract's state, before
+/// the SDK builds a transaction for it.
+///
+/// First, refuse an update whose counter differs from the contract's. The
+/// ledger compares the two only when it applies the update, after it takes
+/// the fee. Then run the ledger's own check (ordering, membership,
+/// signatures, threshold), as a node runs it before it takes the update.
 pub(crate) fn check(
     update: &MaintenanceUpdate<DefaultDB>,
     state: &ContractState<InMemoryDB>,
 ) -> Result<(), ContractError> {
+    let counter = state.maintenance_authority.counter;
+    if update.counter != counter {
+        return Err(ContractError::Maintenance(format!(
+            "the update has maintenance counter {}, but the contract has {counter}; prepare the \
+             update again and collect new signatures",
+            update.counter
+        )));
+    }
     // The maintenance check reads only the contract's authority, so a ledger
     // that holds just this contract is enough.
     let mut ledger = LedgerState::new("");
@@ -233,6 +245,48 @@ mod tests {
 
         assert!(check(&signed_by(&key), &state).is_ok());
         assert!(check(&signed_by(&outsider), &state).is_err());
+    }
+
+    /// With the same committee, the ledger's own check passes a stale update.
+    /// A new committee, as after a `replace_authority`, fails that check, so
+    /// the counter compare must come first.
+    #[test]
+    fn check_refuses_an_update_whose_counter_differs_from_the_contract() {
+        let key = ecdsa::SigningKey::sample(rand::thread_rng());
+        let member = ContractMaintenanceVerifyingKey::ECDSA(key.verifying_key());
+        let key = ContractMaintenanceSigningKey::ECDSA(key);
+        let successor = ContractMaintenanceVerifyingKey::ECDSA(
+            ecdsa::SigningKey::sample(rand::thread_rng()).verifying_key(),
+        );
+        let state = |committee, counter| {
+            ContractState::new(
+                StateValue::Array(vec![].into()),
+                StorageHashMap::new(),
+                ContractMaintenanceAuthority {
+                    committee,
+                    threshold: 1,
+                    counter,
+                },
+            )
+        };
+        let address = crate::address::parse_contract_address(&"aa".repeat(32)).unwrap();
+        let replace = OpSpec::Replace {
+            committee: vec![member.clone()],
+            threshold: 1,
+        };
+        let update =
+            prepare_update(&state(vec![member.clone()], 0), address, &[replace], 0).unwrap();
+        let signature = key.sign(&mut rand::thread_rng(), &update.data_to_sign());
+        let signed = update.add_signature(0, signature);
+
+        for fresh in [state(vec![member], 1), state(vec![successor], 1)] {
+            match check(&signed, &fresh) {
+                Err(ContractError::Maintenance(message)) => {
+                    assert!(message.contains("prepare the update again"), "{message}");
+                }
+                other => panic!("expected a counter refusal, got {other:?}"),
+            }
+        }
     }
 
     /// A `verifier-key[v6]`, which the ledger keeps in the v2 slot.

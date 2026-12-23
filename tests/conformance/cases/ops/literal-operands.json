@@ -1,0 +1,8 @@
+{
+  "fixture": "ops",
+  "constructor": { "args": [] },
+  "steps": [
+    { "circuit": "literal_max", "args": [] },
+    { "circuit": "bool_bit", "args": [{ "bool": true }] }
+  ]
+}

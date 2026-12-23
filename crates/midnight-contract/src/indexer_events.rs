@@ -6,9 +6,7 @@ use std::time::Duration;
 
 use midnight_helpers::mn_ledger::events::EventDetails;
 use midnight_helpers::{DefaultDB, Event};
-use midnight_indexer_client::{
-    BlockOffset, IndexerClient, IndexerEndpoint, IndexerError, SubscriptionClient,
-};
+use midnight_indexer_client::{BlockOffset, IndexerClient, IndexerError, SubscriptionClient};
 use midnight_provider::TransactionHash;
 use midnight_typed_state::{InMemoryDB, tagged_deserialize};
 use midnight_types::convert::IntoSdk;
@@ -112,19 +110,16 @@ impl<P> Contract<P> {
     ///
     /// - [`ContractError::Indexer`] when the read fails. `retryable` is true
     ///   in these cases:
-    ///   - the WebSocket connection fails, other than a refused upgrade with
-    ///     401 or 403;
+    ///   - the WebSocket connection fails;
     ///   - the connection closes before the indexer completes the read;
     ///   - the indexer sends no row for 60 s;
-    ///   - the indexer answers with its own `Internal Server Error`;
-    ///   - the latest-block query fails before a response, or gets a 429 or
-    ///     5xx status.
+    ///   - the latest-block query fails before a response, or gets a 5xx
+    ///     status.
     ///
     ///   `retryable` is false in these cases:
-    ///   - the indexer URL does not parse, or has a query or user info;
-    ///   - the indexer answers with another GraphQL error, for example a
-    ///     refusal from an indexer with no `contractEvents`;
-    ///   - the indexer refuses the WebSocket upgrade with 401 or 403;
+    ///   - the indexer answers with a GraphQL error, for example a refusal
+    ///     from an indexer with no `contractEvents`, or its own
+    ///     `Internal Server Error`;
     ///   - the latest-block query times out, or gets another status;
     ///   - the indexer's latest height is negative;
     ///   - a row is not a ledger 9 event of this contract in the range.
@@ -168,19 +163,15 @@ impl<P> Contract<P> {
     ///
     /// - [`ContractError::Indexer`] when the read fails. `retryable` is true
     ///   in these cases:
-    ///   - the block query fails before a response, or gets a 429 or 5xx
-    ///     status;
-    ///   - the WebSocket connection fails, other than a refused upgrade with
-    ///     401 or 403;
+    ///   - the block query fails before a response, or gets a 5xx status;
+    ///   - the WebSocket connection fails;
     ///   - the connection closes before the indexer completes the read;
-    ///   - the indexer sends no row for 60 s;
-    ///   - the indexer answers with its own `Internal Server Error`.
+    ///   - the indexer sends no row for 60 s.
     ///
     ///   `retryable` is false in these cases:
-    ///   - the indexer URL does not parse, or has a query or user info;
-    ///   - the indexer answers with another GraphQL error, for example a
-    ///     refusal from an indexer with no `contractEvents`;
-    ///   - the indexer refuses the WebSocket upgrade with 401 or 403;
+    ///   - the indexer answers with a GraphQL error, for example a refusal
+    ///     from an indexer with no `contractEvents`, or its own
+    ///     `Internal Server Error`;
     ///   - the block query times out, or gets another status;
     ///   - the block that the indexer gives has another hash, or a negative
     ///     height;
@@ -202,8 +193,7 @@ async fn read_latest(
     address: &ContractAddress,
     from: FromBlock,
 ) -> Result<LatestEvents, ContractError> {
-    let endpoint = IndexerEndpoint::new(indexer_url);
-    let latest = IndexerClient::new(endpoint.clone())
+    let latest = IndexerClient::new(indexer_url)
         .map_err(indexer_error)?
         .get_block(None)
         .await
@@ -221,7 +211,7 @@ async fn read_latest(
         });
     };
     Ok(LatestEvents {
-        blocks: read_blocks(endpoint, address, range).await?,
+        blocks: read_blocks(indexer_url, address, range).await?,
         next_height,
     })
 }
@@ -231,8 +221,7 @@ async fn read_at(
     address: &ContractAddress,
     block_hash: BlockHash,
 ) -> Result<Option<Vec<ContractEvent>>, ContractError> {
-    let endpoint = IndexerEndpoint::new(indexer_url);
-    let Some(block) = IndexerClient::new(endpoint.clone())
+    let Some(block) = IndexerClient::new(indexer_url)
         .map_err(indexer_error)?
         .get_block(Some(BlockOffset::hash(format!("{block_hash:x}"))))
         .await
@@ -252,7 +241,7 @@ async fn read_at(
             block.height
         ))
     })?;
-    let mut blocks = read_blocks(endpoint, address, height..=height).await?;
+    let mut blocks = read_blocks(indexer_url, address, height..=height).await?;
     match blocks.pop() {
         None => Ok(Some(Vec::new())),
         Some(block) if block.hash == block_hash => Ok(Some(block.events)),
@@ -266,7 +255,7 @@ async fn read_at(
 /// The events of `address` in the blocks of `range`, by height. Every row
 /// must lie in `range`.
 async fn read_blocks(
-    endpoint: IndexerEndpoint,
+    indexer_url: &str,
     address: &ContractAddress,
     range: RangeInclusive<u64>,
 ) -> Result<Vec<BlockEvents>, ContractError> {
@@ -275,7 +264,7 @@ async fn read_blocks(
         "fromBlock": range.start(),
         "toBlock": range.end(),
     });
-    let mut rows = SubscriptionClient::new(endpoint)
+    let mut rows = SubscriptionClient::new(indexer_url)
         .subscribe::<Rows>(CONTRACT_EVENTS, serde_json::json!({ "filter": filter }))
         .await
         .map_err(indexer_error)?;

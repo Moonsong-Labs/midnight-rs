@@ -66,7 +66,6 @@ async-trait = "0.1"
 tokio = "1"
 tokio-util = { version = "0.7", features = ["rt"] }
 tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
-url = "2"
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 futures-util = "0.3"
 # Mirrors subxt 0.50's default feature set (jsonrpsee, native), made explicit

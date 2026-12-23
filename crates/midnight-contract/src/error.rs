@@ -25,17 +25,15 @@ pub enum ContractError {
     /// Match the inner [`ProviderError`] to find the cause. When the proof of a
     /// deploy, a call or a maintenance update fails, the error is
     /// `ProviderError::Wallet(WalletError::Proving(_))`. When the ledger
-    /// refuses the transaction of a call, or of a deploy with a shielded
-    /// offer, the error comes before the proof. It is
-    /// `ProviderError::Wallet(WalletError::Transfer(_))`, and its message
-    /// names the ledger's reason. When a call or the
-    /// shielded offer of a deploy names a shielded coin that another build
-    /// holds, the error is
+    /// refuses the transaction of a call, the error comes before the proof.
+    /// It is `ProviderError::Wallet(WalletError::Transfer(_))`, and its
+    /// message names the ledger's reason. When a call names a shielded coin
+    /// that another build holds, the error is
     /// `ProviderError::Wallet(WalletError::InputsReserved { .. })`. When it
     /// names a shielded coin twice, the error is
     /// `ProviderError::Wallet(WalletError::DuplicateInput { .. })`. When the
-    /// wallet holds too little of a shielded token that a call receives or
-    /// the offer of a deploy pays, the error is
+    /// wallet holds too little of a shielded token that a call receives, the
+    /// error is
     /// `ProviderError::Wallet(WalletError::InsufficientShielded { .. })`. See
     /// [`WalletError`](midnight_types::WalletError) for the other wallet
     /// failures.
@@ -282,8 +280,7 @@ pub enum ContractError {
     Indexer {
         /// True when a retry is likely to clear the failure. Each read lists
         /// the failures of each kind. A read that failed with false can still
-        /// succeed later, for example after an upgrade of an indexer with no
-        /// `contractEvents`.
+        /// succeed later, for example after an internal error of the indexer.
         retryable: bool,
         /// The cause: the indexer client's error, or why the read refused
         /// the indexer's answer.

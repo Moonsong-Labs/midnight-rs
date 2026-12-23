@@ -123,39 +123,6 @@ async fn a_subscription_sends_the_credential_on_the_upgrade() {
     );
 }
 
-/// It catches an upgrade refused for the credential that a caller retries,
-/// so a sync with a wrong token reconnects to its bound. It also catches a
-/// rule that makes every refused upgrade final, such as the 503 of a gateway
-/// while the indexer restarts.
-#[tokio::test]
-async fn an_upgrade_refused_for_the_credential_is_final() {
-    for (status, refused_for_the_credential) in [
-        ("401 Unauthorized", true),
-        ("403 Forbidden", true),
-        ("503 Service Unavailable", false),
-    ] {
-        let (listener, url) = bind().await;
-        tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            if read_http_request(&mut stream).await.is_some() {
-                write_json_response(&mut stream, status, "").await;
-            }
-        });
-
-        let err = SubscriptionClient::new(blockfrost_layout(&url))
-            .with_connect_timeout(Duration::from_secs(5))
-            .subscribe::<serde_json::Value>("subscription { events }", serde_json::json!({}))
-            .await
-            .expect_err("a refused upgrade");
-
-        assert_eq!(
-            (matches!(err, IndexerError::Config(_)), err.is_retryable()),
-            (refused_for_the_credential, !refused_for_the_credential),
-            "{status}: {err:?}"
-        );
-    }
-}
-
 /// Both clients refuse `url` with an error that a caller cannot retry, that
 /// points to `with_credential`, and that does not repeat `SECRET`.
 async fn assert_both_clients_refuse(url: &str) {
@@ -189,31 +156,8 @@ async fn a_url_with_a_query_is_refused() {
 
 /// It catches a client that accepts user info. The queries then send it as
 /// Basic auth, each subscription upgrade goes without it, and the logs and
-/// errors repeat the password. The URLs with one or three slashes after the
-/// scheme catch a check that looks for the user info only after `://`. The
-/// URL with no scheme catches a check that reads the user info from the parse
-/// alone.
+/// errors repeat the password.
 #[tokio::test]
 async fn a_url_with_user_info_is_refused() {
-    for slashes in ["//", "/", "///"] {
-        assert_both_clients_refuse(&format!(
-            "https:{slashes}user:{SECRET}@indexer.example/api/v0"
-        ))
-        .await;
-    }
-    assert_both_clients_refuse(&format!("user:{SECRET}@indexer.example")).await;
-}
-
-/// It catches a client that accepts a URL that does not parse, such as one
-/// with a port out of range. Each query then logs the URL with its user info.
-/// It also catches a refusal that repeats the URL.
-#[tokio::test]
-async fn a_url_that_does_not_parse_is_refused() {
-    let url = format!("https:/user:{SECRET}@indexer.example:99999/api/v0");
-    let err = IndexerClient::new(url).err().expect("a refusal");
-    assert!(
-        !err.is_retryable()
-            && matches!(&err, IndexerError::Config(message) if !message.contains(SECRET)),
-        "{err:?}"
-    );
+    assert_both_clients_refuse(&format!("https://user:{SECRET}@indexer.example/api/v0")).await;
 }

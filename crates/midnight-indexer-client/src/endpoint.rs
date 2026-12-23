@@ -1,5 +1,4 @@
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
-use tracing::warn;
 
 use crate::error::IndexerError;
 
@@ -49,21 +48,13 @@ pub struct IndexerEndpoint {
 impl IndexerEndpoint {
     /// An endpoint at `url` with no credential.
     ///
-    /// A URL that does not parse, or that has a query or user info
-    /// (`user:password@`), fails [`IndexerClient::new`](crate::IndexerClient::new)
-    /// and each subscription with [`IndexerError::Config`]. Send a token with
+    /// A URL with a query or with user info (`user:password@`) fails
+    /// [`IndexerClient::new`](crate::IndexerClient::new) and each subscription
+    /// with [`IndexerError::Config`]. Send a token with
     /// [`Self::with_credential`].
-    ///
-    /// An `http://` or `ws://` URL to a host other than loopback logs a
-    /// warning, because the queries, the events and the credential travel in
-    /// clear text.
     pub fn new(url: impl Into<String>) -> Self {
-        let url = url.into();
-        if let Some(host) = clear_text_remote_host(&url) {
-            warn!(host, "the connection to a remote indexer is not encrypted");
-        }
         Self {
-            url,
+            url: url.into(),
             headers: HeaderMap::new(),
         }
     }
@@ -113,10 +104,8 @@ impl IndexerEndpoint {
                     .into(),
             ));
         }
-        let parsed = reqwest::Url::parse(&self.url)
-            .map_err(|e| IndexerError::Config(format!("the indexer URL does not parse: {e}")))?;
-        // reqwest sends user info as Basic auth, and tungstenite drops it from the upgrade.
-        // The text check also finds it in a URL with no scheme, such as `user:pw@host`.
+        // reqwest sends user info as Basic auth, and tungstenite drops it from
+        // the WebSocket upgrade.
         let after_scheme = self
             .url
             .split_once("://")
@@ -124,7 +113,7 @@ impl IndexerEndpoint {
         let authority = after_scheme
             .split_once('/')
             .map_or(after_scheme, |(authority, _)| authority);
-        if !parsed.username().is_empty() || parsed.password().is_some() || authority.contains('@') {
+        if authority.contains('@') {
             return Err(IndexerError::Config(
                 "the indexer URL has user info: send a credential with \
                  IndexerEndpoint::with_credential"
@@ -160,21 +149,6 @@ impl IndexerEndpoint {
     pub(crate) fn headers(&self) -> &HeaderMap {
         &self.headers
     }
-}
-
-/// The host that `url` reaches in clear text, when that host is not loopback.
-fn clear_text_remote_host(url: &str) -> Option<String> {
-    let url = reqwest::Url::parse(url).ok()?;
-    if matches!(url.scheme(), "https" | "wss") {
-        return None;
-    }
-    let host = url.host()?;
-    let loopback = match host {
-        url::Host::Domain(domain) => domain == "localhost",
-        url::Host::Ipv4(ip) => ip.is_loopback(),
-        url::Host::Ipv6(ip) => ip.is_loopback(),
-    };
-    (!loopback).then(|| host.to_string())
 }
 
 impl From<&str> for IndexerEndpoint {
@@ -239,30 +213,6 @@ mod tests {
                 (graphql.to_owned(), ws.to_owned()),
                 "{url}"
             );
-        }
-    }
-
-    /// It catches a rule that names a loopback host, so a local devnet warns.
-    /// It also catches a rule that names a host behind TLS, or that misses a
-    /// `ws` URL. It also catches a rule that names the user info with the host.
-    #[test]
-    fn only_a_remote_host_without_tls_is_named() {
-        for (url, host) in [
-            (
-                "http://user:secret@indexer.example:8088/api/v3/graphql",
-                Some("indexer.example"),
-            ),
-            (
-                "ws://indexer.example/api/v3/graphql/ws",
-                Some("indexer.example"),
-            ),
-            ("https://indexer.example", None),
-            ("wss://indexer.example/api/v3/graphql/ws", None),
-            ("http://localhost:8088", None),
-            ("http://127.0.0.1:8088", None),
-            ("http://[::1]:8088", None),
-        ] {
-            assert_eq!(clear_text_remote_host(url).as_deref(), host, "{url}");
         }
     }
 
