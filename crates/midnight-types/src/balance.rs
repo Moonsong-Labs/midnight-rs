@@ -11,7 +11,8 @@ use crate::{NIGHT, Nullifier, ShieldedTokenType, UnshieldedTokenType};
 /// A sync or resync sets that time to one second after the last Dust event it
 /// replayed. A resync that replays no new Dust event keeps the time it had.
 /// The chain time replaces a time that is too old for the chain to accept as a
-/// Dust anchor, and a sync that replays no Dust event uses the chain time too.
+/// Dust anchor when a build lands, and a sync that replays no Dust event uses
+/// the chain time too.
 /// So the readings can lag the chain tip by as much as the Dust grace period,
 /// and they leave out the Dust that accrued after that time.
 ///

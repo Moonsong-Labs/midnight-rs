@@ -192,40 +192,6 @@ let contract = owned_counter::Contract::deploy(&provider)
 
 [`docs/private-state.md`](docs/private-state.md#threading-through-a-deploy) covers the private state of a deploy.
 
-## Deploy with a shielded offer
-
-A deploy can carry a shielded offer. A `ShieldedOffer` holds coins from `Wallet::spendable_shielded_coins` and the `ShieldedPayment`s to make from them:
-
-```rust,ignore
-use midnight_core::Contract;
-use midnight_core::contract::{ShieldedOffer, ShieldedPayment, parse_shielded_recipient};
-
-let coin = wallet
-    .spendable_shielded_coins()
-    .await
-    .into_iter()
-    .find(|coin| coin.token_type == token_type && coin.value >= 10)
-    .ok_or_else(|| std::io::Error::other("no coin of the token holds 10"))?;
-let offer = ShieldedOffer {
-    coins: vec![coin],
-    outputs: vec![ShieldedPayment {
-        recipient: parse_shielded_recipient(address, wallet.network())?,
-        token_type,
-        value: 10,
-    }],
-};
-let contract = Contract::deploy(&provider)
-    .with_initial_state(state)
-    .with_zk_config("compiled")
-    .with_shielded_offer(offer)
-    .send()
-    .await?
-    .into_contract()
-    .await?;
-```
-
-`DeployBuilder::with_shielded_offer` says how the deploy spends the coins, returns the change and pays the fee. The deploy builder of a `contract!` binding has the same method.
-
 ## Connecting to an existing contract
 
 `Contract::at` connects to a deployed contract by the address that `contract.address()` returns:

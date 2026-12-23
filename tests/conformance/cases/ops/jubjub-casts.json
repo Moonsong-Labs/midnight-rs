@@ -1,0 +1,10 @@
+{
+  "fixture": "ops",
+  "constructor": { "args": [] },
+  "steps": [
+    { "circuit": "jubjub_casts", "args": [{ "field": "6554484396890773809930967563523245729705921265872317281365359162392183254199" }, { "uint": "18446744073709551615" }, { "bytes": "b72cf7d65e0e97d08210c8cc932068a6003b3401013b6706a9af3365eab47d0e" }] },
+    { "circuit": "jubjub_casts", "args": [{ "field": "0" }, { "uint": "0" }, { "bytes": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff" }] },
+    { "circuit": "jubjub_arg", "args": [{ "field": "6554484396890773809930967563523245729705921265872317281365359162392183254198" }] },
+    { "circuit": "jubjub_arg", "args": [{ "field": "6554484396890773809930967563523245729705921265872317281365359162392183254199" }], "error": "expected value of type JubjubScalar but received" }
+  ]
+}

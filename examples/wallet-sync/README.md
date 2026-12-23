@@ -30,7 +30,9 @@ The example connects to the local devnet. To sync against another network that r
 # Balance only (no transactions submitted)
 cargo run --release -p example-wallet-sync
 
-# + Dust registration of one tNIGHT UTXO
+# + Dust registration of one tNIGHT UTXO.
+# Needs MIDNIGHT_WALLET_SEED of a wallet with unregistered tNIGHT.
+# On the local devnet, the dev seed's tNIGHT already generates Dust, so the example skips the step for it.
 REGISTER_DUST=1 cargo run --release -p example-wallet-sync
 
 # + unshielded self-transfer of N STAR (atomic NIGHT units).

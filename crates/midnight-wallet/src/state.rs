@@ -165,6 +165,15 @@ fn make_dust_checkpoint(
     })
 }
 
+/// The time a build needs from its sync to its block. After the sync that
+/// funds it, a build proves its parts in one round of parallel requests, then
+/// it signs and submits, and the chain includes it. The margin holds the
+/// deadline of one `Prover::remote` request (midnight-provider) for the
+/// proofs, and as much again for the rest. `chain_now` is the time of the
+/// indexer's latest block, so an indexer that lags uses part of that rest.
+const DUST_ANCHOR_MARGIN: midnight_helpers::Duration =
+    midnight_helpers::Duration::from_secs(10 * 60);
+
 /// The `tblock` that a wallet anchors its block context at, after a replay
 /// whose last Dust event carried `last_dust_block_time`.
 ///
@@ -187,11 +196,12 @@ fn make_dust_checkpoint(
 /// time, so a Dust time from a genesis event is too old for it.
 ///
 /// So the anchor is the newest race-safe candidate while the smaller of
-/// `global_ttl` and `dust_grace_period` still covers it:
-/// `last_dust_block_time + 1s`, or `previous` when the replay saw no Dust
-/// event. Otherwise it is `chain_now`. That fallback accepts a small race (a
-/// Dust event indexed between the replay's tip and the latest block query),
-/// but a chain whose time moved past the candidate's window needs it.
+/// `global_ttl` and `dust_grace_period` still covers it for
+/// [`DUST_ANCHOR_MARGIN`] after `chain_now`: `last_dust_block_time + 1s`, or
+/// `previous` when the replay saw no Dust event. Otherwise it is `chain_now`.
+/// That fallback accepts a small race (a Dust event indexed between the
+/// replay's tip and the latest block query), but a candidate whose window ends
+/// before a build can land needs it.
 ///
 /// `previous` is race-safe only when no Dust event changed the wallet's state
 /// after it was taken.
@@ -208,7 +218,7 @@ fn dust_anchor(
         .map(|t| t + midnight_helpers::Duration::from_secs(1))
         .or(previous)
     {
-        Some(t) if t + window >= chain_now => t,
+        Some(t) if t + window >= chain_now + DUST_ANCHOR_MARGIN => t,
         _ => chain_now,
     }
 }
@@ -1661,6 +1671,8 @@ mod tests {
         });
         let now = 100 * HOUR;
         let at = Timestamp::from_secs;
+        let oldest_kept = at(now) - parameters.dust.dust_grace_period + DUST_ANCHOR_MARGIN;
+        let second = midnight_helpers::Duration::from_secs(1);
         let cases = [
             // The last Dust event wins over an older anchor.
             (
@@ -1672,6 +1684,10 @@ mod tests {
             (None, Some(at(now - HOUR)), at(now - HOUR)),
             // Inside `global_ttl` but older than the Dust grace period.
             (Some(at(now - 4 * HOUR)), None, at(now)),
+            // Inside the Dust grace period, but too close to its end to land.
+            (None, Some(oldest_kept - second), at(now)),
+            // Far enough from the end of the Dust grace period.
+            (None, Some(oldest_kept), oldest_kept),
         ];
         for (last_dust, previous, expected) in cases {
             assert_eq!(

@@ -591,7 +591,6 @@ pub struct DeployBuilder<'a, P> {
     initial_private_state: Vec<u8>,
     zk_config: Option<Arc<dyn ZkConfigProvider>>,
     deploy_timeout: Duration,
-    shielded_offer: Option<crate::ShieldedOffer>,
     maintenance_authority: Option<(Vec<ContractMaintenanceVerifyingKey>, u32)>,
     declared_circuits: Option<Vec<String>>,
     declares_witnesses: bool,
@@ -609,7 +608,6 @@ impl<'a, P> DeployBuilder<'a, P> {
             initial_private_state: Vec::new(),
             zk_config: None,
             deploy_timeout: Duration::from_secs(60),
-            shielded_offer: None,
             maintenance_authority: None,
             declared_circuits: None,
             declares_witnesses: false,
@@ -718,36 +716,6 @@ impl<'a, P> DeployBuilder<'a, P> {
         self
     }
 
-    /// Attach a shielded offer that the deploy transaction carries.
-    ///
-    /// The deploy pays each output of the offer from the attached wallet. It
-    /// spends the offer's coins first, and when they hold less of a token
-    /// than the outputs pay, the wallet selects more of its coins of that
-    /// token. What the spent coins of a token hold beyond what the outputs pay
-    /// of it goes back to the wallet as one change output. The inputs and
-    /// outputs ride in the guaranteed Zswap offer of the deploy transaction.
-    ///
-    /// Get the coins from `Wallet::spendable_shielded_coins` in
-    /// `midnight-wallet`. The
-    /// deploy reserves the coins that it spends, so no other build of this
-    /// wallet spends them. The wallet gets them back when the build fails, and
-    /// in the cases after the build that [`Self::send`] names. Each output
-    /// pays the keys of a user, so the offer cannot fund a contract's shielded
-    /// balance.
-    ///
-    /// With an offer, the deploy proves with no fee. The wallet then spends
-    /// the coins, returns the change and pays the Dust fee in a part of its
-    /// own, under one reservation.
-    ///
-    /// When the wallet holds too little of a token that the outputs pay,
-    /// when another build holds one of the coins, or when the offer names a
-    /// coin twice, the deploy fails with the wallet error that
-    /// [`ContractError::Provider`] describes.
-    pub fn with_shielded_offer(mut self, offer: crate::ShieldedOffer) -> Self {
-        self.shielded_offer = Some(offer);
-        self
-    }
-
     /// Make the deployed contract governable by setting its maintenance
     /// authority to `committee` (the verifying keys allowed to authorize
     /// updates) with the given `threshold` (how many must sign).
@@ -789,9 +757,8 @@ where
     ///
     /// Before the submit, the deploy records its private state as a `Pending`
     /// snapshot (see [`with_initial_private_state`](Self::with_initial_private_state)).
-    /// The inputs that its build reserved, the fee Dust and the coins of a
-    /// shielded offer, go back to the wallet when the node never gets the
-    /// deploy, or when a wait reads
+    /// The fee Dust that its build reserved goes back to the wallet when the
+    /// node never gets the deploy, or when a wait reads
     /// [`SubmitError::Invalid`](midnight_provider::SubmitError::Invalid).
     /// [`ContractError::Provider`] carries the error of a fill.
     ///
@@ -853,10 +820,7 @@ where
 
         // Boxed; see the frame-size note on `MidnightProvider::fund_prove_sign`.
         let result = Box::pin(crate::ledger::deploy::deploy_funded(
-            provider,
-            &state,
-            self.shielded_offer.as_ref(),
-            self.ttl,
+            provider, &state, self.ttl,
         ))
         .await?;
         let address = result.address_hex();
