@@ -6,11 +6,12 @@ use midnight_indexer_client::testutil::{bind, read_http_request, write_json_resp
 use midnight_indexer_client::{IndexerClient, IndexerError};
 
 #[tokio::test]
-async fn a_query_is_retryable_after_a_dropped_connection_or_a_server_error() {
+async fn a_query_is_retryable_after_a_dropped_connection_or_a_transient_status() {
     // `None` drops the connection unanswered.
     let cases = [
         (None, true),
         (Some("503 Service Unavailable"), true),
+        (Some("429 Too Many Requests"), true),
         (Some("400 Bad Request"), false),
     ];
     for (status, retryable) in cases {
