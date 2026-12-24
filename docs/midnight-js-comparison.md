@@ -49,11 +49,12 @@ midnight-js names the public endpoints with `networks.preview()`, `networks.prep
 
 ### Remote proving
 
-`Prover::remote(url)` follows the request rules of midnight-js's `httpClientProofProvider`. Each `/check` or `/prove` request has a deadline of 300 s, retries included. The client retries a full queue (429), a 5xx answer or a transport failure up to three times. It waits for the server's `Retry-After`, or for an exponential backoff. It follows no redirect, because the request body holds the witness values. Like midnight-js, it logs a warning for an `http://` URL to a host other than loopback.
+`Prover::remote(url)` follows the request rules of midnight-js's `httpClientProofProvider`. Each `/check` or `/prove` request has a deadline of 300 s, retries included. The client retries a 5xx answer or a transport failure up to three times. It waits for the server's `Retry-After`, or for an exponential backoff. It follows no redirect, because the request body holds the witness values. Like midnight-js, it logs a warning for an `http://` URL to a host other than loopback.
 
 The differences:
 
 - midnight-js retries only 429, 500 and 503. midnight-rs retries every 5xx.
+- midnight-js retries a full queue (429) up to three times. midnight-rs retries it until the deadline, with a backoff of at most 10 s, as the wallet SDK does.
 - midnight-rs keeps at most 10 requests of one `Prover` at its server, the default job queue of a ledger 9 proof server, as the wallet SDK does. midnight-js sets no such limit.
 - midnight-js takes a timeout and request headers, such as an API key. `Prover::remote` takes a URL only.
 - midnight-rs keeps the user name and the password of the URL out of its logs, its errors and its `Debug`. Its `Debug` and its log line for each proof also leave out the query.
