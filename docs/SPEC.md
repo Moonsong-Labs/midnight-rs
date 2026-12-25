@@ -116,7 +116,7 @@ midnight-core                    meta-crate; re-exports the public API
 | `PendingTx` / `TransactionReceipt` | provider | Watch handle over `submit_and_watch`; `get_receipt` waits for finality. It returns the `TransactionReceipt` only when the chain applied the transaction; a landed transaction that did not apply fails with `ProviderError::NotApplied`, and other failures carry a typed `SubmitError`. |
 | `PendingCall<T>` | contract | A submitted circuit call and its decoded result. `get_receipt()` waits with no SDK deadline and settles the private-state snapshot by the verdict. A drop leaves the snapshot `Pending`. |
 | `FeeLessCall` | contract | A circuit call with no Dust fee, from a call builder's `.without_fee()`: the transaction for the payer (`tx`), and the private state after the call's witnesses (`next_private_state`), for the caller to record after the payer's transaction applied. |
-| `NextPrivateState` | contract | A private state that a call computed and the journal does not hold, on `FeeLessCall` and on `ContractError::TransactionFailed`. `record(&receipt)` makes it the confirmed journal head, and refuses it with `JournalConflict` when another call moved the head after the witnesses ran. `as_bytes()` reads it; its `Debug` prints only the address and the length. |
+| `NextPrivateState` | contract | A private state that a call computed and the journal does not hold, on `FeeLessCall`, `ContractError::TransactionFailed` and `ContractError::SnapshotUnsettled`. `record(&receipt)` makes it the confirmed journal head, and refuses it with `JournalConflict` when another call moved the head after the witnesses ran. `as_bytes()` reads it; its `Debug` prints only the address and the length. |
 | `Constructor` | contract | A contract's constructor as an `ir::Circuit`, the declarations it calls and the state it starts from. The generated `Contract::deploy` sets it, and the deploy runs it before any proof. |
 | `PendingDeploy<P>` | contract | Same as `PendingTx` for deploys, plus `into_contract()`. A wait fails with `TransactionFailed` when the deploy did not apply. `into_contract()` waits for the best block itself when no `get_receipt` ran, then reads the contract from the node at the block that applied the deploy. One deadline bounds the wait and the read. `get_receipt` settles the deploy's private-state snapshot as a call's wait does, and the best-block wait of `into_contract` leaves it `Pending`. |
 | `Prover` | provider | Where the provider proves: `Prover::local()` (the default) or `Prover::remote(url)`, an HTTP proof server (`/check` + `/prove`). Set with `with_prover`. `Prover::custom` takes any `midnight_helpers::ProofProvider` behind the `test-util` feature. |
@@ -364,6 +364,7 @@ settle the result of the wait:
   ├─ Ok: confirm the snapshot, if the call recorded one
   └─ NotApplied (PartialSuccess or Failure): mark_failed that snapshot, then TransactionFailed
                                               with the snapshot's state in next_private_state
+  (the store fails → SnapshotUnsettled, with the verdict and the snapshot's state)
   ↓
 CallOutcome<T> → caller
 ```
