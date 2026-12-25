@@ -191,18 +191,11 @@ jobs:
         with:
           prefix-key: midnight-rs
 
-      # Link before the devnet starts: linking competes with the node and
-      # indexer for the runner's memory and disk.
-      - name: Pre-build e2e binaries
-        run: |
-          cargo test --workspace --no-run
-          make build-examples
-
       # --- Start devnet (node, indexer and proof server); waits until each is ready ---
       - name: Start devnet
         run: make dev-up
 
-      # --- Run e2e tests (binaries already built above) ---
+      # --- Run e2e tests ---
       - name: Run e2e tests
         run: make test-e2e
 

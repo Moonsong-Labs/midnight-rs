@@ -57,8 +57,8 @@ INDEXER_URL    := http://127.0.0.1:8088
 INDEXER_GQL    := $(INDEXER_URL)/api/v3/graphql
 PROOF_SERVER_URL := http://127.0.0.1:6300
 
-# The examples that CI builds with `make build-examples` and runs against the
-# devnet with `make examples`, in this order.
+# The examples that CI runs against the devnet with `make examples`, in this
+# order.
 EXAMPLES  := counter private-state contract-maintenance shielded-transfer combine-and-sponsor shielded-swap
 CONTRACTS := call-context counter events owned-counter receive-shielded secret-counter shielded-mint unshielded-payout
 # The fingerprint of contract $$c: its source under the compiler at COMPACT_REV.
@@ -103,7 +103,7 @@ GOLDENS_CKSUM = { echo $(COMPACT_REV); \
 	cat $(sort $(wildcard $(CONFORMANCE_DIR)/fixtures/*/*.compact $(CONFORMANCE_DIR)/cases/*/*.json)) \
 		$(CONFORMANCE_DIR)/ts-driver/driver.mjs $(CONFORMANCE_DIR)/package-lock.json; } | cksum
 
-.PHONY: help fmt fmt-check clippy doc check test build build-examples audit ci \
+.PHONY: help fmt fmt-check clippy doc check test build audit ci \
         dev-up dev-wait proof-server-wait dev-settle dev-down dev-status dev-logs \
         test-e2e test-e2e-node-restart examples e2e run-wallet-sync \
         contracts compile-contracts fixtures goldens conformance check-natives
@@ -120,7 +120,6 @@ help:
 	@echo "    check         cargo check --workspace"
 	@echo "    test          cargo test --workspace"
 	@echo "    build         cargo build --workspace"
-	@echo "    build-examples  cargo build of $(EXAMPLES)"
 	@echo "    audit         cargo audit (fails on vulnerabilities; warnings allowed)"
 	@echo "    ci            fmt-check + clippy + doc + test + audit (the CI gates)"
 	@echo ""
@@ -174,9 +173,6 @@ test: contracts fixtures goldens
 
 build: contracts fixtures
 	$(CARGO) build --workspace
-
-build-examples: contracts
-	$(CARGO) build $(foreach ex,$(EXAMPLES),-p example-$(ex))
 
 # cargo audit checks the lockfile against the RustSec advisory database.
 # Exit code 0 means no vulnerabilities; the "unmaintained" warnings on
