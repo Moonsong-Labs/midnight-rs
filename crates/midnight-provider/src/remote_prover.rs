@@ -33,7 +33,8 @@ pub(crate) enum ProofServerError {
         endpoint: &'static str,
         status: u16,
         /// The wait that the server asks for before a retry, from the
-        /// seconds form of `Retry-After`.
+        /// seconds form of `Retry-After`. `None` for a zero: a full queue has
+        /// no retry limit, so a zero wait would send the preimage in a loop.
         retry_after: Option<Duration>,
         body: String,
     },
@@ -67,7 +68,7 @@ pub(crate) fn http_client() -> reqwest::Client {
 /// while the wait ends before the deadline. It retries a full queue (429) as
 /// often as that allows, and another transient failure at most
 /// [`MAX_RETRIES`] times. The wait is the server's `Retry-After` when it gives
-/// one, and the backoff when it does not. A non-2xx status becomes
+/// one above zero, and the backoff when it does not. A non-2xx status becomes
 /// [`ProofServerError::Http`]. A malformed URL or a transport failure, a
 /// timeout included, passes through as a `reqwest::Error`.
 pub(crate) async fn post(
@@ -93,21 +94,24 @@ pub(crate) async fn post(
             Ok(bytes) => return Ok(bytes),
             Err(err) => err,
         };
-        let (wait, full_queue) = match err.downcast_ref::<ProofServerError>() {
+        let (retry_after, full_queue) = match err.downcast_ref::<ProofServerError>() {
             Some(ProofServerError::Http {
                 status,
                 retry_after,
                 ..
-            }) => (retry_after.unwrap_or(backoff), *status == 429),
-            _ => (backoff, false),
+            }) => (*retry_after, *status == 429),
+            _ => (None, false),
         };
+        let wait = retry_after.unwrap_or(backoff);
         let remaining = deadline.saturating_duration_since(Instant::now());
         if (retries == MAX_RETRIES && !full_queue) || !is_transient(&err) || wait >= remaining {
             return Err(err);
         }
         warn!(endpoint, ?err, retry_in = ?wait, "proof server request failed, retrying");
         tokio::time::sleep(wait).await;
-        backoff = (backoff * 2).min(MAX_BACKOFF);
+        if retry_after.is_none() {
+            backoff = (backoff * 2).min(MAX_BACKOFF);
+        }
         if !full_queue {
             retries += 1;
         }
@@ -135,6 +139,7 @@ async fn send(
             .headers()
             .get(RETRY_AFTER)
             .and_then(|value| value.to_str().ok()?.trim().parse().ok())
+            .filter(|seconds| *seconds > 0)
             .map(Duration::from_secs);
         return Err(ProofServerError::Http {
             endpoint,
@@ -376,29 +381,46 @@ mod tests {
         assert_eq!(bodies.lock().unwrap().len(), 1);
     }
 
-    /// A full job queue answers 429. The deadline ends before the first
-    /// backoff, so only the wait that the server asks for leaves time for the
-    /// retry.
+    /// The deadline leaves time for two waits of the server's 1 s, and not for
+    /// the first two backoffs, which take 3 s.
     #[tokio::test]
     async fn a_full_queue_is_retried_after_the_wait_that_the_server_asks_for() {
+        let full_queue = answer("429 Too Many Requests", "retry-after: 1\r\n", "");
         let (url, bodies) = proof_server(vec![
-            answer("429 Too Many Requests", "retry-after: 0\r\n", ""),
+            full_queue.clone(),
+            full_queue,
             answer("200 OK", "", "proof"),
         ])
         .await;
 
-        let proof = post_preimage(&url, INITIAL_BACKOFF / 2).await.unwrap();
+        let proof = post_preimage(&url, Duration::from_millis(2900))
+            .await
+            .unwrap();
 
         assert_eq!(proof, b"proof");
-        assert_eq!(bodies.lock().unwrap().len(), 2);
+        assert_eq!(bodies.lock().unwrap().len(), 3);
     }
 
-    /// The full answers outnumber the 64 doublings of a backoff of 1 s that
-    /// a `Duration` holds, so a backoff with no cap overflows.
+    /// The deadline ends before the first backoff, so a client that takes the
+    /// zero as a wait sends the preimage again at once.
+    #[tokio::test]
+    async fn a_zero_retry_after_leaves_the_backoff_in_place() {
+        let (url, bodies) = proof_server(vec![answer(
+            "429 Too Many Requests",
+            "retry-after: 0\r\n",
+            "",
+        )])
+        .await;
+
+        post_preimage(&url, INITIAL_BACKOFF / 2).await.unwrap_err();
+
+        assert_eq!(bodies.lock().unwrap().len(), 1);
+    }
+
     #[tokio::test]
     async fn a_full_queue_is_retried_past_the_retry_count_until_it_has_room() {
-        let full_queue = answer("429 Too Many Requests", "retry-after: 0\r\n", "");
-        let mut answers = vec![full_queue; 100];
+        let full_queue = answer("429 Too Many Requests", "retry-after: 1\r\n", "");
+        let mut answers = vec![full_queue; MAX_RETRIES as usize + 1];
         answers.push(answer("200 OK", "", "proof"));
         let (url, _) = proof_server(answers).await;
 
