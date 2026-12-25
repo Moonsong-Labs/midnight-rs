@@ -1899,7 +1899,7 @@ fn exec_ledger_query(
     };
     let res = qc
         .query::<ResultModeGather>(&ops, None, cost_model)
-        .map_err(|e| InterpreterError::LedgerQueryFailed(format!("{e:?}")))?;
+        .map_err(|e| InterpreterError::LedgerQueryFailed(e.to_string()))?;
     let mut reads: Vec<AlignedValue> = Vec::new();
     for event in res.events {
         match event {
