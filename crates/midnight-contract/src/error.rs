@@ -68,8 +68,8 @@ pub enum ContractError {
     /// verdict.
     ///
     /// A failed submit or wait does **not** retract the transaction, so it can
-    /// still land. A deploy gives this error only from its submit. A wait that
-    /// reads that the chain did not apply the transaction gives
+    /// still land. A deploy that lands puts its contract at `address`. A wait
+    /// that reads that the chain did not apply the transaction gives
     /// [`TransactionFailed`](ContractError::TransactionFailed) instead. Match
     /// the [`SubmitError`] kind in `source` to choose the recovery:
     ///
@@ -134,10 +134,13 @@ pub enum ContractError {
     ///
     /// [`VerdictFetch`]: midnight_provider::SubmitError::VerdictFetch
     #[error(
-        "transaction {transaction_hash} (extrinsic {extrinsic_hash:x}) has no verdict.{}",
+        "transaction {transaction_hash} (extrinsic {extrinsic_hash:x}) on contract {address} has \
+         no verdict.{}",
         if *snapshot_written { PENDING_SNAPSHOT_HINT } else { "" }
     )]
     SubmissionWait {
+        /// The address of the contract that the transaction calls or deploys.
+        address: String,
         /// The Midnight transaction hash. See
         /// [`PendingTx::transaction_hash`](midnight_provider::PendingTx::transaction_hash).
         transaction_hash: TransactionHash,
@@ -172,8 +175,10 @@ pub enum ContractError {
         /// The verdict of the chain.
         not_applied: NotApplied,
         /// The private state that the call's witnesses computed, from the
-        /// snapshot that `get_receipt` dropped. `None` for a deploy, and for
-        /// a call that recorded no snapshot.
+        /// snapshot that `get_receipt` dropped. `None` when the call recorded
+        /// no snapshot, and for the best-block wait of
+        /// [`PendingDeploy::into_contract`](crate::PendingDeploy::into_contract),
+        /// which keeps the snapshot.
         ///
         /// The journal head stays at the state before the call. A partial
         /// success can apply the part of the call before a
@@ -182,6 +187,46 @@ pub enum ContractError {
         /// secret. To keep it, [`record`](crate::NextPrivateState::record) it
         /// with the receipt in `not_applied`.
         next_private_state: Option<Box<crate::NextPrivateState>>,
+    },
+
+    /// The chain gave its verdict, and the private-state store did not settle
+    /// the snapshot of the call or the deploy.
+    ///
+    /// Read `verdict` before you send the call again: when it is `Ok`, the chain
+    /// applied the call, and a second send pays for a second call. The return
+    /// value of an applied call is lost, and
+    /// [`Contract::indexer_events_at`](crate::Contract::indexer_events_at) with
+    /// the block hash of the receipt gives its events.
+    ///
+    /// When the store failed, the snapshot stays `Pending`, and the next call on
+    /// the contract starts from it. Correct the store error, then settle the
+    /// snapshot under the extrinsic hash of the receipt: call
+    /// [`confirm`](midnight_provider::PrivateStateProvider::confirm) after an
+    /// `Ok`, or
+    /// [`mark_failed`](midnight_provider::PrivateStateProvider::mark_failed)
+    /// after an `Err`. When `source` is
+    /// [`SnapshotNotFound`](midnight_provider::PrivateStateError::SnapshotNotFound),
+    /// a `mark_failed` of an earlier call already dropped the snapshot, and
+    /// `next_private_state` holds the only copy of the state.
+    #[error(
+        "{}, and the private-state store did not settle its snapshot: {source}",
+        match &**verdict {
+            Ok(applied) => format!(
+                "the chain applied transaction {} in block {}, so do not send it again",
+                applied.transaction_hash,
+                hex::encode(applied.block_hash)
+            ),
+            Err(not_applied) => not_applied.to_string(),
+        }
+    )]
+    SnapshotUnsettled {
+        /// The receipt when the chain applied the transaction, or why it did
+        /// not apply.
+        verdict: Box<Result<TransactionReceipt, NotApplied>>,
+        /// The private state of the snapshot.
+        next_private_state: Box<crate::NextPrivateState>,
+        /// The failure of the store.
+        source: midnight_provider::PrivateStateError,
     },
 
     /// A deploy did not complete before the deploy deadline.
@@ -348,6 +393,7 @@ mod tests {
         let cases = [
             (
                 ContractError::SubmissionWait {
+                    address: "0200aa".into(),
                     transaction_hash,
                     extrinsic_hash,
                     source: SubmitError::Dropped {
