@@ -15,9 +15,9 @@ use crate::StateError;
 /// through `Into<AlignedValue>` / `TryFrom<&ValueSlice>`.
 ///
 /// For a map whose values are ADTs, `V` is what a read of the inner ADT gives:
-/// its `MapAccessor`, `SetAccessor`, `ListAccessor` or `MerkleTreeAccessor`,
-/// or a `u64` for a `Counter`. Then `get` returns that `V` for the ADT that a
-/// key holds.
+/// its `MapAccessor`, `SetAccessor`, `NumberedSetAccessor`, `ListAccessor` or
+/// `MerkleTreeAccessor`, or a `u64` for a `Counter`. Then `get` returns that `V`
+/// for the ADT that a key holds.
 pub struct MapAccessor<'a, K, V> {
     map: Cow<'a, HashMap<AlignedValue, StateValue<InMemoryDB>, InMemoryDB>>,
     _phantom: PhantomData<(K, V)>,
@@ -119,6 +119,21 @@ where
     }
 }
 
+impl<'a, K, T> MapAccessor<'a, K, NumberedSetAccessor<'a, T>>
+where
+    K: Into<AlignedValue>,
+{
+    /// Looks up a key in a map whose values are numbered sets, and wraps the
+    /// numbered set that the key holds.
+    ///
+    /// Returns `None` if the key is not present. Returns `Some(Err(..))` if the
+    /// key holds a value that is not a `NumberedSet`.
+    pub fn get(&self, key: K) -> Option<Result<NumberedSetAccessor<'a, T>, StateError>> {
+        let value = self.map.get(&key.into())?;
+        Some(NumberedSetAccessor::from_state(&value).map(NumberedSetAccessor::into_owned))
+    }
+}
+
 impl<'a, K, T> MapAccessor<'a, K, ListAccessor<'a, T>>
 where
     K: Into<AlignedValue>,
@@ -206,6 +221,56 @@ where
         self.map
             .keys()
             .map(|key_av| T::try_from(&*key_av.value).map_err(StateError::Conversion))
+    }
+}
+
+/// The slot of a `NumberedSet` that holds its counter.
+const NUMBERED_SET_COUNTER: usize = 0;
+/// The slot of a `NumberedSet` that holds its elements and their numbers.
+const NUMBERED_SET_ELEMENTS: usize = 1;
+
+/// Typed accessor for a Midnight contract numbered set field.
+///
+/// A Compact `NumberedSet<T>` is a `StateValue::Array` `[counter, elements]`:
+/// `counter` is a `Cell(u64)`, and `elements` is a `Map` from each element to a
+/// `Cell(u64)` with its number.
+pub struct NumberedSetAccessor<'a, T> {
+    counter: u64,
+    elements: MapAccessor<'a, T, u64>,
+}
+
+impl<'a, T> NumberedSetAccessor<'a, T> {
+    /// Wraps a `NumberedSet` field: a `[counter, elements]` array.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `sv` is not an `Array` of a `Cell(u64)` and a `Map`.
+    pub fn from_state(sv: &'a StateValue<InMemoryDB>) -> Result<Self, StateError> {
+        Ok(Self {
+            counter: crate::nav::cell_as(crate::nav::get_field(sv, NUMBERED_SET_COUNTER)?)?,
+            elements: MapAccessor::from_state(crate::nav::get_field(sv, NUMBERED_SET_ELEMENTS)?)?,
+        })
+    }
+
+    fn into_owned(self) -> NumberedSetAccessor<'static, T> {
+        NumberedSetAccessor {
+            counter: self.counter,
+            elements: MapAccessor {
+                map: Cow::Owned(self.elements.map.into_owned()),
+                _phantom: PhantomData,
+            },
+        }
+    }
+
+    /// Returns the value of the counter: the number that the next inserted
+    /// element receives.
+    pub fn counter(&self) -> u64 {
+        self.counter
+    }
+
+    /// Returns the elements of the set, each with its number.
+    pub fn elements(&self) -> &MapAccessor<'a, T, u64> {
+        &self.elements
     }
 }
 

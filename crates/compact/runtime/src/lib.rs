@@ -15,6 +15,7 @@ mod conversions;
 mod error;
 mod foreign;
 mod result;
+mod serialization;
 mod standard_library;
 mod value;
 mod witness;
@@ -35,6 +36,7 @@ pub use foreign::{
 };
 pub use midnight_onchain_runtime::ops::{LogEventType, VersionedLogItem};
 pub use result::ExecutionResult;
+pub use serialization::{deserialize_raw, serialize_raw};
 pub use standard_library::{
     DecodeEventError, Either, Maybe, MerkleTreePath, MerkleTreePathEntry, Misc,
 };

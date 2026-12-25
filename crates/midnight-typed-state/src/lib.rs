@@ -12,7 +12,9 @@ mod reexports;
 
 mod conversions;
 
-pub use accessors::{ListAccessor, MapAccessor, MerkleTreeAccessor, SetAccessor};
+pub use accessors::{
+    ListAccessor, MapAccessor, MerkleTreeAccessor, NumberedSetAccessor, SetAccessor,
+};
 pub use conversions::{Bytes, Uint, UintOutOfRange, Vector};
 pub use error::StateError;
 pub use nav::{cell_as, cell_value, get_field, get_field_path, variant_name};

@@ -1,0 +1,42 @@
+// Conformance corpus contract: serialize and deserialize, with a part of each
+// type that has a serialized form.
+
+import CompactStandardLibrary;
+
+enum Color { red, green, blue }
+enum Only { one }
+
+struct Record {
+  flag: Boolean;
+  color: Color;
+  // A type with one value takes no byte.
+  only: Only;
+  zero: Uint<0..1>;
+  small: Uint<0..201>;
+  wide: Uint<24>;
+  tag: Bytes<3>;
+  number: Field;
+  scalar: JubjubScalar;
+  base: Secp256k1Base;
+  order: Curve25519Scalar;
+  pairs: Vector<2, [Uint<16>, Boolean]>;
+}
+
+export ledger encoded: Bytes<150>;
+export ledger decoded: Record;
+export ledger scalar: JubjubScalar;
+export ledger base: Secp256k1Base;
+
+export circuit encode(r: Record): [] {
+  encoded = serialize<Record, 150>(disclose(r));
+}
+
+export circuit decode(b: Bytes<150>): [] {
+  decoded = deserialize<Record, 150>(disclose(b));
+}
+
+// An element of a field other than Field reads modulo the order of its field.
+export circuit decode_reduced(s: Bytes<34>, b: Bytes<34>): [] {
+  scalar = deserialize<JubjubScalar, 34>(disclose(s));
+  base = deserialize<Secp256k1Base, 34>(disclose(b));
+}
