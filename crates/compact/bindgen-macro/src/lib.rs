@@ -101,6 +101,14 @@ fn compactc_output_dir(artifact: &Path) -> Option<&Path> {
 /// reported. Use the named-module form (`contract!(Gateway, "...")`) to keep
 /// the generated items in their own module and avoid any overlap.
 ///
+/// # Compact types with the name of a generated item
+///
+/// The structs and the enums of the contract live in the module
+/// `compact_types` of the bindings, which a glob re-exports beside the other
+/// generated items. A generated item takes precedence over a Compact type of
+/// the same name. For example, `Contract` is the handle of the contract, and
+/// a Compact struct `Contract` is `compact_types::Contract`.
+///
 /// # Examples
 ///
 /// ```no_run

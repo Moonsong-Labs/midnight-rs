@@ -1,0 +1,13 @@
+{
+  "steps": [
+    { "circuit": "fill", "args": [{ "uint": "1"}, { "uint": "2"}, { "bytes": "0304"}]},
+    { "circuit": "widen_cell", "args": []},
+    { "circuit": "widen_rows", "args": []},
+    { "circuit": "widen_hash", "args": []},
+    { "circuit": "widen_result", "args": []},
+    { "circuit": "widen_map_row", "args": []},
+    { "circuit": "widen_map_element", "args": []},
+    { "circuit": "widen_map_byte", "args": []},
+    { "circuit": "widen_fold", "args": []}
+  ]
+}

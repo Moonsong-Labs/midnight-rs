@@ -94,6 +94,9 @@ impl<'a> EmitCtxt<'a> {
                 ValueSlice, Vector,
                 cell_as, deserialize_contract_state, get_field_path, hex, serde, serde_json,
             };
+            // Apart from the interpreter's `Value`.
+            #[allow(unused_imports)]
+            use #crate_path::Value as __Value;
         };
 
         quote! {
@@ -318,7 +321,7 @@ mod tests {
             .replace(",)", ")");
 
         assert!(
-            flat.contains("fnswap_peer(&mutself,p:ContractAddress)"),
+            flat.contains("fnswap_peer(&mutself,p:compact_types::ContractAddress)"),
             "the `swap_peer` circuit should take its `p` argument as a `ContractAddress`"
         );
         assert!(
@@ -335,18 +338,13 @@ mod tests {
     fn only_the_coin_key_struct_converts_from_the_sdk_coin_key() {
         let info =
             load_fixture("../../../tests/fixtures/compiled/mint-probe/compiler/analyzed-ir.sexp");
-        let generated = generated_source(&info, "MintProbe");
+        let flat = generated_source(&info, "MintProbe")
+            .split_whitespace()
+            .collect::<String>();
 
-        assert!(generated.contains("pub struct ContractAddress"));
-        assert_eq!(
-            generated
-                .matches("impl From<midnight_contract::CoinPublicKey> for")
-                .count(),
-            1
-        );
-        assert!(
-            generated
-                .contains("impl From<midnight_contract::CoinPublicKey> for ZswapCoinPublicKey")
-        );
+        assert!(flat.contains("pubstructContractAddress"));
+        let conversion = "impl::core::convert::From<midnight_contract::CoinPublicKey>for";
+        assert_eq!(flat.matches(conversion).count(), 1);
+        assert!(flat.contains(&format!("{conversion}compact_types::ZswapCoinPublicKey")));
     }
 }

@@ -79,7 +79,7 @@ pub(crate) fn emit_ledger_wrapper(
             }
 
             /// Create from a hex-encoded contract state string (as the node RPC returns it).
-            pub fn from_hex(hex_state: &str) -> Result<Self, StateError> {
+            pub fn from_hex(hex_state: &str) -> ::core::result::Result<Self, StateError> {
                 let bytes = hex::decode(hex_state).map_err(|e| StateError::HexDecode(e.to_string()))?;
                 Ok(Self::new(deserialize_contract_state(bytes.as_slice())?))
             }
@@ -152,7 +152,7 @@ pub(crate) fn emit_ledger_wrapper(
             /// snapshot. See `midnight_contract::PendingDeploy::get_receipt`.
             pub async fn get_receipt(
                 self,
-            ) -> Result<
+            ) -> ::core::result::Result<
                 (midnight_contract::TransactionReceipt, Self),
                 midnight_contract::ContractError,
             > {
@@ -163,7 +163,7 @@ pub(crate) fn emit_ledger_wrapper(
 
         impl<P> PendingDeploy<P>
         where
-            P: midnight_contract::AsMidnightProvider + Send,
+            P: midnight_contract::AsMidnightProvider + ::core::marker::Send,
         {
             /// Read the deployed contract from the node, at the block that applied the
             /// deploy, and return the typed `Contract<P>`.
@@ -171,7 +171,7 @@ pub(crate) fn emit_ledger_wrapper(
             /// When no `get_receipt` ran, `into_contract` first waits for the
             /// best block itself, under the same deadline as the read. See
             /// `midnight_contract::PendingDeploy::into_contract`.
-            pub async fn into_contract(self) -> Result<Contract<P>, midnight_contract::ContractError> {
+            pub async fn into_contract(self) -> ::core::result::Result<Contract<P>, midnight_contract::ContractError> {
                 self.0.into_contract().await.map(Contract)
             }
         }
@@ -219,7 +219,7 @@ pub(crate) fn emit_ledger_wrapper(
                 Circuits {
                     contract: &self.0,
                     witnesses: midnight_contract::runtime::NoWitnesses,
-                    coin_encryption_keys: Vec::new(),
+                    coin_encryption_keys: ::std::vec::Vec::new(),
                     shielded: ::core::default::Default::default(),
                 }
             }
@@ -231,7 +231,7 @@ pub(crate) fn emit_ledger_wrapper(
                 &self,
                 indexer_url: &str,
                 from: midnight_contract::FromBlock,
-            ) -> Result<midnight_contract::LatestEvents, midnight_contract::ContractError> {
+            ) -> ::core::result::Result<midnight_contract::LatestEvents, midnight_contract::ContractError> {
                 self.0.latest_events(indexer_url, from).await
             }
 
@@ -243,7 +243,7 @@ pub(crate) fn emit_ledger_wrapper(
                 &self,
                 indexer_url: &str,
                 block_hash: midnight_contract::BlockHash,
-            ) -> Result<
+            ) -> ::core::result::Result<
                 ::core::option::Option<::std::vec::Vec<midnight_contract::ContractEvent>>,
                 midnight_contract::ContractError,
             > {
@@ -260,7 +260,7 @@ pub(crate) fn emit_ledger_wrapper(
             /// Returns the sync `Ledger` struct with typed field accessors.
             /// Uses the `midnight_contractState` node RPC which is available
             /// on all standard devnet nodes.
-            pub async fn ledger(&self) -> Result<#struct_name, midnight_contract::ContractError> {
+            pub async fn ledger(&self) -> ::core::result::Result<#struct_name, midnight_contract::ContractError> {
                 midnight_contract::parse_contract_address(self.0.address())?;
                 let provider = self.0.provider().as_midnight_provider();
                 let state = midnight_contract::state::fetch_state(
@@ -282,7 +282,7 @@ pub(crate) fn emit_ledger_wrapper(
             /// counter) from on-chain state.
             pub async fn maintenance_authority(
                 &self,
-            ) -> Result<
+            ) -> ::core::result::Result<
                 midnight_contract::ContractMaintenanceAuthority,
                 midnight_contract::ContractError,
             > {
@@ -290,7 +290,7 @@ pub(crate) fn emit_ledger_wrapper(
             }
         }
 
-        impl<P> From<midnight_contract::Contract<P>> for Contract<P> {
+        impl<P> ::core::convert::From<midnight_contract::Contract<P>> for Contract<P> {
             fn from(inner: midnight_contract::Contract<P>) -> Self {
                 Contract(inner)
             }
@@ -376,7 +376,7 @@ fn emit_deploy(
         .filter(|c| !c.arguments.is_empty())
         .map(|c| {
             let params = typed_params(&c.arguments, generics);
-            let args = args_binding(&c.arguments, generics);
+            let args = args_binding(&c.arguments);
             quote! {
                 /// Set the arguments of the contract's constructor.
                 pub fn with_constructor_args(self #(, #params)*) -> Self {
@@ -463,7 +463,7 @@ fn emit_deploy(
 
         impl<'a, P, Wp> DeployBuilder<'a, P, Wp> {
             /// Deploy `state` as it is, and run no constructor.
-            pub fn with_initial_state(self, state: impl Into<ContractState<InMemoryDB>>) -> Self {
+            pub fn with_initial_state(self, state: impl ::core::convert::Into<ContractState<InMemoryDB>>) -> Self {
                 Self { inner: self.inner.with_initial_state(state), ..self }
             }
 
@@ -474,7 +474,7 @@ fn emit_deploy(
             /// [`midnight_contract::DeployBuilder::with_maintenance_authority`].
             pub fn with_maintenance_authority(
                 self,
-                committee: Vec<midnight_contract::ContractMaintenanceVerifyingKey>,
+                committee: ::std::vec::Vec<midnight_contract::ContractMaintenanceVerifyingKey>,
                 threshold: u32,
             ) -> Self {
                 Self { inner: self.inner.with_maintenance_authority(committee, threshold), ..self }
@@ -494,13 +494,13 @@ fn emit_deploy(
             /// `get_receipt` ran before it, and then the read of the deployed
             /// contract. The SDK sets no deadline on an explicit `get_receipt`. See
             /// `midnight_contract::PendingTx` to bound one with `tokio::time::timeout`.
-            pub fn with_deploy_timeout(self, timeout: std::time::Duration) -> Self {
+            pub fn with_deploy_timeout(self, timeout: ::std::time::Duration) -> Self {
                 Self { inner: self.inner.with_deploy_timeout(timeout), ..self }
             }
 
             /// Keep the deploy transaction valid for `ttl` after the chain time of
             /// the fill. See [`midnight_contract::DeployBuilder::with_ttl`].
-            pub fn with_ttl(self, ttl: std::time::Duration) -> Self {
+            pub fn with_ttl(self, ttl: ::std::time::Duration) -> Self {
                 Self { inner: self.inner.with_ttl(ttl), ..self }
             }
 
@@ -514,13 +514,13 @@ fn emit_deploy(
             /// no `get_receipt` ran, and then reads the deployed contract from
             /// the node.
             /// See `midnight_contract::DeployBuilder::send` for the errors.
-            pub async fn send(self) -> Result<PendingDeploy<P>, midnight_contract::ContractError>
+            pub async fn send(self) -> ::core::result::Result<PendingDeploy<P>, midnight_contract::ContractError>
             where
-                P: midnight_contract::AsMidnightProvider + Send,
+                P: midnight_contract::AsMidnightProvider + ::core::marker::Send,
                 <P as midnight_contract::AsMidnightProvider>::Wallet: midnight_contract::MidnightWallet,
             {
                 // Boxed; see the frame-size note on `MidnightProvider::fund_prove_sign`.
-                Box::pin(async move {
+                ::std::boxed::Box::pin(async move {
                     if let ::core::option::Option::Some(error) = self.error {
                         return Err(error);
                     }
@@ -602,7 +602,7 @@ fn emit_cell_accessor(
         Some(ty) => emit_typed_cell_accessor(method_name, doc, nav, &type_to_tokens(ty, generics)),
         None => quote! {
             #[doc = #doc]
-            pub fn #method_name(&self) -> Result<&StateValue<InMemoryDB>, StateError> {
+            pub fn #method_name(&self) -> ::core::result::Result<&StateValue<InMemoryDB>, StateError> {
                 #nav
             }
         },
@@ -617,7 +617,7 @@ fn emit_typed_cell_accessor(
 ) -> TokenStream {
     quote! {
         #[doc = #doc]
-        pub fn #method_name(&self) -> Result<#ret_type, StateError> {
+        pub fn #method_name(&self) -> ::core::result::Result<#ret_type, StateError> {
             cell_as::<#ret_type>(#nav?)
         }
     }
@@ -631,7 +631,7 @@ fn emit_from_state_accessor(
 ) -> TokenStream {
     quote! {
         #[doc = #doc]
-        pub fn #method_name(&self) -> Result<#accessor, StateError> {
+        pub fn #method_name(&self) -> ::core::result::Result<#accessor, StateError> {
             <#accessor>::from_state(#nav?)
         }
     }
@@ -639,7 +639,10 @@ fn emit_from_state_accessor(
 
 /// The Rust type of a storage type argument, or `Vec<u8>` for an absent one.
 fn storage_arg_tokens(ty: Option<&Type>, generics: &GenericStructs) -> TokenStream {
-    ty.map_or_else(|| quote! { Vec<u8> }, |ty| type_to_tokens(ty, generics))
+    ty.map_or_else(
+        || quote! { ::std::vec::Vec<u8> },
+        |ty| type_to_tokens(ty, generics),
+    )
 }
 
 /// The `V` of the `MapAccessor` of a map whose values have type `ty`: the
@@ -771,7 +774,8 @@ fn emit_initial_state(
                 Some(ty @ (Type::Unsigned(_) | Type::Boolean)) => {
                     let rust_type = type_to_tokens(ty, generics);
                     field_defs.push(quote! { #[doc = #doc] pub #field_name: #rust_type });
-                    field_defaults.push(quote! { #field_name: Default::default() });
+                    field_defaults
+                        .push(quote! { #field_name: ::core::default::Default::default() });
                     quote! { StateValue::from(AlignedValue::from(self.#field_name)) }
                 }
                 Some(ty) => {
@@ -840,7 +844,7 @@ fn emit_initial_state(
                 #(#field_defs),*
             }
 
-            impl Default for #struct_name {
+            impl ::core::default::Default for #struct_name {
                 fn default() -> Self {
                     #model_imports
                     Self {
@@ -871,7 +875,7 @@ fn emit_initial_state(
             }
         }
 
-        impl From<#struct_name> for ContractState<InMemoryDB> {
+        impl ::core::convert::From<#struct_name> for ContractState<InMemoryDB> {
             fn from(state: #struct_name) -> Self {
                 state.build()
             }
@@ -970,9 +974,9 @@ fn emit_circuits_struct(
         let (value_ty, decode) = circuit_decode(circuit, generics);
 
         // `__circuits` is destructured from `self` at the call site below;
-        // `ir`, `program` and `__args` come from the shared `setup`.
+        // `__circuit`, `__program` and `__args` come from the shared `setup`.
         let call_args = quote! {
-            ir, &program, #circuit_name_str, &__args, &__circuits.witnesses, &__circuits.coin_encryption_keys, ::core::mem::take(&mut __circuits.shielded), __ttl
+            __circuit, &__program, #circuit_name_str, &__args, &__circuits.witnesses, &__circuits.coin_encryption_keys, ::core::mem::take(&mut __circuits.shielded), __ttl
         };
 
         // Constructor params / call-struct fields (identical syntax) and the
@@ -985,9 +989,9 @@ fn emit_circuits_struct(
             .collect();
         let params = quote! { #(, #param_list)* };
         let field_idents = quote! { #(, #ident_list)* };
-        let setup = circuit_setup(ledger_name, circuit, generics);
+        let setup = circuit_setup(ledger_name, circuit);
         let open = quote! {
-            let #call_ty { circuits: __circuits, __ttl #field_idents } = self;
+            let #call_ty { __circuits, __ttl #field_idents } = self;
             #setup
         };
 
@@ -997,7 +1001,7 @@ fn emit_circuits_struct(
         constructors.push(quote! {
             #[doc = #doc]
             pub fn #method_name(&mut self #params) -> #call_ty<'_, 'a, P, Wp> {
-                #call_ty { circuits: self, __ttl: ::core::option::Option::None #field_idents }
+                #call_ty { __circuits: self, __ttl: ::core::option::Option::None #field_idents }
             }
         });
 
@@ -1005,8 +1009,8 @@ fn emit_circuits_struct(
             #[doc = #call_doc]
             #[must_use = "does nothing until sent, filled without a fee, or simulated"]
             pub struct #call_ty<'c, 'a, P, Wp = midnight_contract::runtime::NoWitnesses> {
-                circuits: &'c mut Circuits<'a, P, Wp>,
                 // Named apart from the circuit's arguments, which share the struct.
+                __circuits: &'c mut Circuits<'a, P, Wp>,
                 __ttl: ::core::option::Option<::std::time::Duration>
                 #params
             }
@@ -1100,7 +1104,7 @@ fn emit_circuits_struct(
                     ::std::boxed::Box::pin(async move {
                         #open
                         #decode
-                        let __simulated = __circuits.contract.simulate_with(ir, &program, &__args, &__circuits.witnesses).await?;
+                        let __simulated = __circuits.contract.simulate_with(__circuit, &__program, &__args, &__circuits.witnesses).await?;
                         ::core::result::Result::Ok(midnight_contract::Simulated {
                             value: __decode(__simulated.value)?,
                             ledger: #ledger_name::new(__simulated.ledger),
@@ -1161,7 +1165,7 @@ fn emit_circuits_struct(
         pub struct Circuits<'a, P, Wp = midnight_contract::runtime::NoWitnesses> {
             contract: &'a midnight_contract::Contract<P>,
             witnesses: Wp,
-            coin_encryption_keys: Vec<midnight_contract::ShieldedRecipient>,
+            coin_encryption_keys: ::std::vec::Vec<midnight_contract::ShieldedRecipient>,
             shielded: midnight_contract::ShieldedInputs,
         }
 
@@ -1188,7 +1192,7 @@ fn emit_circuits_struct(
             /// the next call on this builder.
             pub fn with_shielded_inputs(
                 mut self,
-                coins: impl IntoIterator<Item = midnight_contract::SpendableShieldedCoin>,
+                coins: impl ::core::iter::IntoIterator<Item = midnight_contract::SpendableShieldedCoin>,
             ) -> Self {
                 self.shielded.coins = coins.into_iter().collect();
                 self
@@ -1209,7 +1213,7 @@ fn emit_circuits_struct(
             /// key. An entry for that key takes priority.
             pub fn with_coin_encryption_keys(
                 mut self,
-                coin_encryption_keys: impl IntoIterator<Item = midnight_contract::ShieldedRecipient>,
+                coin_encryption_keys: impl ::core::iter::IntoIterator<Item = midnight_contract::ShieldedRecipient>,
             ) -> Self {
                 self.coin_encryption_keys = coin_encryption_keys.into_iter().collect();
                 self
@@ -1244,7 +1248,7 @@ pub(crate) fn emit_simulator(
             let method_name = make_ident(&circuit.name);
             let params = typed_params(circuit.arguments(), generics);
             let return_ty = return_type_ident(&circuit.name);
-            let setup = circuit_setup(&ledger_name, circuit, generics);
+            let setup = circuit_setup(&ledger_name, circuit);
             let (_, decode) = circuit_decode(circuit, generics);
             let doc = format!(
                 "Run the `{}` circuit in process.\n\n\
@@ -1264,7 +1268,7 @@ pub(crate) fn emit_simulator(
                 ) -> ::core::result::Result<#return_ty, midnight_contract::ContractError> {
                     #setup
                     #decode
-                    __decode(self.0.run(ir, &program, &__args)?)
+                    __decode(self.0.run(__circuit, &__program, &__args)?)
                 }
             }
         })
@@ -1273,7 +1277,7 @@ pub(crate) fn emit_simulator(
     let run_constructor = info.runnable_constructor().map(|c| {
         let params = typed_params(&c.arguments, generics);
         let program = program_setup(&ledger_name);
-        let args = args_binding(&c.arguments, generics);
+        let args = args_binding(&c.arguments);
         let doc = "Run the contract's constructor in process, as a deploy does.\n\n\
              On success, the simulator keeps the ledger and the private state after the \
              constructor. Unlike a deploy, the simulator refuses no effect.\n\n\
@@ -1290,7 +1294,7 @@ pub(crate) fn emit_simulator(
                 #program
                 #args
                 self.0
-                    .run_constructor(&#ledger_name::__constructor(), &program, &__args)
+                    .run_constructor(&#ledger_name::__constructor(), &__program, &__args)
             }
         }
     });
@@ -1391,23 +1395,19 @@ pub(crate) fn emit_simulator(
 /// The statements that run before generated code executes `circuit`.
 ///
 /// They build the program that the circuit resolves its calls against (typed
-/// constructors, checked by the compiler) as `program`, resolve the circuit in
-/// it as `ir`, and bind the arguments as `__args`. Each argument must be in
+/// constructors, checked by the compiler) as `__program`, resolve the circuit in
+/// it as `__circuit`, and bind the arguments as `__args`. Each argument must be in
 /// scope as a local of its own name.
-pub(super) fn circuit_setup(
-    ledger_name: &Ident,
-    circuit: &Circuit,
-    generics: &GenericStructs,
-) -> TokenStream {
+pub(super) fn circuit_setup(ledger_name: &Ident, circuit: &Circuit) -> TokenStream {
     let circuit_id = circuit.def.name.0.as_str();
     let program = program_setup(ledger_name);
-    let args = args_binding(circuit.arguments(), generics);
+    let args = args_binding(circuit.arguments());
 
     quote! {
         #program
         // The circuit travels once, in `__helpers()`; resolve it there
         // rather than embedding a second copy per call site.
-        let ir = program.circuit(#circuit_id).ok_or_else(|| {
+        let __circuit = __program.circuit(#circuit_id).ok_or_else(|| {
             midnight_contract::ContractError::Serialization(::std::format!(
                 "the embedded program declares no circuit `{}`", #circuit_id
             ))
@@ -1417,16 +1417,16 @@ pub(super) fn circuit_setup(
 }
 
 /// The statements that build the program that a body resolves its calls
-/// against, as `program`.
+/// against, as `__program`.
 fn program_setup(ledger_name: &Ident) -> TokenStream {
     quote! {
-        let helpers = #ledger_name::__helpers();
-        let witnesses = #ledger_name::__witnesses();
-        let natives = #ledger_name::__natives();
-        let program = midnight_contract::interpreter::Program::new(
-            &helpers,
-            &witnesses,
-            &natives,
+        let __helpers = #ledger_name::__helpers();
+        let __witnesses = #ledger_name::__witnesses();
+        let __natives = #ledger_name::__natives();
+        let __program = midnight_contract::interpreter::Program::new(
+            &__helpers,
+            &__witnesses,
+            &__natives,
         );
     }
 }
@@ -1434,7 +1434,7 @@ fn program_setup(ledger_name: &Ident) -> TokenStream {
 /// The statement that binds `arguments` as `__args`, an array of (source
 /// name, value) pairs. Each argument must be in scope as a local of its own
 /// name.
-fn args_binding(arguments: &[crate::ir::Argument], generics: &GenericStructs) -> TokenStream {
+fn args_binding(arguments: &[crate::ir::Argument]) -> TokenStream {
     if arguments.is_empty() {
         return quote! { let __args: [(&str, midnight_contract::runtime::Value); 0] = []; };
     }
@@ -1443,8 +1443,7 @@ fn args_binding(arguments: &[crate::ir::Argument], generics: &GenericStructs) ->
         .map(|arg| {
             let name_str = arg.name.name();
             let name_ident = make_ident(name_str);
-            let conversion =
-                super::circuit_calls::type_to_value_conversion(&name_ident, &arg.ty, generics);
+            let conversion = super::circuit_calls::type_to_value_conversion(&name_ident, &arg.ty);
             quote! { (#name_str, #conversion) }
         })
         .collect();

@@ -61,7 +61,7 @@ pub(crate) fn emit_pure_circuits(
             let fn_name = make_ident(&circuit.name);
             let params = typed_params(circuit.arguments(), generics);
             let return_ty = return_type_ident(&circuit.name);
-            let setup = circuit_setup(&ledger_name, circuit, generics);
+            let setup = circuit_setup(&ledger_name, circuit);
             let (_, decode) = circuit_decode(circuit, generics);
             let doc = format!(
                 "Run the pure circuit `{}` in process.\n\n\
@@ -77,7 +77,7 @@ pub(crate) fn emit_pure_circuits(
                 ) -> ::core::result::Result<#return_ty, midnight_contract::ContractError> {
                     #setup
                     #decode
-                    __decode(midnight_contract::local::run_pure(ir, &program, &__args)?)
+                    __decode(midnight_contract::local::run_pure(__circuit, &__program, &__args)?)
                 }
             }
         })
@@ -110,11 +110,14 @@ fn emit_witnesses(witnesses: &[Witness], generics: &GenericStructs) -> TokenStre
     let trait_methods = witnesses.iter().map(|w| {
         let method = make_ident(w.name.name());
         let params = typed_params(&w.arguments, generics);
+        // An argument of the witness can have the name `ps`.
+        let takes_ps = w.arguments.iter().any(|arg| arg.name.name() == "ps");
+        let ps = format_ident!("{}", if takes_ps { "__ps" } else { "ps" });
         let ret = type_to_tokens(&w.result_type, generics);
         let doc = format!("Witness `{}`.", w.name.name());
         quote! {
             #[doc = #doc]
-            fn #method(&self, ps: &mut Self::PrivateState #(, #params)*)
+            fn #method(&self, #ps: &mut Self::PrivateState #(, #params)*)
                 -> ::core::result::Result<#ret, WitnessError>;
         }
     });
@@ -169,7 +172,7 @@ fn emit_witnesses(witnesses: &[Witness], generics: &GenericStructs) -> TokenStre
             quote! { { #call; midnight_contract::runtime::Value::Void } }
         } else {
             let ret_ty = type_to_tokens(&w.result_type, generics);
-            let conv = type_to_value_conversion(&format_ident!("__r"), &w.result_type, generics);
+            let conv = type_to_value_conversion(&format_ident!("__r"), &w.result_type);
             quote! { { let __r: #ret_ty = #call; #conv } }
         };
 
@@ -212,7 +215,7 @@ fn emit_witnesses(witnesses: &[Witness], generics: &GenericStructs) -> TokenStre
         /// a `HashMap` can encode in another key order with no change of
         /// value, which reads as a change. Prefer an ordered map, such as a
         /// `BTreeMap`.
-        pub trait Witnesses: Send + Sync {
+        pub trait Witnesses: ::core::marker::Send + ::core::marker::Sync {
             /// The contract's off-chain private state. `Default` is used when the
             /// contract has none stored yet. Serialized with `serde_json`. A
             /// witness that leaves a state whose encoding does not decode, such

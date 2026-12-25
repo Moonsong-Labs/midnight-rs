@@ -1,14 +1,14 @@
 use proc_macro2::{Ident, TokenStream};
-use quote::{format_ident, quote};
+use quote::quote;
 
 use crate::types::{FieldIndex, LedgerField};
 
-use super::helpers::Lit;
+use super::helpers::{Lit, make_ident};
 
 /// The name of the constant that holds the state index of the ledger field
 /// `field_name`.
 pub(super) fn field_const_ident(field_name: &str) -> Ident {
-    format_ident!("FIELD_{}", field_name.to_uppercase())
+    make_ident(&format!("FIELD_{}", field_name.to_uppercase()))
 }
 
 pub(crate) fn emit_field_constants(fields: &[LedgerField]) -> TokenStream {
