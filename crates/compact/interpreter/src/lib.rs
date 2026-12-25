@@ -41,6 +41,7 @@ use compact_runtime::{
 /// A body reaches outside itself only through `call`: to another circuit, to
 /// a witness, or to a native (a runtime builtin). These three tables are how
 /// such a name resolves.
+#[derive(Debug, Clone)]
 pub struct Program<'a> {
     /// Every circuit in the artifact, indexed by its full identifier text
     /// (`ir::Ident.0`), which is unique by construction.
@@ -53,20 +54,29 @@ pub struct Program<'a> {
     pub natives: HashMap<&'a str, &'a ir::Native>,
 }
 
+impl<'a> From<&'a ir::AnalyzedIr> for Program<'a> {
+    fn from(ir: &'a ir::AnalyzedIr) -> Self {
+        Self::new(ir.circuits(), ir.witnesses(), ir.natives())
+    }
+}
+
 /// The prefix of a native's `entry`, the module the TypeScript runtime
 /// exports the native from.
 const RUNTIME_MODULE: &str = "__compactRuntime.";
 
 impl<'a> Program<'a> {
     pub fn new(
-        circuits: &'a [ir::Circuit],
-        witnesses: &'a [ir::Witness],
-        natives: &'a [ir::Native],
+        circuits: impl IntoIterator<Item = &'a ir::Circuit>,
+        witnesses: impl IntoIterator<Item = &'a ir::Witness>,
+        natives: impl IntoIterator<Item = &'a ir::Native>,
     ) -> Self {
+        let circuits = circuits.into_iter().map(|c| (c.name.0.as_str(), c));
+        let witnesses = witnesses.into_iter().map(|w| (w.name.name(), w));
+        let natives = natives.into_iter().map(|n| (n.name.0.as_str(), n));
         Self {
-            circuits: circuits.iter().map(|c| (c.name.0.as_str(), c)).collect(),
-            witnesses: witnesses.iter().map(|w| (w.name.name(), w)).collect(),
-            natives: natives.iter().map(|n| (n.name.0.as_str(), n)).collect(),
+            circuits: circuits.collect(),
+            witnesses: witnesses.collect(),
+            natives: natives.collect(),
         }
     }
 

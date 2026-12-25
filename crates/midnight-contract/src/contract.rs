@@ -585,7 +585,7 @@ impl<T: AsMidnightProvider + ?Sized> AsMidnightProvider for Arc<T> {
 pub struct DeployBuilder<'a, P> {
     provider: P,
     initial_state: Option<ContractState<InMemoryDB>>,
-    constructor: Option<Constructor>,
+    constructor: Option<Constructor<'a>>,
     constructor_args: Vec<(&'a str, crate::runtime::Value)>,
     witnesses: Box<dyn crate::runtime::WitnessProvider + 'a>,
     initial_private_state: Vec<u8>,
@@ -653,7 +653,7 @@ impl<'a, P> DeployBuilder<'a, P> {
     /// checks read the wall-clock time. `kernel.self()` fails, because the
     /// contract gets its address from the deploy. The generated
     /// `Contract::deploy` sets the contract's constructor.
-    pub fn with_constructor(mut self, constructor: Constructor) -> Self {
+    pub fn with_constructor(mut self, constructor: Constructor<'a>) -> Self {
         self.constructor = Some(constructor);
         self
     }

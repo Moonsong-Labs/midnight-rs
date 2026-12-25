@@ -8,6 +8,7 @@
 //!
 //! See `docs/ir/circuit-body-ir.md` for how the analyzed IR is produced and consumed.
 
+mod bindings;
 mod built_ins;
 mod compact_types;
 mod conversions;
@@ -19,6 +20,7 @@ mod value;
 mod witness;
 mod zswap;
 
+pub use bindings::{circuit_result, default_cell, witness_argument};
 pub use built_ins::try_builtin_typed;
 pub use compact_types::{
     StructLayout, bytes_aligned_value, default_aligned, default_value, element_atom_range,

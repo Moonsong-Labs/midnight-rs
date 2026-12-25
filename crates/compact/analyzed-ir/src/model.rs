@@ -43,6 +43,43 @@ impl AnalyzedIr {
         let id = &self.exports.iter().find(|(n, _)| n == exported_name)?.1;
         self.circuits().find(|c| &c.name == id)
     }
+    pub fn witnesses(&self) -> impl Iterator<Item = &Witness> {
+        self.elements.iter().filter_map(|e| match e {
+            ProgramElement::Witness(w) => Some(w),
+            _ => None,
+        })
+    }
+    /// The witness that the source declares as `name`.
+    pub fn witness(&self, name: &str) -> Option<&Witness> {
+        self.witnesses().find(|w| w.name.name() == name)
+    }
+    pub fn natives(&self) -> impl Iterator<Item = &Native> {
+        self.elements.iter().filter_map(|e| match e {
+            ProgramElement::Native(n) => Some(n),
+            _ => None,
+        })
+    }
+    /// The constructor as a circuit with a unit result, so that an interpreter
+    /// runs it as it runs a circuit. A contract with no ledger gets an empty
+    /// one, as the compiler gives a contract that declares no constructor.
+    ///
+    /// Its name `constructor` is a Compact keyword, so no circuit, witness or
+    /// native has it.
+    pub fn constructor(&self) -> Circuit {
+        let (arguments, body) = self.ledger().map_or_else(
+            || (Vec::new(), Expr::Tuple(Vec::new())),
+            |l| (l.constructor.arguments.clone(), l.constructor.body.clone()),
+        );
+        Circuit {
+            name: Ident("constructor".to_string()),
+            exported: false,
+            pure: false,
+            proof: false,
+            arguments,
+            result_type: Type::unit(),
+            body,
+        }
+    }
     pub fn ledger(&self) -> Option<&LedgerDeclaration> {
         self.elements.iter().find_map(|e| match e {
             ProgramElement::PublicLedgerDeclaration(l) => Some(l),
