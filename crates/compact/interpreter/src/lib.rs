@@ -995,7 +995,7 @@ fn eval_expr(ctx: &mut ExecContext, expr: &ir::Expr) -> Result<Value, Interprete
             for i in 0..len {
                 let mut call_args = Vec::with_capacity(arg_values.len());
                 for (v, a) in arg_values.iter().zip(args.iter()) {
-                    call_args.push(indexed_element(v, Some(&a.ty), i, "loop")?);
+                    call_args.push(cast_element(v, &a.ty, i, &a.element_ty, "loop")?);
                 }
                 out.push(apply_fun(ctx, fun, &call_args)?);
             }
@@ -1020,7 +1020,7 @@ fn eval_expr(ctx: &mut ExecContext, expr: &ir::Expr) -> Result<Value, Interprete
                 let mut call_args = Vec::with_capacity(arg_values.len() + 1);
                 call_args.push(acc);
                 for (v, a) in arg_values.iter().zip(args.iter()) {
-                    call_args.push(indexed_element(v, Some(&a.ty), i, "loop")?);
+                    call_args.push(cast_element(v, &a.ty, i, &a.element_ty, "loop")?);
                 }
                 acc = apply_fun(ctx, fun, &call_args)?;
             }
@@ -1105,6 +1105,8 @@ fn eval_expr(ctx: &mut ExecContext, expr: &ir::Expr) -> Result<Value, Interprete
 ///   `u128::MAX`, checked against the bound of `to`.
 /// - To an enum: the index of the variant as a [`Value::Integer`], checked
 ///   against the last variant.
+/// - To a tuple or a vector: a [`Value::Tuple`] of the cast elements. A value
+///   that a ledger read gives is flat, with the atom widths of `from`.
 ///
 /// Any other cast changes only the static type, so the value stays as it is.
 /// compactc treats a narrowing cast as an assert, and its TS throws when the
@@ -1127,8 +1129,33 @@ fn eval_cast(val: Value, from: &Type, to: &Type) -> Result<Value, InterpreterErr
         Type::Field(_) => cast_to_field(&val, from),
         Type::Unsigned(maxval) => cast_to_uint(&val, from, maxval),
         Type::Enum { name, variants } => cast_to_enum(&val, name, variants),
+        to @ (Type::Tuple(_) | Type::Vector { .. }) => (0..element_count(to).unwrap_or_default())
+            .map(|i| match element_type_at(to, Some(i)) {
+                Some(element_ty) => cast_element(&val, from, i, element_ty, "cast"),
+                None => indexed_element(&val, Some(from), i, "cast"),
+            })
+            .collect::<Result<_, _>>()
+            .map(Value::Tuple),
         _ => Ok(val),
     }
+}
+
+/// Element `i` of `val`, a tuple, a vector or bytes of type `from`, cast to
+/// `to`.
+fn cast_element(
+    val: &Value,
+    from: &Type,
+    i: usize,
+    to: &Type,
+    what: &str,
+) -> Result<Value, InterpreterError> {
+    let element = indexed_element(val, Some(from), i, what)?;
+    let byte = byte_type();
+    let from = element_type_at(from, Some(i)).unwrap_or(&byte);
+    if from.resolved() == to.resolved() {
+        return Ok(element);
+    }
+    eval_cast(element, from, to)
 }
 
 /// A cast to `Field`. The result always has the Field alignment, so a ledger
