@@ -1,0 +1,8 @@
+{
+  "fixture": "serialization",
+  "constructor": { "args": [] },
+  "steps": [
+    {"circuit": "encode", "args": [{"struct": [{"flag": {"bool": true}}, {"color": {"enum": 2}}, {"only": {"enum": 0}}, {"zero": {"uint": "0"}}, {"small": {"uint": "200"}}, {"wide": {"uint": "65536"}}, {"tag": {"bytes": "ab0000"}}, {"number": {"field": "52435875175126190479447740508185965837690552500527637822603658699938581184512"}}, {"scalar": {"field": "6554484396890773809930967563523245729705921265872317281365359162392183254198"}}, {"base": {"secp256k1Base": "0"}}, {"order": {"curve25519Scalar": "7237005577332262213973186563042994240857116359379907606001950938285454250988"}}, {"pairs": {"vector": [{"vector": [{"uint": "256"}, {"bool": true}]}, {"vector": [{"uint": "0"}, {"bool": false}]}]}}]}]},
+    {"circuit": "encode", "args": [{"struct": [{"flag": {"bool": false}}, {"color": {"enum": 0}}, {"only": {"enum": 0}}, {"zero": {"uint": "0"}}, {"small": {"uint": "0"}}, {"wide": {"uint": "0"}}, {"tag": {"bytes": "000000"}}, {"number": {"field": "0"}}, {"scalar": {"field": "0"}}, {"base": {"secp256k1Base": "115792089237316195423570985008687907853269984665640564039457584007908834671662"}}, {"order": {"curve25519Scalar": "0"}}, {"pairs": {"vector": [{"vector": [{"uint": "0"}, {"bool": false}]}, {"vector": [{"uint": "65535"}, {"bool": true}]}]}}]}]}
+  ]
+}

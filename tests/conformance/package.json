@@ -2,11 +2,11 @@
   "name": "conformance-ts-driver",
   "private": true,
   "type": "module",
-  "description": "Runs the conformance corpus through the canonical @midnight-ntwrk/compact-runtime and emits golden reports",
+  "description": "Runs the conformance corpus through the canonical TS runtime and emits golden reports",
   "scripts": {
     "generate": "node ts-driver/driver.mjs"
   },
   "dependencies": {
-    "@midnight-ntwrk/compact-runtime": "0.22.0"
+    "@midnightntwrk/compact-runtime-v1": "0.23.0"
   }
 }

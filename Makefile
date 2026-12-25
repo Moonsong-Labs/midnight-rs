@@ -12,9 +12,10 @@ CARGO ?= cargo
 #
 # After a change of COMPACT_REV:
 # 1. Find the upstream compiler tag that the fork commit builds on. Check that
-#    `git diff <tag> COMPACT_REV -- runtime` is empty. Pin
-#    @midnight-ntwrk/compact-runtime in tests/conformance/package.json to the
-#    version in runtime/package.json at that tag. Then run
+#    `git diff <tag> COMPACT_REV -- runtime` is empty. The compiler has one
+#    runtime for each target. In tests/conformance/package.json, pin the
+#    runtime of the target that the SDK supports to the version in its
+#    package.json at that tag. Then run
 #    `npm install --package-lock-only` in tests/conformance. A release
 #    candidate tag names an -rc version, which upstream also publishes. If the
 #    diff is not empty, or npm has no release of that version yet, keep the
@@ -28,12 +29,14 @@ CARGO ?= cargo
 #    crates/compact/codegen/src/types.rs, the version in
 #    crates/compact/bindgen-macro/tests/ui/fail/version-mismatch.stderr, and
 #    the compiler-version in
-#    crates/compact/bindgen-macro/tests/ui/fixtures/unknown-type.sexp.
+#    crates/compact/bindgen-macro/tests/ui/fixtures/unknown-type.sexp. For a new
+#    target, change SUPPORTED_TARGET in the same file and the path of the native
+#    table in the check-natives target.
 # 5. Replace the old commit in README.md, docs/compact-natives.md and
 #    crates/midnight-contract/tests/fixtures/README.md.
 # 6. Pin midnight-zkir-v3 in Cargo.toml to the version of the zkir-v3 input
 #    in the fork's flake.nix.
-COMPACT_REV    := b88f14cda15b8420660d5ce87105f13d6fa95f01
+COMPACT_REV    := fc058fe3fb6a61a3276314d1c9768757d6056f38
 COMPACTC_IMAGE := ghcr.io/romarq/compactc:$(COMPACT_REV)
 # The cache of public parameters that key generation reads and fills, in the
 # fall-back order of the SDK prover, so the two share one cache. Set
@@ -79,10 +82,10 @@ PARSER_FIXTURE_DIR := crates/compact/analyzed-ir/tests/fixtures
 # Conformance corpus: tests/conformance/fixtures/<name>/<name>.compact. The two
 # executors read different compiler outputs of a fixture: the Rust IR
 # interpreter reads `compiler/analyzed-ir.sexp`, and the ts-driver runs
-# `contract/index.js` against the canonical @midnight-ntwrk/compact-runtime.
+# `contract/index.js` against the canonical TS runtime.
 CONFORMANCE_FIXTURES := bboard containers curve25519 defaults events generics indexing inner keccak \
-                        kernel loops nested ops paths peers scopes secp256k1 secp256r1 sha512 shadowing \
-                        slices structs tiny trees vectors wide_uint widening
+                        kernel loops nested numbered_sets ops paths peers scopes secp256k1 secp256r1 \
+                        serialization sha512 shadowing slices structs tiny trees vectors wide_uint widening
 CONFORMANCE_DIR := tests/conformance
 # The source file of the interpreter's native check, which holds COMPACT_NATIVES.
 NATIVES_TEST := crates/compact/interpreter/src/lib.rs
@@ -396,10 +399,10 @@ conformance: fixtures goldens
 	$(CARGO) test -p conformance
 
 # Write the conformance goldens: the TS driver runs every case through the
-# canonical @midnight-ntwrk/compact-runtime (needs Node 22+). The target skips
-# when every case has a golden and the goldens carry the fingerprint of what
-# the driver reads. A checkout can delete tracked goldens and leave the ignored
-# fingerprint behind, hence the first check.
+# canonical TS runtime (needs Node 22+). The target skips when every case has
+# a golden and the goldens carry the fingerprint of what the driver reads. A
+# checkout can delete tracked goldens and leave the ignored fingerprint behind,
+# hence the first check.
 # NB: the generated contract/index.js and the runtime release that
 # tests/conformance/package.json pins are a matched pair. compactc writes its
 # own --runtime-version into every index.js, and the runtime refuses a
@@ -425,7 +428,7 @@ goldens: fixtures
 check-natives:
 	@set -e; \
 	tmp="$$(mktemp -d)"; \
-	curl -fsSL 'https://raw.githubusercontent.com/RomarQ/compact/$(COMPACT_REV)/compiler/midnight-natives.ss' \
+	curl -fsSL 'https://raw.githubusercontent.com/RomarQ/compact/$(COMPACT_REV)/compiler/ledger-9/midnight-natives.ss' \
 		| grep -o '"__compactRuntime\.[A-Za-z0-9_]*"' \
 		| sed 's/^"__compactRuntime\.//; s/"$$//' | LC_ALL=C sort -u > "$$tmp/compiler"; \
 	sed -n '/const COMPACT_NATIVES/,/];/p' $(NATIVES_TEST) \

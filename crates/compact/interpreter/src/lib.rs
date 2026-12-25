@@ -31,9 +31,9 @@ use compact_runtime::{
 // equality, encoding, builtin dispatch). Not re-exported: unlike the types
 // above, generated code does not reference these by path.
 use compact_runtime::{
-    ArithOp, ForeignField, bytes_aligned_value, default_value, element_atom_range, element_count,
-    element_type_at, encode_typed, ir_length, layout_from_fields, merkle_leaf_hash, slice_atoms,
-    try_builtin_typed, value_to_biguint, value_to_fr, value_to_u128,
+    ArithOp, ForeignField, bytes_aligned_value, default_value, deserialize_raw, element_atom_range,
+    element_count, element_type_at, encode_typed, ir_length, layout_from_fields, merkle_leaf_hash,
+    serialize_raw, slice_atoms, try_builtin_typed, value_to_biguint, value_to_fr, value_to_u128,
 };
 
 /// Everything a circuit body needs from its program.
@@ -493,7 +493,10 @@ fn infer_type_of_expr(ctx: &ExecContext, expr: &ir::Expr) -> Option<Type> {
         // Conversion forms have statically known result types
         // (circuit-passes.ss types bytes->field as Field, field->bytes /
         // vector->bytes as Bytes<len>, bytes->vector as Vector<len, Uint<255>>).
-        E::FieldToBytes { len, .. } | E::VectorToBytes { len, .. } => Some(Type::Bytes(*len)),
+        E::FieldToBytes { len, .. }
+        | E::VectorToBytes { len, .. }
+        | E::Serialize { len, .. }
+        | E::SerializeRaw { len, .. } => Some(Type::Bytes(*len)),
         E::BytesToVector { len, .. } => Some(Type::Vector {
             len: *len,
             ty: Box::new(byte_type()),
@@ -501,7 +504,8 @@ fn infer_type_of_expr(ctx: &ExecContext, expr: &ir::Expr) -> Option<Type> {
         E::CastFromBytes { ty, .. }
         | E::CastFromEnum { ty, .. }
         | E::CastToEnum { ty, .. }
-        | E::SafeCast { ty, .. } => Some(ty.clone()),
+        | E::SafeCast { ty, .. }
+        | E::Deserialize { ty, .. } => Some(ty.clone()),
         E::CastToField { field_type, .. } => Some(Type::Field(field_type.clone())),
         E::CastFromField { maxval, .. } => Some(Type::Unsigned(maxval.clone())),
         E::DowncastUnsigned { to_maxval, .. } => Some(Type::Unsigned(to_maxval.clone())),
@@ -951,6 +955,41 @@ fn eval_expr(ctx: &mut ExecContext, expr: &ir::Expr) -> Result<Value, Interprete
             let len = ir_length(*len)?;
             let bytes = vector_value_to_bytes(&val, len)?;
             Ok(Value::AlignedValue(bytes_aligned_value(bytes, len)?))
+        }
+
+        E::Serialize {
+            version,
+            len,
+            ty,
+            expr,
+        } => {
+            check_type(ty)?;
+            let val = eval_expr(ctx, expr)?;
+            let bytes = [version.as_slice(), &serialize_raw(&val, ty)?].concat();
+            bytes_aligned_value(bytes, ir_length(*len)?).map(Value::AlignedValue)
+        }
+
+        E::SerializeRaw { len, ty, expr } => {
+            check_type(ty)?;
+            let val = eval_expr(ctx, expr)?;
+            bytes_aligned_value(serialize_raw(&val, ty)?, ir_length(*len)?).map(Value::AlignedValue)
+        }
+
+        E::Deserialize {
+            version: version @ [major, minor],
+            len,
+            ty,
+            expr,
+        } => {
+            check_type(ty)?;
+            let val = eval_expr(ctx, expr)?;
+            let bytes = padded_bytes(&val, ir_length(*len)?)?;
+            let raw = bytes.strip_prefix(version).ok_or_else(|| {
+                InterpreterError::TypeError(format!(
+                    "deserialization version mismatch, expected {major}.{minor}"
+                ))
+            })?;
+            deserialize_raw(raw, ty)
         }
 
         // Cross-contract calls are a later feature; fail with a purposeful

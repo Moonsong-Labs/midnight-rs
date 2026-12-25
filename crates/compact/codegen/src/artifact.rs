@@ -14,8 +14,8 @@
 use std::path::Path;
 
 use crate::types::{
-    Circuit, ContractInfo, FieldIndex, LedgerField, StorageKind, StructDeclaration,
-    check_compiler_version,
+    Circuit, ContractInfo, FieldIndex, LedgerField, SUPPORTED_TARGET, StorageKind,
+    StructDeclaration, check_compiler_version,
 };
 use compact_analyzed_ir as ir;
 
@@ -51,16 +51,28 @@ pub fn load(path: &Path) -> Result<ContractInfo, Box<dyn std::error::Error>> {
 ///
 /// 1. The text reads as one datum.
 /// 2. The artifact is of the supported compiler (see [`check_compiler_version`]).
-/// 3. The IR parses.
-/// 4. A consumer can execute every construct.
+/// 3. The artifact is for the supported target (see [`SUPPORTED_TARGET`]).
+/// 4. The IR parses.
+/// 5. A consumer can execute every construct.
 ///
-/// So a readable artifact of another compiler gets the version error, not an
-/// IR parse error.
+/// So a readable artifact of another compiler or for another target gets the
+/// error that says so, not an IR parse error.
 pub fn load_str(text: &str) -> Result<ContractInfo, Box<dyn std::error::Error>> {
     let datum = ir::sexp::read_one(text).map_err(ir::Error::from)?;
     check_compiler_version(&ir::parse::compiler_version(&datum)?)?;
+    check_target(&ir::parse::target(&datum)?)?;
     let artifact = ir::parse::parse(&datum)?;
     Ok(from_program(text, artifact)?)
+}
+
+fn check_target(found: &str) -> Result<(), ArtifactError> {
+    if found == SUPPORTED_TARGET {
+        return Ok(());
+    }
+    Err(ArtifactError(format!(
+        "unsupported target `{found}` (supported: {SUPPORTED_TARGET}); recompile the contract \
+         without the compactc flag that selects `{found}`"
+    )))
 }
 
 /// The whole artifact as the crate's typed model.
@@ -183,6 +195,7 @@ fn ledger_field(f: &ir::LedgerBinding) -> Result<LedgerField, ArtifactError> {
             "Counter" => StorageKind::Counter,
             "Map" => StorageKind::Map,
             "Set" => StorageKind::Set,
+            "NumberedSet" => StorageKind::NumberedSet,
             "List" => StorageKind::List,
             "MerkleTree" => StorageKind::MerkleTree,
             "HistoricMerkleTree" => StorageKind::HistoricMerkleTree,
@@ -195,7 +208,7 @@ fn ledger_field(f: &ir::LedgerBinding) -> Result<LedgerField, ArtifactError> {
         depth: None,
     };
     match field.storage {
-        StorageKind::Cell | StorageKind::Set | StorageKind::List => {
+        StorageKind::Cell | StorageKind::Set | StorageKind::NumberedSet | StorageKind::List => {
             field.element_type = Some(arg_ty(0)?);
         }
         StorageKind::Counter => {}
@@ -413,7 +426,11 @@ fn check_expr(e: &ir::Expr) -> Result<(), ArtifactError> {
             })?;
             check_expr(body)
         }
-        CastFromBytes { ty, expr, .. } | SafeCast { ty, expr, .. } => {
+        CastFromBytes { ty, expr, .. }
+        | SafeCast { ty, expr, .. }
+        | Serialize { ty, expr, .. }
+        | SerializeRaw { ty, expr, .. }
+        | Deserialize { ty, expr, .. } => {
             check_type(ty)?;
             check_expr(expr)
         }
@@ -512,7 +529,7 @@ mod tests {
         let family = crate::types::SUPPORTED_COMPILER_FAMILY;
         let src = &format!(
             r#"(analyzed-ir (compiler-version "{family}.0") (language-version "0.25.107")
-          (runtime-version "0.18.107") (exports (slot . %slot.0)) (contract-types)
+          (runtime-version "0.18.107") (target "{SUPPORTED_TARGET}") (exports (slot . %slot.0)) (contract-types)
           (public-ledger-declaration
             (public-ledger-array
               (%slot.0 (0) (exported #t) (__compact_Cell (tstruct S (inner (tunknown))))))
@@ -534,7 +551,7 @@ mod tests {
         let family = crate::types::SUPPORTED_COMPILER_FAMILY;
         let src = &format!(
             r#"(analyzed-ir (compiler-version "{family}.0") (language-version "0.25.107")
-          (runtime-version "0.18.107") (exports) (contract-types)
+          (runtime-version "0.18.107") (target "{SUPPORTED_TARGET}") (exports) (contract-types)
           (public-ledger-declaration
             (public-ledger-array
               (%vault.0 (0) (exported #t) (__compact_Cell (tbytes 32))))
@@ -564,6 +581,23 @@ mod tests {
                 e.downcast_ref::<crate::types::CompilerVersionError>(),
                 Some(crate::types::CompilerVersionError::Unsupported { found }) if found == "0.99.0"
             ),
+            "{e}"
+        );
+    }
+
+    /// The version check does not refuse this artifact, because one compactc
+    /// writes artifacts for more than one ledger.
+    #[test]
+    fn refuses_an_artifact_for_another_target() {
+        let family = crate::types::SUPPORTED_COMPILER_FAMILY;
+        let src = &format!(
+            r#"(analyzed-ir (compiler-version "{family}.0") (language-version "0.25.107")
+          (runtime-version "0.18.107") (target "ledger-0") (exports) (contract-types)
+          (mystery-form))"#
+        );
+        let e = load_str(src).expect_err("another target is refused");
+        assert!(
+            e.to_string().contains("unsupported target `ledger-0`"),
             "{e}"
         );
     }
