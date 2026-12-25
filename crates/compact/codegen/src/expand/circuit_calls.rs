@@ -14,7 +14,7 @@ use crate::types::ContractInfo;
 
 use super::generics::GenericStructs;
 use super::helpers::make_ident;
-use super::types::{encode_to_aligned_value, type_to_tokens};
+use super::types::type_to_tokens;
 
 /// Emit the contract's declarations as typed constructor functions:
 /// `__helpers()`, `__natives()` and `__witnesses()`. The compiler checks the
@@ -148,11 +148,7 @@ pub(super) fn typed_params(arguments: &[Argument], generics: &GenericStructs) ->
 /// `runtime::Value`. Scalars stay as native variants; compound types
 /// are encoded via `From<T> for AlignedValue` and wrapped in
 /// `Value::AlignedValue(_)`.
-pub(crate) fn type_to_value_conversion(
-    arg_ident: &proc_macro2::Ident,
-    ty: &Type,
-    generics: &GenericStructs,
-) -> TokenStream {
+pub(crate) fn type_to_value_conversion(arg_ident: &proc_macro2::Ident, ty: &Type) -> TokenStream {
     match ty {
         Type::Boolean => {
             quote! { midnight_contract::runtime::Value::Bool(#arg_ident) }
@@ -177,7 +173,7 @@ pub(crate) fn type_to_value_conversion(
         // and the off-chain interpreter can index each element.
         Type::Vector { ty: inner, .. } => {
             let elem_ident = format_ident!("__vec_elem");
-            let elem_conv = type_to_value_conversion(&elem_ident, inner, generics);
+            let elem_conv = type_to_value_conversion(&elem_ident, inner);
             quote! {
                 midnight_contract::runtime::Value::Tuple(
                     ::std::iter::IntoIterator::into_iter(#arg_ident)
@@ -186,10 +182,11 @@ pub(crate) fn type_to_value_conversion(
                 )
             }
         }
-        Type::Alias { ty: inner, .. } => type_to_value_conversion(arg_ident, inner, generics),
+        Type::Alias { ty: inner, .. } => type_to_value_conversion(arg_ident, inner),
         _ => {
-            let av = encode_to_aligned_value(&quote! { #arg_ident }, ty, generics);
-            quote! { midnight_contract::runtime::Value::AlignedValue(#av) }
+            quote! {
+                midnight_contract::runtime::Value::AlignedValue(AlignedValue::from(#arg_ident))
+            }
         }
     }
 }

@@ -70,7 +70,7 @@ TEST_FIXTURES := bboard counter election tiny
 TEST_FIXTURE_DIR := crates/midnight-contract/tests/fixtures
 # Codegen test fixtures: tests/fixtures/sources/<name>.compact compiles to
 # tests/fixtures/compiled/<name>/.
-CODEGEN_FIXTURES := coin-vault cross-contract gateway many-fields mint-probe pairs plain-constructor results \
+CODEGEN_FIXTURES := coin-vault cross-contract gateway many-fields mint-probe names pairs plain-constructor results \
                     struct-refusals struct-shapes tuple-shapes zerocash
 # Parser test fixtures: crates/compact/analyzed-ir/tests/fixtures/<name>/<name>.compact.
 PARSER_FIXTURES := adt-defaults

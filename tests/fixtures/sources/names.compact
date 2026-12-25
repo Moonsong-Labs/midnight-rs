@@ -1,0 +1,56 @@
+pragma language_version >= 0.23;
+import CompactStandardLibrary;
+
+// Compact names that Rust or the generated code uses for something else.
+
+// Names of items that the bindings generate.
+export struct Contract { id: Uint<32> }
+export struct Circuits { inner: Contract }
+export enum Simulator { off, on }
+
+// The bindings' type parameter for the provider.
+export struct P { a: Uint<32>, b: Uint<8> }
+
+// Names of the Rust prelude.
+export enum Result { win, lose }
+export struct Option { result: Result }
+export struct Vec { option: Option }
+export struct Box { vec: Vec }
+export struct String { text: Opaque<"string"> }
+export struct Default { value: Uint<8> }
+export struct From { value: Uint<8> }
+export struct Into { value: Uint<8> }
+export struct Send { value: Uint<8> }
+export struct Sync { value: Uint<8> }
+
+export ledger contracts: Map<Uint<8>, Circuits>;
+export ledger mode: Simulator;
+export ledger boxed: Box;
+export ledger name: String;
+export ledger to$tal: Uint<64>;
+export ledger scores: Map<[Result, P], Uint<64>>;
+
+witness secret(ps: Uint<64>): Uint<64>;
+
+export circuit register(self: Uint<8>, circuits: Circuits): [] {
+  contracts.insert(disclose(self), disclose(circuits));
+}
+
+export circuit add(program: Uint<32>, helpers: Uint<32>, natives: Uint<32>, ir: Uint<32>): [] {
+  const sum = program + helpers + natives + ir + secret(5);
+  to$tal = disclose(sum as Uint<64>);
+}
+
+export circuit score(result: Result, witnesses: P, points: Uint<64>): [] {
+  scores.insert(disclose([result, witnesses]), disclose(points));
+}
+
+export circuit wrap(value: Box, text: String, on: Simulator): [] {
+  boxed = disclose(value);
+  name = disclose(text);
+  mode = disclose(on);
+}
+
+export pure circuit unwrap(a: Default, b: From, c: Into, d: Send, e: Sync): Uint<64> {
+  return a.value + b.value + c.value + d.value + e.value;
+}
