@@ -34,5 +34,5 @@ pub use midnight_types::{
 // `MidnightProvider::with_private_state` without a separate dep.
 pub use midnight_private_state::{
     ConflictStrategy, EncryptedExport, ExportOptions, FsPrivateStateProvider, ImportOptions,
-    ImportResult, PrivateStateError, PrivateStateProvider, Snapshot, SnapshotStatus,
+    ImportResult, PrivateStateError, PrivateStateProvider, Snapshot,
 };

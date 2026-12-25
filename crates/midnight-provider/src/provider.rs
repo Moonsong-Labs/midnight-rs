@@ -268,11 +268,11 @@ impl<W> MidnightProvider<W> {
     /// Optional: contracts whose witnesses are stateless never need it. When
     /// attached, a circuit call loads the contract's private state before
     /// execution and threads it through the witnesses via `WitnessContext`. It
-    /// records the state after the call as a `Pending` snapshot before the
+    /// records the state after the call as a pending snapshot before the
     /// submit. It then settles the snapshot by the chain's verdict.
     ///
     /// Start the next call on a contract only after the snapshot of the earlier
-    /// call is no longer `Pending`. `docs/private-state.md` describes the
+    /// call is no longer pending. `docs/private-state.md` describes the
     /// journal and this rule.
     ///
     /// A store holds one wallet's private state, so open it for the unshielded
