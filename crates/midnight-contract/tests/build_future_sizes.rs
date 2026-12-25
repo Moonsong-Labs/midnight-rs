@@ -96,14 +96,12 @@ fn the_base_contract_call_methods_return_small_futures() {
     let contract: Contract<&MidnightProvider<UnreachedWallet>> =
         Contract::at(p, ADDR).with_zk_config("compiled").build();
 
-    let helpers = counter::Ledger::__helpers();
-    let witnesses = counter::Ledger::__witnesses();
-    let natives = counter::Ledger::__natives();
-    let program = Program::new(&helpers, &witnesses, &natives);
+    let ir = counter::Ledger::__ir();
+    let program = Program::from(ir);
     // Any circuit sizes the future the same way, and none of these are polled.
-    let circuit = helpers
-        .first()
-        .expect("the counter artifact declares a circuit");
+    let circuit = ir
+        .circuit("increment")
+        .expect("the counter artifact exports `increment`");
 
     assert_small(
         "Contract::send_call_with",

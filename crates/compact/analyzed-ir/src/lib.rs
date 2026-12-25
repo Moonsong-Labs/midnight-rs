@@ -26,3 +26,13 @@ pub fn parse_str(src: &str) -> Result<AnalyzedIr, Error> {
     let datum = sexp::read_one(src)?;
     parse::parse(&datum)
 }
+
+/// Parse the artifact text that `contract!` embeds in its bindings.
+///
+/// # Panics
+///
+/// When the text does not parse. The macro reads the same text with this
+/// parser before it embeds it, so a failure is a bug.
+pub fn parse_embedded(src: &str) -> AnalyzedIr {
+    parse_str(src).unwrap_or_else(|e| panic!("the embedded analyzed IR does not parse: {e}"))
+}

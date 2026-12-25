@@ -7,7 +7,6 @@ use crate::types::{Circuit, FieldIndex, LedgerField, StorageKind};
 use super::circuit_calls::typed_params;
 use super::circuits::return_type_ident;
 use super::constants::field_const_ident;
-use super::emit_ir::type_ref;
 use super::generics::GenericStructs;
 use super::helpers::{make_ident, to_pascal_case};
 use super::types::type_to_tokens;
@@ -15,7 +14,7 @@ use super::types::type_to_tokens;
 pub(crate) fn emit_ledger_wrapper(
     fields: &[LedgerField],
     name: &str,
-    ir_constants: &TokenStream,
+    embedded_ir: &TokenStream,
     info: &crate::types::ContractInfo,
     generics: &GenericStructs,
 ) -> TokenStream {
@@ -88,7 +87,7 @@ pub(crate) fn emit_ledger_wrapper(
 
             #(#accessors)*
 
-            #ir_constants
+            #embedded_ir
         }
 
         #initial_state
@@ -325,13 +324,10 @@ fn emit_deploy(
                 doc.push_str(" Set its arguments with `DeployBuilder::with_constructor_args`.");
             }
             let source = quote! {
-                .with_constructor(midnight_contract::Constructor {
-                    circuit: #ledger_name::__constructor(),
-                    circuits: #ledger_name::__helpers(),
-                    witnesses: #ledger_name::__witnesses(),
-                    natives: #ledger_name::__natives(),
-                    state: #initial_state_name::default().build(),
-                })
+                .with_constructor(midnight_contract::Constructor::new(
+                    #ledger_name::__ir(),
+                    #initial_state_name::default().build(),
+                ))
             };
             (source, doc)
         }
@@ -778,11 +774,14 @@ fn emit_initial_state(
                         .push(quote! { #field_name: ::core::default::Default::default() });
                     quote! { StateValue::from(AlignedValue::from(self.#field_name)) }
                 }
-                Some(ty) => {
+                Some(_) => {
                     field_defs.push(quote! { #[doc = #doc] pub #field_name: AlignedValue });
-                    let ty = type_ref(ty);
+                    let source_name = &field.name;
                     field_defaults.push(quote! {
-                        #field_name: midnight_contract::runtime::default_aligned(&#ty)
+                        #field_name: midnight_contract::runtime::default_cell(
+                            #ledger_name::__ir(),
+                            #source_name,
+                        )
                     });
                     quote! { StateValue::from(self.#field_name.clone()) }
                 }
@@ -837,7 +836,6 @@ fn emit_initial_state(
             pub struct #struct_name;
         }
     } else {
-        let model_imports = super::circuit_calls::model_imports();
         quote! {
             #[derive(Debug, Clone)]
             pub struct #struct_name {
@@ -846,7 +844,6 @@ fn emit_initial_state(
 
             impl ::core::default::Default for #struct_name {
                 fn default() -> Self {
-                    #model_imports
                     Self {
                         #(#field_defaults),*
                     }
@@ -1294,7 +1291,7 @@ pub(crate) fn emit_simulator(
                 #program
                 #args
                 self.0
-                    .run_constructor(&#ledger_name::__constructor(), &__program, &__args)
+                    .run_constructor(&#ledger_name::__ir().constructor(), &__program, &__args)
             }
         }
     });
@@ -1394,10 +1391,9 @@ pub(crate) fn emit_simulator(
 
 /// The statements that run before generated code executes `circuit`.
 ///
-/// They build the program that the circuit resolves its calls against (typed
-/// constructors, checked by the compiler) as `__program`, resolve the circuit in
-/// it as `__circuit`, and bind the arguments as `__args`. Each argument must be in
-/// scope as a local of its own name.
+/// They build the program that the circuit resolves its calls against as
+/// `__program`, resolve the circuit in it as `__circuit`, and bind the arguments
+/// as `__args`. Each argument must be in scope as a local of its own name.
 pub(super) fn circuit_setup(ledger_name: &Ident, circuit: &Circuit) -> TokenStream {
     let circuit_id = circuit.def.name.0.as_str();
     let program = program_setup(ledger_name);
@@ -1405,8 +1401,6 @@ pub(super) fn circuit_setup(ledger_name: &Ident, circuit: &Circuit) -> TokenStre
 
     quote! {
         #program
-        // The circuit travels once, in `__helpers()`; resolve it there
-        // rather than embedding a second copy per call site.
         let __circuit = __program.circuit(#circuit_id).ok_or_else(|| {
             midnight_contract::ContractError::Serialization(::std::format!(
                 "the embedded program declares no circuit `{}`", #circuit_id
@@ -1420,14 +1414,7 @@ pub(super) fn circuit_setup(ledger_name: &Ident, circuit: &Circuit) -> TokenStre
 /// against, as `__program`.
 fn program_setup(ledger_name: &Ident) -> TokenStream {
     quote! {
-        let __helpers = #ledger_name::__helpers();
-        let __witnesses = #ledger_name::__witnesses();
-        let __natives = #ledger_name::__natives();
-        let __program = midnight_contract::interpreter::Program::new(
-            &__helpers,
-            &__witnesses,
-            &__natives,
-        );
+        let __program = midnight_contract::interpreter::Program::from(#ledger_name::__ir());
     }
 }
 
@@ -1450,8 +1437,9 @@ fn args_binding(arguments: &[crate::ir::Argument]) -> TokenStream {
     quote! { let __args = [#(#binding_list),*]; }
 }
 
-/// The type of the value of `circuit`, and `fn __decode`, which turns the
-/// circuit's raw result into that value.
+/// The type of the value of `circuit`, and the closure `__decode`, which turns
+/// the circuit's raw result into that value. It reads the `__circuit` of
+/// [`circuit_setup`].
 ///
 /// Every generated path that reads the circuit's result defines and calls
 /// `__decode`, so all of them read it the same way.
@@ -1459,31 +1447,17 @@ pub(super) fn circuit_decode(
     circuit: &Circuit,
     generics: &GenericStructs,
 ) -> (TokenStream, TokenStream) {
-    if circuit.result_type().is_unit() {
-        let decode = quote! {
-            fn __decode(
-                _: midnight_contract::runtime::Value,
-            ) -> ::core::result::Result<(), midnight_contract::ContractError> {
-                ::core::result::Result::Ok(())
-            }
-        };
-        return (quote! { () }, decode);
-    }
-
     let value_ty = type_to_tokens(circuit.result_type(), generics);
-    let conversion = super::circuit_calls::value_to_type_conversion(
-        circuit.result_type(),
-        &format!("circuit `{}` return value", circuit.name),
-        generics,
-    );
+    let value = if circuit.result_type().is_unit() {
+        quote! { () }
+    } else {
+        quote! { midnight_contract::runtime::circuit_result(__circuit, &__val)? }
+    };
     let decode = quote! {
-        fn __decode(
-            __val: midnight_contract::runtime::Value,
-        ) -> ::core::result::Result<#value_ty, midnight_contract::ContractError> {
-            // The conversion evaluates to Result<_, InterpreterError>,
-            // which `From`-converts into ContractError.
-            ::core::result::Result::Ok((#conversion)?)
-        }
+        let __decode = |__val: midnight_contract::runtime::Value| -> ::core::result::Result<
+            #value_ty,
+            midnight_contract::ContractError,
+        > { ::core::result::Result::Ok(#value) };
     };
     (value_ty, decode)
 }

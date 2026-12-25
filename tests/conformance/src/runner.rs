@@ -165,11 +165,7 @@ pub fn run_step(
         .map(|(argument, tagged)| Ok((argument.name.name(), to_interpreter_value(tagged)?)))
         .collect::<Result<Vec<_>, String>>()?;
 
-    let program = interpreter::Program::new(
-        &fixture.info.helpers,
-        &fixture.info.witnesses,
-        &fixture.info.natives,
-    );
+    let program = interpreter::Program::from(&fixture.info.ir);
     let result = interpreter::execute(
         &entry.def,
         &program,

@@ -94,6 +94,11 @@ fn version_family(version: &str) -> Option<String> {
 
 #[derive(Debug)]
 pub struct ContractInfo {
+    /// The text of the artifact, which the bindings embed.
+    pub text: String,
+    /// The artifact that `text` holds. The fields below hold the parts of it
+    /// that the generator reads.
+    pub ir: crate::ir::AnalyzedIr,
     pub circuits: Vec<Circuit>,
     pub witnesses: Vec<crate::ir::Witness>,
     pub ledger: Vec<LedgerField>,
@@ -104,10 +109,6 @@ pub struct ContractInfo {
     /// constructor. `Some(Err(_))` names the construct of the constructor that
     /// the interpreter cannot run.
     pub constructor: Option<Result<crate::ir::Circuit, String>>,
-    pub helpers: Vec<crate::ir::Circuit>,
-    /// Native declarations. A witness-class native also appends to the
-    /// private transcript, so the interpreter needs them to route a call.
-    pub natives: Vec<crate::ir::Native>,
     /// The declarations of the structs that the contract exports, by struct
     /// name.
     pub struct_declarations: HashMap<String, StructDeclaration>,
