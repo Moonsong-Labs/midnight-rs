@@ -143,7 +143,8 @@ pub enum ContractError {
         address: String,
         /// The Midnight transaction hash. See
         /// [`PendingTx::transaction_hash`](midnight_provider::PendingTx::transaction_hash).
-        transaction_hash: TransactionHash,
+        // Boxed for the size limit below the enum.
+        transaction_hash: Box<TransactionHash>,
         /// The extrinsic hash of the in-flight transaction. The pending
         /// private-state snapshot uses it as its key.
         extrinsic_hash: ExtrinsicHash,
@@ -271,8 +272,7 @@ pub enum ContractError {
         timeout: Duration,
         /// Where the chain applied the deploy, or `None` when no block
         /// included it before the deadline.
-        // Boxed: unboxed, this variant takes `ContractError` past clippy's
-        // `result_large_err` limit, and every `Result` here pays that size.
+        // Boxed for the size limit below the enum.
         in_block: Option<Box<TransactionReceipt>>,
     },
 
@@ -334,6 +334,11 @@ pub enum ContractError {
     },
 }
 
+// From 128 bytes on, clippy's `result_large_err` warns in each crate that
+// returns this error, and every `Result` here pays that size. In this crate,
+// clippy measures the variants alone and can miss it.
+const _: () = assert!(size_of::<ContractError>() < 128);
+
 /// What a contract state holds for a circuit whose local verifier key it does
 /// not hold. See [`ContractError::VerifierKeyMismatch`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -394,7 +399,7 @@ mod tests {
             (
                 ContractError::SubmissionWait {
                     address: "0200aa".into(),
-                    transaction_hash,
+                    transaction_hash: Box::new(transaction_hash),
                     extrinsic_hash,
                     source: SubmitError::Dropped {
                         message: "pool full".into(),

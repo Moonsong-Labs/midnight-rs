@@ -369,7 +369,7 @@ fn wait_failed(
     match error {
         ProviderError::Submission(source) => ContractError::SubmissionWait {
             address: address.to_owned(),
-            transaction_hash,
+            transaction_hash: Box::new(transaction_hash),
             extrinsic_hash,
             source,
             snapshot_written,
