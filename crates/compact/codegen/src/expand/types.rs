@@ -78,14 +78,14 @@ pub(crate) fn type_to_tokens(ty: &Type, generics: &GenericStructs) -> TokenStrea
             if let Some(library) = library_struct(name, fields) {
                 return library_struct_tokens(library, generics);
             }
-            let ident = make_ident(name);
+            let path = declared_type(name);
             let Some(declaration) = generics.declaration(name) else {
-                return quote! { #ident };
+                return path;
             };
             match type_args(declaration, fields, generics) {
                 Some(args) => {
                     let args = args.into_iter().map(|t| type_to_tokens(t, generics));
-                    quote! { #ident<#(#args),*> }
+                    quote! { #path<#(#args),*> }
                 }
                 None => {
                     let msg = format!(
@@ -96,10 +96,7 @@ pub(crate) fn type_to_tokens(ty: &Type, generics: &GenericStructs) -> TokenStrea
                 }
             }
         }
-        Type::Enum { name, .. } => {
-            let ident = make_ident(name);
-            quote! { #ident }
-        }
+        Type::Enum { name, .. } => declared_type(name),
         Type::Alias { ty: inner, .. } => type_to_tokens(inner, generics),
         // The runtime's EC values carry the wire spelling the generated
         // bindings already used for a Jubjub point.
@@ -117,9 +114,20 @@ pub(crate) fn type_to_tokens(ty: &Type, generics: &GenericStructs) -> TokenStrea
         // `artifact::check_type` refuses each in a value position, and the
         // accessor of a map of ADTs names the inner ADT's accessor instead.
         Type::Adt { .. } | Type::Unknown => {
-            quote! { Vec<u8> }
+            quote! { ::std::vec::Vec<u8> }
         }
     }
+}
+
+/// The path of the Rust type that the bindings declare for the Compact struct
+/// or enum `name`.
+///
+/// `compact_types` holds the contract's types and nothing else, so a Compact
+/// name such as `Contract` or `P` cannot clash with a generated item or a
+/// type parameter.
+pub(crate) fn declared_type(name: &str) -> TokenStream {
+    let ident = make_ident(name);
+    quote! { compact_types::#ident }
 }
 
 /// The Rust type of a `Uint` whose largest value is `maxval`, at the byte
@@ -234,103 +242,7 @@ pub(crate) fn opaque_tokens(ts_type: &str) -> TokenStream {
     match ts_type {
         "JubjubPoint" => quote! { EmbeddedGroupAffine },
         "Scalar<BLS12-381>" => quote! { TransientFr },
-        _ => quote! { Vec<u8> },
-    }
-}
-
-// --- Encode helper ---
-
-/// Generate a `TokenStream` that evaluates to an `AlignedValue` built from
-/// an expression of the given [`Type`]. Used by the per-struct
-/// `impl From<T> for AlignedValue` codegen and by the per-circuit method
-/// codegen when threading typed arguments into the `Contract` call methods.
-///
-/// Field/element order MUST match `alignment_expr`, because
-/// `Aligned::alignment()` for a compound type is `Alignment::concat` of the
-/// per-field alignments in the same order. The encoded value must fit the
-/// declared alignment for the prover to accept it.
-pub(crate) fn encode_to_aligned_value(
-    expr: &TokenStream,
-    ty: &Type,
-    generics: &GenericStructs,
-) -> TokenStream {
-    match ty {
-        // Field by field, as a generated struct encodes. The generic type's
-        // own conversion needs a conversion into `AlignedValue` for each
-        // field, which a vector or a tuple of generated types lacks.
-        Type::Struct { name, fields }
-            if library_struct(name, fields).is_some() || generics.declaration(name).is_some() =>
-        {
-            let parts = fields.iter().map(|(field, field_ty)| {
-                let field = make_ident(field);
-                encode_to_aligned_value(&quote! { __lib.#field }, field_ty, generics)
-            });
-            quote! {
-                {
-                    let __lib = #expr;
-                    AlignedValue::concat([#(&#parts),*])
-                }
-            }
-        }
-        Type::Boolean
-        | Type::Unsigned(_)
-        | Type::Field(_)
-        | Type::Bytes(_)
-        | Type::Struct { .. }
-        | Type::Enum { .. } => {
-            quote! { AlignedValue::from(#expr) }
-        }
-        // Every opaque type encodes as a single `Compress`-aligned atom holding
-        // its bytes, matching the Compact runtime's `CompactTypeOpaqueString` /
-        // `CompactTypeOpaqueUint8Array`. `JubjubPoint` and `Scalar<BLS12-381>`
-        // map to their own Rust types; everything else maps to `Vec<u8>`, whose
-        // `Aligned` impl is that same single `Compress` atom. So one conversion
-        // covers all of them.
-        Type::Opaque(_) | Type::Point(_) => quote! { AlignedValue::from(#expr) },
-        // A generic struct bounds each type parameter by `Into<AlignedValue>`.
-        Type::TypeVar(_) => quote! { ::core::convert::Into::<AlignedValue>::into(#expr) },
-        Type::Alias { ty: inner, .. } => encode_to_aligned_value(expr, inner, generics),
-        Type::Contract { .. } => encode_to_aligned_value(expr, &Type::contract_address(), generics),
-        Type::Vector { ty: inner, .. } => {
-            // Iterate the array/slice and concat per-element AlignedValues.
-            let elem_enc = encode_to_aligned_value(&quote! { __elem }, inner, generics);
-            quote! {
-                {
-                    let __elems: ::std::vec::Vec<AlignedValue> = (#expr)
-                        .into_iter()
-                        .map(|__elem| #elem_enc)
-                        .collect();
-                    AlignedValue::concat(__elems.iter())
-                }
-            }
-        }
-        Type::Tuple(types) => {
-            if types.is_empty() {
-                return quote! { AlignedValue::from(()) };
-            }
-            let idents: Vec<_> = (0..types.len())
-                .map(|i| {
-                    proc_macro2::Ident::new(&format!("__t{i}"), proc_macro2::Span::call_site())
-                })
-                .collect();
-            let parts: Vec<_> = idents
-                .iter()
-                .zip(types.iter())
-                .map(|(id, t)| encode_to_aligned_value(&quote! { #id }, t, generics))
-                .collect();
-            quote! {
-                {
-                    let (#(#idents,)*) = #expr;
-                    let __parts: ::std::vec::Vec<AlignedValue> = vec![#(#parts),*];
-                    AlignedValue::concat(__parts.iter())
-                }
-            }
-        }
-        // `artifact::check_type` rejects an ADT at load. `Unknown` has no
-        // value to encode.
-        Type::Adt { .. } | Type::Unknown => {
-            quote! { AlignedValue::from(()) }
-        }
+        _ => quote! { ::std::vec::Vec<u8> },
     }
 }
 

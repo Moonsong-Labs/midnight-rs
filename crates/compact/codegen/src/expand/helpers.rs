@@ -11,14 +11,19 @@ impl ToTokens for Lit {
 }
 
 /// Create an identifier, using raw syntax for reserved keywords.
-/// Replaces characters invalid in Rust identifiers (`$`, etc.) with `_`.
+/// Replaces characters invalid in Rust identifiers (`$`, etc.) with `_`, and
+/// adds a `_` to a keyword that has no raw form, such as `self`.
 pub(crate) fn make_ident(name: &str) -> Ident {
+    const NO_RAW_FORM: &[&str] = &["self", "Self", "super", "crate", "_"];
     // Edition 2024 reserved keywords that syn may not reject.
     const EDITION_2024_RESERVED: &[&str] = &["gen"];
 
     // Replace characters that are invalid in Rust identifiers.
     // Compact uses `$` in witness/circuit names (e.g., `vote$commit`).
-    let sanitized = sanitize_ident(name);
+    let mut sanitized = sanitize_ident(name);
+    if NO_RAW_FORM.contains(&sanitized.as_str()) {
+        sanitized.push('_');
+    }
 
     if EDITION_2024_RESERVED.contains(&sanitized.as_str()) {
         return Ident::new_raw(&sanitized, Span::call_site());

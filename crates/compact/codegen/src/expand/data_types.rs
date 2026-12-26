@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use proc_macro2::{Ident, Literal, TokenStream};
-use quote::{format_ident, quote};
+use quote::quote;
 
 use crate::ir::{AdtArg, Type};
 use crate::types::{ContractInfo, StorageKind};
@@ -9,28 +9,56 @@ use crate::types::{ContractInfo, StorageKind};
 use super::generics::{GenericStructs, type_params};
 use super::helpers::{make_ident, to_pascal_case};
 use super::types::{
-    MAX_TUPLE_LEN, alignment_expr, encode_to_aligned_value, is_merkle_tree_digest, library_struct,
+    MAX_TUPLE_LEN, alignment_expr, declared_type, is_merkle_tree_digest, library_struct,
     type_to_tokens,
 };
+
+/// The items that the bindings declare for the contract's structs and enums.
+#[derive(Default)]
+struct Items {
+    /// The definitions, which go in the `compact_types` module.
+    definitions: Vec<TokenStream>,
+    /// The trait impls and the compile errors. They stay next to the runtime
+    /// imports that they use, where no Compact name can shadow an import.
+    impls: Vec<TokenStream>,
+}
 
 pub(crate) fn emit_data_types(
     info: &ContractInfo,
     generics: &GenericStructs,
     emitted: &mut HashMap<String, Type>,
 ) -> TokenStream {
-    let mut tokens = Vec::new();
+    let mut items = Items::default();
     for type_node in named_types(info) {
-        collect_types(type_node, generics, emitted, &mut tokens, true);
+        collect_types(type_node, generics, emitted, &mut items, true);
     }
 
     // Generated code never names a tree's element type, so it comes last and
     // only adds a struct that no other position declared.
     let tree_elements = info.ledger.iter().filter(|field| is_tree(field.storage));
     for type_node in tree_elements.filter_map(|field| field.element_type.as_ref()) {
-        collect_types(type_node, generics, emitted, &mut tokens, false);
+        collect_types(type_node, generics, emitted, &mut items, false);
     }
 
-    quote! { #(#tokens)* }
+    let Items { definitions, impls } = items;
+    let module = (!definitions.is_empty()).then(|| {
+        quote! {
+            #[doc(hidden)]
+            pub mod compact_types {
+                #[allow(unused_imports)]
+                use super::*;
+
+                #(#definitions)*
+            }
+            #[doc(inline)]
+            #[allow(unused_imports)]
+            pub use compact_types::*;
+        }
+    });
+    quote! {
+        #module
+        #(#impls)*
+    }
 }
 
 /// The types that generated code names, in the order that the bindings
@@ -81,7 +109,7 @@ fn collect_types(
     node: &Type,
     generics: &GenericStructs,
     emitted: &mut HashMap<String, Type>,
-    tokens: &mut Vec<TokenStream>,
+    items: &mut Items,
     refuse_collisions: bool,
 ) {
     match node {
@@ -89,7 +117,7 @@ fn collect_types(
         Type::Struct { name, fields } => {
             if library_struct(name, fields).is_some() {
                 for (_, field_ty) in fields {
-                    collect_types(field_ty, generics, emitted, tokens, refuse_collisions);
+                    collect_types(field_ty, generics, emitted, items, refuse_collisions);
                 }
                 return;
             }
@@ -97,12 +125,11 @@ fn collect_types(
                 // Each instantiation can hold other types.
                 let first = emitted.insert(name.clone(), node.clone()).is_none();
                 for (_, field_ty) in fields {
-                    collect_types(field_ty, generics, emitted, tokens, refuse_collisions);
+                    collect_types(field_ty, generics, emitted, items, refuse_collisions);
                 }
                 if first {
-                    let ident = make_ident(name);
                     let params = type_params(declaration, generics);
-                    emit_struct_items(&ident, &params, &declaration.fields, generics, tokens);
+                    emit_struct_items(name, &params, &declaration.fields, generics, items);
                 }
                 return;
             }
@@ -114,7 +141,7 @@ fn collect_types(
                     if rust_fields(first_fields, generics) == rust_fields(fields, generics) {
                         // The same Rust fields can still hold structs that differ.
                         for (_, field_ty) in fields {
-                            collect_types(field_ty, generics, emitted, tokens, refuse_collisions);
+                            collect_types(field_ty, generics, emitted, items, refuse_collisions);
                         }
                     } else if refuse_collisions {
                         let msg = generics.refusal(name).map_or_else(
@@ -127,45 +154,50 @@ fn collect_types(
                             },
                             str::to_string,
                         );
-                        tokens.push(quote! { compile_error!(#msg); });
+                        items.impls.push(quote! { compile_error!(#msg); });
                     }
                 }
                 Some(_) => {}
                 None => {
                     emitted.insert(name.clone(), node.clone());
                     for (_, field_ty) in fields {
-                        collect_types(field_ty, generics, emitted, tokens, refuse_collisions);
+                        collect_types(field_ty, generics, emitted, items, refuse_collisions);
                     }
-                    let ident = make_ident(name);
-                    emit_struct_items(&ident, &[], fields, generics, tokens);
+                    emit_struct_items(name, &[], fields, generics, items);
                     if is_zswap_coin_public_key(name, fields) {
-                        tokens.push(emit_coin_public_key_from(&ident));
+                        items
+                            .impls
+                            .push(emit_coin_public_key_from(&declared_type(name)));
                     }
                 }
             }
         }
         Type::Enum { name, variants } => {
             if emitted.insert(name.clone(), node.clone()).is_none() {
-                let ident = make_ident(name);
-                tokens.push(emit_enum(&ident, variants));
-                tokens.push(emit_enum_aligned(&ident));
-                tokens.push(emit_enum_try_from_value_slice(&ident, name, variants));
-                tokens.push(emit_enum_into_aligned_value(&ident));
+                let path = declared_type(name);
+                items
+                    .definitions
+                    .push(emit_enum(&make_ident(name), variants));
+                items.impls.extend([
+                    emit_enum_aligned(&path),
+                    emit_enum_try_from_value_slice(&path, name, variants),
+                    emit_enum_into_value(&path),
+                ]);
             }
         }
         Type::Alias { ty: inner, .. } | Type::Vector { ty: inner, .. } => {
-            collect_types(inner, generics, emitted, tokens, refuse_collisions);
+            collect_types(inner, generics, emitted, items, refuse_collisions);
         }
         Type::Tuple(types) => {
             for t in types {
-                collect_types(t, generics, emitted, tokens, refuse_collisions);
+                collect_types(t, generics, emitted, items, refuse_collisions);
             }
         }
         Type::Contract { .. } => collect_types(
             &Type::contract_address(),
             generics,
             emitted,
-            tokens,
+            items,
             refuse_collisions,
         ),
         // Leaf types that map directly to built-in or runtime Rust types --
@@ -181,7 +213,7 @@ fn collect_types(
         Type::Adt { args, .. } => {
             for arg in args {
                 if let AdtArg::Type(t) = arg {
-                    collect_types(t, generics, emitted, tokens, refuse_collisions);
+                    collect_types(t, generics, emitted, items, refuse_collisions);
                 }
             }
         }
@@ -205,20 +237,21 @@ pub(super) fn rust_fields<'f>(
 /// The definition of a struct with the type parameters `params`, and its
 /// conversions.
 fn emit_struct_items(
-    ident: &Ident,
+    name: &str,
     params: &[Ident],
     fields: &[(String, Type)],
     generics: &GenericStructs,
-    tokens: &mut Vec<TokenStream>,
+    items: &mut Items,
 ) {
-    tokens.push(emit_struct(ident, params, fields, generics));
-    tokens.push(emit_struct_aligned(ident, params, fields, generics));
-    tokens.push(emit_struct_try_from_value_slice(
-        ident, params, fields, generics,
-    ));
-    tokens.push(emit_struct_into_aligned_value(
-        ident, params, fields, generics,
-    ));
+    let path = declared_type(name);
+    items
+        .definitions
+        .push(emit_struct(&make_ident(name), params, fields, generics));
+    items.impls.extend([
+        emit_struct_aligned(&path, params, fields, generics),
+        emit_struct_try_from_value_slice(&path, params, fields, generics),
+        emit_struct_into_value(&path, params, fields, generics),
+    ]);
 }
 
 /// Returns true if this struct is the standard library's `ZswapCoinPublicKey`:
@@ -227,9 +260,9 @@ fn is_zswap_coin_public_key(name: &str, fields: &[(String, Type)]) -> bool {
     name == "ZswapCoinPublicKey" && matches!(fields, [(field, Type::Bytes(32))] if field == "bytes")
 }
 
-fn emit_coin_public_key_from(ident: &Ident) -> TokenStream {
+fn emit_coin_public_key_from(path: &TokenStream) -> TokenStream {
     quote! {
-        impl From<midnight_contract::CoinPublicKey> for #ident {
+        impl ::core::convert::From<midnight_contract::CoinPublicKey> for #path {
             fn from(key: midnight_contract::CoinPublicKey) -> Self {
                 Self { bytes: Bytes(key.0.0) }
             }
@@ -281,7 +314,7 @@ fn emit_struct(
 }
 
 fn emit_struct_aligned(
-    ident: &Ident,
+    path: &TokenStream,
     params: &[Ident],
     elements: &[(String, Type)],
     generics: &GenericStructs,
@@ -297,7 +330,7 @@ fn emit_struct_aligned(
     let params = param_list(params);
 
     quote! {
-        impl #params Aligned for #ident #params #where_clause {
+        impl #params Aligned for #path #params #where_clause {
             fn alignment() -> Alignment {
                 Alignment::concat([#(#alignments),*])
             }
@@ -306,7 +339,7 @@ fn emit_struct_aligned(
 }
 
 fn emit_struct_try_from_value_slice(
-    ident: &Ident,
+    path: &TokenStream,
     params: &[Ident],
     elements: &[(String, Type)],
     generics: &GenericStructs,
@@ -321,15 +354,15 @@ fn emit_struct_try_from_value_slice(
     // The tuple decoder requires these bounds on each element.
     let where_clause = where_each(
         params,
-        &quote! { Aligned + for<'b> TryFrom<&'b ValueSlice, Error = InvalidBuiltinDecode> },
+        &quote! { Aligned + for<'b> ::core::convert::TryFrom<&'b ValueSlice, Error = InvalidBuiltinDecode> },
     );
     let param_list = param_list(params);
 
     quote! {
-        impl<'a #(, #params)*> TryFrom<&'a ValueSlice> for #ident #param_list #where_clause {
+        impl<'a #(, #params)*> ::core::convert::TryFrom<&'a ValueSlice> for #path #param_list #where_clause {
             type Error = InvalidBuiltinDecode;
 
-            fn try_from(vs: &'a ValueSlice) -> Result<Self, Self::Error> {
+            fn try_from(vs: &'a ValueSlice) -> ::core::result::Result<Self, Self::Error> {
                 let #pattern: #tuple_type = vs.try_into()?;
                 Ok(Self { #(#field_names),* })
             }
@@ -352,7 +385,7 @@ fn nested_tuple(items: &[(TokenStream, TokenStream)]) -> (TokenStream, TokenStre
 
 /// The variant idents of an enum and their `u8` discriminants. The
 /// discriminant is the declaration index: the enum definition, its decoder
-/// and the `as u8` of [`emit_enum_into_aligned_value`] all depend on it.
+/// and the `as u8` of [`emit_enum_into_value`] all depend on it.
 fn enum_variants(elements: &[String]) -> (Vec<Ident>, Vec<Literal>) {
     elements
         .iter()
@@ -360,7 +393,7 @@ fn enum_variants(elements: &[String]) -> (Vec<Ident>, Vec<Literal>) {
         .map(|(i, v)| {
             #[allow(clippy::cast_possible_truncation)]
             let idx = Literal::u8_unsuffixed(i as u8);
-            (format_ident!("{}", to_pascal_case(v)), idx)
+            (make_ident(&to_pascal_case(v)), idx)
         })
         .unzip()
 }
@@ -376,9 +409,9 @@ fn emit_enum(ident: &Ident, elements: &[String]) -> TokenStream {
     }
 }
 
-fn emit_enum_aligned(ident: &Ident) -> TokenStream {
+fn emit_enum_aligned(path: &TokenStream) -> TokenStream {
     quote! {
-        impl Aligned for #ident {
+        impl Aligned for #path {
             fn alignment() -> Alignment {
                 <u8 as Aligned>::alignment()
             }
@@ -386,52 +419,54 @@ fn emit_enum_aligned(ident: &Ident) -> TokenStream {
     }
 }
 
-/// Emit `impl From<Struct> for AlignedValue` by concatenating per-field
-/// `AlignedValue`s in declaration order. Field order MUST match
-/// `emit_struct_aligned` above, because the resulting alignment is the
-/// concat of each field's alignment in declaration order.
-fn emit_struct_into_aligned_value(
-    ident: &Ident,
+/// Emit `impl From<Struct> for Value`, base-crypto's untyped value.
+///
+/// base-crypto derives the conversions into `AlignedValue` from it and from
+/// `Aligned`, for the struct and for each tuple or vector that holds it. The
+/// field order must match [`emit_struct_aligned`].
+fn emit_struct_into_value(
+    path: &TokenStream,
     params: &[Ident],
     elements: &[(String, Type)],
     generics: &GenericStructs,
 ) -> TokenStream {
-    let per_field: Vec<_> = elements
+    let count = Literal::usize_unsuffixed(elements.len());
+    // Each conversion names its source type. The bound of a type parameter
+    // otherwise makes rustc read each conversion as one from that parameter.
+    let per_field = elements.iter().map(|(elem_name, elem_ty)| {
+        let field = make_ident(elem_name);
+        let ty = type_to_tokens(elem_ty, generics);
+        quote! { <__Value as ::core::convert::From<#ty>>::from(__val.#field) }
+    });
+    let predicates = params
         .iter()
-        .map(|(elem_name, elem_ty)| {
-            let field_name = make_ident(elem_name);
-            let expr = quote! { __val.#field_name };
-            encode_to_aligned_value(&expr, elem_ty, generics)
-        })
-        .collect();
-    // Not `AlignedValue: From<T>`: rustc then reads each `AlignedValue::from`
-    // of the body as a conversion from `T`.
-    let where_clause = where_each(params, &quote! { Into<AlignedValue> });
+        .map(|param| quote! { __Value: ::core::convert::From<#param> });
+    let where_clause = (!params.is_empty()).then(|| quote! { where #(#predicates,)* });
     let params = param_list(params);
 
     quote! {
-        impl #params From<#ident #params> for AlignedValue #where_clause {
-            fn from(__val: #ident #params) -> AlignedValue {
-                let __parts: ::std::vec::Vec<AlignedValue> = vec![#(#per_field),*];
-                AlignedValue::concat(__parts.iter())
+        impl #params ::core::convert::From<#path #params> for __Value #where_clause {
+            fn from(__val: #path #params) -> Self {
+                let __parts: [__Value; #count] = [#(#per_field),*];
+                __Value::concat(&__parts)
             }
         }
     }
 }
 
-/// Emit `impl From<Enum> for AlignedValue` via the `#[repr(u8)]` discriminant.
-fn emit_enum_into_aligned_value(ident: &Ident) -> TokenStream {
+/// Emit `impl From<Enum> for Value` via the `#[repr(u8)]` discriminant.
+fn emit_enum_into_value(path: &TokenStream) -> TokenStream {
     quote! {
-        impl From<#ident> for AlignedValue {
-            fn from(__val: #ident) -> AlignedValue {
-                AlignedValue::from(__val as u8)
+        impl ::core::convert::From<#path> for __Value {
+            fn from(__val: #path) -> Self {
+                __Value::from(__val as u8)
             }
         }
     }
 }
 
 fn emit_enum_try_from_value_slice(
-    ident: &Ident,
+    path: &TokenStream,
     name_str: &str,
     elements: &[String],
 ) -> TokenStream {
@@ -439,13 +474,13 @@ fn emit_enum_try_from_value_slice(
     let err_msg = format!("invalid {name_str} variant");
 
     quote! {
-        impl<'a> TryFrom<&'a ValueSlice> for #ident {
+        impl<'a> ::core::convert::TryFrom<&'a ValueSlice> for #path {
             type Error = InvalidBuiltinDecode;
 
-            fn try_from(vs: &'a ValueSlice) -> Result<Self, Self::Error> {
+            fn try_from(vs: &'a ValueSlice) -> ::core::result::Result<Self, Self::Error> {
                 let v: u8 = vs.try_into()?;
                 match v {
-                    #(#idxs => Ok(#ident::#variants),)*
+                    #(#idxs => Ok(#path::#variants),)*
                     _ => Err(InvalidBuiltinDecode(#err_msg)),
                 }
             }

@@ -70,7 +70,7 @@ TEST_FIXTURES := bboard counter election tiny
 TEST_FIXTURE_DIR := crates/midnight-contract/tests/fixtures
 # Codegen test fixtures: tests/fixtures/sources/<name>.compact compiles to
 # tests/fixtures/compiled/<name>/.
-CODEGEN_FIXTURES := coin-vault cross-contract gateway many-fields mint-probe pairs plain-constructor results \
+CODEGEN_FIXTURES := coin-vault cross-contract gateway many-fields mint-probe names pairs plain-constructor results \
                     struct-refusals struct-shapes tuple-shapes zerocash
 # Parser test fixtures: crates/compact/analyzed-ir/tests/fixtures/<name>/<name>.compact.
 PARSER_FIXTURES := adt-defaults
@@ -82,7 +82,7 @@ PARSER_FIXTURE_DIR := crates/compact/analyzed-ir/tests/fixtures
 # `contract/index.js` against the canonical @midnight-ntwrk/compact-runtime.
 CONFORMANCE_FIXTURES := bboard containers curve25519 defaults events generics indexing inner keccak \
                         kernel loops nested ops paths peers scopes secp256k1 secp256r1 sha512 shadowing \
-                        slices structs tiny trees vectors wide_uint
+                        slices structs tiny trees vectors wide_uint widening
 CONFORMANCE_DIR := tests/conformance
 # The source file of the interpreter's native check, which holds COMPACT_NATIVES.
 NATIVES_TEST := crates/compact/interpreter/src/lib.rs

@@ -1,0 +1,64 @@
+pragma language_version >= 0.16.0;
+import CompactStandardLibrary;
+
+// A `Vector` or a tuple of a narrow `Uint` goes where a wider `Uint` is
+// declared. A ledger read arrives flat, at its narrow widths, so each circuit
+// here widens one.
+
+export ledger narrow: Vector<2, Uint<8>>;
+export ledger nested: Vector<2, Vector<2, Uint<8>>>;
+export ledger raw: Bytes<2>;
+export ledger wide: Vector<2, Uint<16>>;
+export ledger rows: Vector<2, Vector<2, Uint<16>>>;
+export ledger seen: Set<Uint<16>>;
+
+export circuit fill(a: Uint<8>, b: Uint<8>, r: Bytes<2>): [] {
+  narrow = disclose([a, b]);
+  nested = disclose([[a, b], [b, a]]);
+  raw = disclose(r);
+}
+
+export circuit widen_cell(): [] {
+  wide = narrow;
+}
+
+// The outer tuple is a literal, and each of its elements is a flat read.
+export circuit widen_rows(): [] {
+  rows = [narrow, narrow];
+}
+
+export circuit widen_hash(): Bytes<32> {
+  return persistentHash<Vector<2, Uint<16>>>(narrow);
+}
+
+export circuit widen_result(): Vector<2, Uint<16>> {
+  return narrow;
+}
+
+circuit hash_row(row: Vector<2, Uint<16>>): Bytes<32> {
+  return persistentHash<Vector<2, Uint<16>>>(row);
+}
+
+export circuit widen_map_row(): Vector<2, Bytes<32>> {
+  return map(hash_row, nested);
+}
+
+circuit note(x: Uint<16>): [] {
+  seen.insert(disclose(x));
+}
+
+export circuit widen_map_element(): [] {
+  map(note, narrow);
+}
+
+export circuit widen_map_byte(): [] {
+  map(note, raw);
+}
+
+circuit keep(last: Vector<2, Uint<16>>, row: Vector<2, Uint<16>>): Vector<2, Uint<16>> {
+  return row;
+}
+
+export circuit widen_fold(): Bytes<32> {
+  return persistentHash<Vector<2, Uint<16>>>(fold(keep, narrow, nested));
+}

@@ -8,7 +8,7 @@
 
 use midnight_onchain_runtime::ops::{LogEventType, VersionedLogItem};
 use midnight_typed_state::{
-    Aligned, AlignedValue, Alignment, Bytes, InMemoryDB, InvalidBuiltinDecode, MerkleTreeDigest,
+    Aligned, Alignment, Bytes, InMemoryDB, InvalidBuiltinDecode, MerkleTreeDigest, Value,
     ValueSlice, Vector, cell_value,
 };
 
@@ -97,55 +97,46 @@ impl<const N: usize, T: Aligned> Aligned for MerkleTreePath<N, T> {
     }
 }
 
-// The bound is on `AlignedValue`, not on `Value`: a generated struct or enum
-// converts into `AlignedValue` only.
-impl<T> From<Maybe<T>> for AlignedValue
+impl<T> From<Maybe<T>> for Value
 where
-    AlignedValue: From<T>,
+    Value: From<T>,
 {
-    fn from(maybe: Maybe<T>) -> AlignedValue {
-        AlignedValue::concat([
-            &<AlignedValue as From<bool>>::from(maybe.is_some),
-            &AlignedValue::from(maybe.value),
+    fn from(maybe: Maybe<T>) -> Value {
+        Value::concat([
+            &<Value as From<bool>>::from(maybe.is_some),
+            &Value::from(maybe.value),
         ])
     }
 }
 
-impl<A, B> From<Either<A, B>> for AlignedValue
+impl<A, B> From<Either<A, B>> for Value
 where
-    AlignedValue: From<A> + From<B>,
+    Value: From<A> + From<B>,
 {
-    fn from(either: Either<A, B>) -> AlignedValue {
-        AlignedValue::concat([
-            &<AlignedValue as From<bool>>::from(either.is_left),
-            &AlignedValue::from(either.left),
-            &AlignedValue::from(either.right),
+    fn from(either: Either<A, B>) -> Value {
+        Value::concat([
+            &<Value as From<bool>>::from(either.is_left),
+            &Value::from(either.left),
+            &Value::from(either.right),
         ])
     }
 }
 
-impl From<MerkleTreePathEntry> for AlignedValue {
-    fn from(entry: MerkleTreePathEntry) -> AlignedValue {
-        AlignedValue::concat([
-            &AlignedValue::from(entry.sibling),
-            &<AlignedValue as From<bool>>::from(entry.goes_left),
-        ])
+impl From<MerkleTreePathEntry> for Value {
+    fn from(entry: MerkleTreePathEntry) -> Value {
+        Value::concat([&Value::from(entry.sibling), &Value::from(entry.goes_left)])
     }
 }
 
-impl<const N: usize, T> From<MerkleTreePath<N, T>> for AlignedValue
+impl<const N: usize, T> From<MerkleTreePath<N, T>> for Value
 where
-    AlignedValue: From<T>,
+    Value: From<T>,
 {
-    fn from(path: MerkleTreePath<N, T>) -> AlignedValue {
-        let parts: Vec<AlignedValue> = std::iter::once(AlignedValue::from(path.leaf))
-            .chain(
-                path.path
-                    .into_iter()
-                    .map(<AlignedValue as From<MerkleTreePathEntry>>::from),
-            )
-            .collect();
-        AlignedValue::concat(&parts)
+    fn from(path: MerkleTreePath<N, T>) -> Value {
+        Value::concat([
+            &Value::from(path.leaf),
+            &<Value as From<Vector<N, MerkleTreePathEntry>>>::from(path.path),
+        ])
     }
 }
 
@@ -264,7 +255,7 @@ pub enum DecodeEventError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use midnight_typed_state::{StateValue, cell_as};
+    use midnight_typed_state::{AlignedValue, StateValue, cell_as};
 
     // Distinct values in each field, so a swap of two fields shows.
 
