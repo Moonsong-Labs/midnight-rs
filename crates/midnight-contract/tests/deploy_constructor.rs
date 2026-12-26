@@ -16,9 +16,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use compact_bindgen::{AlignedValue, Bytes};
-use midnight_provider::{
-    FsPrivateStateProvider, MidnightProvider, PrivateStateProvider, SnapshotStatus,
-};
+use midnight_provider::{FsPrivateStateProvider, MidnightProvider, PrivateStateProvider};
 
 /// The pause between two passes of the background sync.
 const SYNC_PAUSE: Duration = Duration::from_secs(1);
@@ -114,7 +112,10 @@ async fn a_deploy_runs_the_constructor_and_records_its_private_state() {
     let [snapshot] = snapshots.as_slice() else {
         panic!("expected one snapshot of the deploy, got {snapshots:?}");
     };
-    assert_eq!(snapshot.status, SnapshotStatus::Confirmed);
+    assert!(
+        snapshot.block_hash.is_some(),
+        "the receipt confirms the snapshot of the deploy"
+    );
     let recorded: PrivateState =
         serde_json::from_slice(&snapshot.data).expect("the snapshot decodes");
     assert_eq!(
