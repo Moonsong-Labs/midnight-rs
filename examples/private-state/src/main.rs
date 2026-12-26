@@ -32,7 +32,7 @@
 use std::sync::Arc;
 
 use anyhow::bail;
-use midnight_core::provider::{FsPrivateStateProvider, PrivateStateProvider, SnapshotStatus};
+use midnight_core::provider::{FsPrivateStateProvider, PrivateStateProvider};
 use midnight_core::{MidnightProvider, Seed, Wallet};
 
 mod secret_counter {
@@ -119,7 +119,7 @@ async fn main() -> anyhow::Result<()> {
         println!("{}. Calling contribute()...", call + 1);
         let mut circuits = contract.circuits().with_witnesses(&SecretWitness);
         // `.send()` returns a `PendingCall` before the chain's verdict.
-        // `get_receipt` then confirms the `Pending` snapshot of the call.
+        // `get_receipt` then confirms the pending snapshot of the call.
         let pending = circuits.contribute().send().await?;
         println!("   submitted transaction {}", pending.transaction_hash());
         let returned: u16 = pending.get_receipt().await?.value;
@@ -131,13 +131,10 @@ async fn main() -> anyhow::Result<()> {
                     snapshots.len()
                 );
             };
-            if head.status != SnapshotStatus::Confirmed {
-                bail!(
-                    "get_receipt left the call's snapshot {:?}, expected Confirmed",
-                    head.status
-                );
+            if head.block_hash.is_none() {
+                bail!("get_receipt left the call's snapshot pending, expected it confirmed");
             }
-            println!("   finalized; the private-state snapshot is Confirmed");
+            println!("   finalized; the private-state snapshot is confirmed");
         }
         let total = contract.ledger().await?.total()?;
         println!("   witness disclosed {returned}; on-chain total = {total}");

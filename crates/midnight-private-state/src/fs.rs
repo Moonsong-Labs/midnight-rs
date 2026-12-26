@@ -1,69 +1,134 @@
 //! Filesystem-backed [`PrivateStateProvider`].
 //!
-//! Layout (one store root per wallet, one directory per contract address,
-//! one file per snapshot):
+//! Layout (one store root per wallet, one file per contract address):
 //!
 //! ```text
 //! <base>/
-//!   <sha256(wallet_address)>/                        # the store root of one wallet
-//!     journal.lock                                   # locked around each journal change
+//!   <sha256(wallet_address)>/         # the store root of one wallet
+//!     journal.lock                    # locked around each journal change
 //!     states/
-//!       <sha256(address)>/
-//!         address.txt                                # plaintext address marker (for export)
-//!         <020-padded-unix-nanos>-<extrinsic_hash_hex>.json
-//!           { status, extrinsicHash, blockHeight?, blockHash?, dependsOn?, data: base64 }
+//!       <sha256(address)>.json        # the journal of one contract
+//!         { address, snapshots: [{ extrinsicHash, blockHash?, data: base64 }] }
 //! ```
 //!
 //! On Unix, the store creates its directories 0700 and its files 0600.
 //!
-//! Snapshot filenames are prefixed with a 020-padded unix-nanos timestamp
-//! mostly for human inspection (sorting a directory listing gives an
-//! append-time order). The journal head is found by walking the `dependsOn`
-//! graph (the leaf snapshot is the one nothing else depends on), not by
-//! filename, so `head` stays correct after `import_private_states` rewrites
-//! filenames with new timestamps. `mark_failed` likewise walks the graph to
-//! cascade through dependents.
-//!
-//! Writes go to a `.tmp` sibling, which is synced to disk and `rename`d into
-//! place, and on Unix the directory is synced after the rename. So a crash or
-//! a power loss never leaves a half-written file. The wallet uses the same
-//! discipline.
+//! Each change writes the whole journal to a `.tmp` sibling, which is synced
+//! to disk and `rename`d into place, and on Unix the directory is synced after
+//! the rename. So a reader sees the journal before the change or after it, and
+//! a crash or a power loss never leaves a half-written file. The wallet uses
+//! the same discipline.
 
-use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
-use serde::Serialize;
-use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tracing::{debug, warn};
 
 use crate::{
-    ConflictStrategy, EncryptedExport, ExportOptions, FORMAT_STATES, ImportOptions, ImportResult,
-    PrivateStateError, PrivateStateProvider, Snapshot, SnapshotStatus, crypto,
+    EncryptedExport, ExportOptions, FORMAT_STATES, ImportOptions, ImportResult, PrivateStateError,
+    PrivateStateProvider, Snapshot, crypto,
 };
 
 const STATES_SUBDIR: &str = "states";
-const ADDRESS_MARKER: &str = "address.txt";
 const JOURNAL_LOCK: &str = "journal.lock";
 
-/// One entry in a private-state export: the address it belongs to plus the
-/// full [`Snapshot`]. The address is kept alongside so an import can recover
-/// the per-address directory.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ExportEntry {
+/// The journal of one contract. An export holds one per contract.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Journal {
     address: String,
-    snapshot: Snapshot,
+    /// Oldest first. Each snapshot builds on the one before it.
+    snapshots: Vec<Snapshot>,
+}
+
+impl Journal {
+    fn position(&self, extrinsic_hash: [u8; 32]) -> Result<usize, PrivateStateError> {
+        self.snapshots
+            .iter()
+            .position(|s| s.extrinsic_hash == extrinsic_hash)
+            .ok_or_else(|| PrivateStateError::SnapshotNotFound {
+                address: self.address.clone(),
+                extrinsic_hash: hex::encode(extrinsic_hash),
+            })
+    }
+
+    fn append_pending(
+        &mut self,
+        extrinsic_hash: [u8; 32],
+        depends_on: Option<[u8; 32]>,
+        state: &[u8],
+    ) -> Result<(), PrivateStateError> {
+        if self.position(extrinsic_hash).is_ok() {
+            return Err(PrivateStateError::SnapshotAlreadyExists {
+                address: self.address.clone(),
+                extrinsic_hash: hex::encode(extrinsic_hash),
+            });
+        }
+        let head = self.snapshots.last().map(|s| s.extrinsic_hash);
+        if head != depends_on {
+            return Err(PrivateStateError::JournalConflict {
+                address: self.address.clone(),
+                expected: depends_on.map(hex::encode),
+                found: head.map(hex::encode),
+            });
+        }
+        self.snapshots.push(Snapshot {
+            extrinsic_hash,
+            block_hash: None,
+            data: state.to_vec(),
+        });
+        Ok(())
+    }
+
+    fn confirm(
+        &mut self,
+        extrinsic_hash: [u8; 32],
+        block_hash: [u8; 32],
+    ) -> Result<(), PrivateStateError> {
+        let position = self.position(extrinsic_hash)?;
+        let snapshot = &mut self.snapshots[position];
+        if snapshot.block_hash.is_some_and(|known| known != block_hash) {
+            return Err(self.confirmed_error(position));
+        }
+        snapshot.block_hash = Some(block_hash);
+        // Keep a confirmed snapshot after a pending one: a `mark_failed` of
+        // the pending one drops both.
+        let settled = self
+            .snapshots
+            .iter()
+            .take_while(|s| s.block_hash.is_some())
+            .count();
+        self.snapshots.drain(..settled.saturating_sub(1));
+        Ok(())
+    }
+
+    fn mark_failed(&mut self, extrinsic_hash: [u8; 32]) -> Result<(), PrivateStateError> {
+        let position = self.position(extrinsic_hash)?;
+        if self.snapshots[position].block_hash.is_some() {
+            return Err(self.confirmed_error(position));
+        }
+        self.snapshots.truncate(position);
+        Ok(())
+    }
+
+    fn confirmed_error(&self, position: usize) -> PrivateStateError {
+        let snapshot = &self.snapshots[position];
+        PrivateStateError::SnapshotConfirmed {
+            address: self.address.clone(),
+            extrinsic_hash: hex::encode(snapshot.extrinsic_hash),
+            block_hash: snapshot.block_hash.map(hex::encode).unwrap_or_default(),
+        }
+    }
 }
 
 /// Filesystem [`PrivateStateProvider`] for one wallet.
 ///
-/// State lives under `<root>/states/` (one directory per address), plaintext at
-/// rest and owner-only on Unix.
+/// State lives under `<root>/states/` (one file per contract address),
+/// plaintext at rest and owner-only on Unix.
 /// [`Self::for_wallet`] puts the root at `<base>/<sha256(wallet_address)>`, and
 /// [`Self::with_default_dir`] uses `~/.midnight/private-state/` as the base.
 ///
@@ -71,14 +136,11 @@ struct ExportEntry {
 /// They do not touch the store of another wallet under the same base.
 ///
 /// Every change to a journal, `forget` and `forget_all` included, holds an
-/// exclusive lock on `<root>/journal.lock`, and so does the read of an
-/// export. So stores on one root, in one process or in several, never
-/// interleave their changes, and an export never reads a journal in the
-/// middle of a change. A call that waits for the lock of another store blocks
-/// its thread. A call that takes the lock creates the root and the lock file
-/// when they do not exist. It opens the lock file for writing, so an export
-/// fails where the caller cannot write that file, for example on a read-only
-/// filesystem.
+/// exclusive lock on `<root>/journal.lock`. So stores on one root, in one
+/// process or in several, never lose a change of each other. A call that waits
+/// for the lock of another store blocks its thread. A call that takes the lock
+/// creates the root and the lock file when they do not exist. A read takes no
+/// lock.
 ///
 /// Clones of one store share a mutex, which each change takes before the
 /// file lock. So a call that waits for a change of a clone does not block
@@ -158,101 +220,96 @@ impl FsPrivateStateProvider {
         self.root.join(STATES_SUBDIR)
     }
 
-    /// `<states>/<sha256(address)>/`, the per-address journal directory.
-    fn address_dir(&self, address: &str) -> PathBuf {
-        self.states_dir().join(hashed_name(address))
+    fn journal_path(&self, address: &str) -> PathBuf {
+        self.states_dir()
+            .join(format!("{}.json", hashed_name(address)))
     }
 
-    /// `<states>/<sha256(address)>/<nanos>-<extrinsic_hash>.json`, the file
-    /// of a new journal snapshot. The module docs say what the timestamp is
-    /// for.
-    fn new_snapshot_path(&self, address: &str, extrinsic_hash: &str) -> PathBuf {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        // 020-pad covers nanos through year ~2554; lexicographic sort matches
-        // chronological order.
-        self.address_dir(address)
-            .join(format!("{nanos:020}-{extrinsic_hash}.json"))
+    /// The journal of the contract at `address`, empty when the store holds
+    /// none.
+    fn load(&self, address: &str) -> Result<Journal, PrivateStateError> {
+        let journal = read_journal(&self.journal_path(address))?;
+        Ok(journal.unwrap_or_else(|| Journal {
+            address: address.to_owned(),
+            snapshots: Vec::new(),
+        }))
     }
 
-    /// Read every snapshot file under `<address>/`, oldest first.
-    fn load_snapshots(&self, address: &str) -> Result<Vec<(PathBuf, Snapshot)>, PrivateStateError> {
-        read_json_dir(&self.address_dir(address))
-    }
-
-    /// The journal head snapshot for `address`, picked from the `depends_on`
-    /// graph rather than filename order so it survives an import that
-    /// rewrites timestamps. A well-formed sequential journal has exactly one
-    /// leaf; `find_leaf` surfaces `InvalidFormat` for cycle / branching so
-    /// `head` and `head_extrinsic` don't silently build against an ambiguous
-    /// baseline.
-    fn head_snapshot(&self, address: &str) -> Result<Option<Snapshot>, PrivateStateError> {
-        let snaps = self
-            .load_snapshots(address)?
-            .into_iter()
-            .map(|(_, s)| s)
-            .collect();
-        find_leaf(snaps)
-    }
-
-    /// Find the file path for the snapshot with `extrinsic_hash`, if any.
-    fn find_snapshot_path(
-        &self,
-        address: &str,
-        extrinsic_hash_hex: &str,
-    ) -> Result<Option<PathBuf>, PrivateStateError> {
-        for (path, snap) in self.load_snapshots(address)? {
-            if snap.extrinsic_hash == extrinsic_hash_hex {
-                return Ok(Some(path));
-            }
+    /// Replaces the file of `journal`, or removes it for an empty journal.
+    fn save(&self, journal: &Journal) -> Result<(), PrivateStateError> {
+        let path = self.journal_path(&journal.address);
+        if journal.snapshots.is_empty() {
+            return remove_file(&path);
         }
-        Ok(None)
-    }
-
-    /// Write the plaintext address to `<address dir>/address.txt` if it isn't
-    /// already there, so an export can recover the address from a hashed
-    /// directory. If the marker exists but its content doesn't match
-    /// `address`, error out rather than silently let the wrong-address record
-    /// propagate into export payloads.
-    fn ensure_address_marker(&self, address: &str) -> Result<(), PrivateStateError> {
-        let dir = self.address_dir(address);
-        create_private_dir(&dir)?;
-        let marker = dir.join(ADDRESS_MARKER);
-        // Read without an `exists()` check first: a removal of the marker
-        // between the check and the read gives an Io error where the recreate
-        // path is right.
-        match not_found_as_none(fs::read_to_string(&marker), "read", &marker)? {
-            Some(existing) if existing.trim() != address => {
-                Err(PrivateStateError::InvalidFormat(format!(
-                    "address marker at {} holds {:?} but caller passed {:?}; \
-                     the per-address directory does not match the address it \
-                     was created for. Resolve by deleting the directory or \
-                     repairing the marker.",
-                    marker.display(),
-                    existing.trim(),
-                    address,
-                )))
-            }
-            Some(_) => Ok(()),
-            None => write_atomic(&marker, address.as_bytes()),
-        }
-    }
-
-    fn write_json_atomic<T: Serialize>(
-        &self,
-        path: &Path,
-        value: &T,
-    ) -> Result<(), PrivateStateError> {
-        let dir = path
-            .parent()
-            .ok_or_else(|| PrivateStateError::Io("path has no parent directory".into()))?;
-        create_private_dir(dir)?;
-
-        let json = serde_json::to_vec_pretty(value)
+        create_private_dir(&self.states_dir())?;
+        let json = serde_json::to_vec_pretty(journal)
             .map_err(|e| PrivateStateError::Serialize(e.to_string()))?;
-        write_atomic(path, &json)
+        write_atomic(&path, &json)
+    }
+
+    /// Export the journal of every contract in this store as a
+    /// password-encrypted envelope.
+    ///
+    /// # Errors
+    ///
+    /// - [`PrivateStateError::PasswordTooShort`] when the password is too
+    ///   short.
+    /// - Another [`PrivateStateError`] when the store cannot read a journal.
+    pub async fn export_private_states(
+        &self,
+        opts: &ExportOptions,
+    ) -> Result<EncryptedExport, PrivateStateError> {
+        opts.check_password()?;
+        let mut journals = Vec::new();
+        for path in list_dir(&self.states_dir())? {
+            if path.extension().is_some_and(|e| e == "json") {
+                journals.extend(read_journal(&path)?);
+            }
+        }
+        let export = crypto::seal(FORMAT_STATES, opts, &journals)?;
+        debug!(count = journals.len(), "exported journals");
+        Ok(export)
+    }
+
+    /// Restore the journals of an envelope that
+    /// [`Self::export_private_states`] made. The [`ConflictStrategy`] of
+    /// `opts` decides for each contract that this store already holds a
+    /// journal for.
+    ///
+    /// # Errors
+    ///
+    /// - [`PrivateStateError::Decrypt`] for a wrong password or a changed
+    ///   envelope.
+    /// - [`PrivateStateError::InvalidFormat`] for an envelope of another
+    ///   format.
+    /// - [`PrivateStateError::ImportConflict`] under
+    ///   [`ConflictStrategy::Error`]. The import then writes nothing.
+    /// - Another [`PrivateStateError`] when the store fails. A failed write
+    ///   keeps the journals that the import already wrote.
+    ///
+    /// [`ConflictStrategy`]: crate::ConflictStrategy
+    /// [`ConflictStrategy::Error`]: crate::ConflictStrategy::Error
+    pub async fn import_private_states(
+        &self,
+        data: &EncryptedExport,
+        opts: &ImportOptions,
+    ) -> Result<ImportResult, PrivateStateError> {
+        let journals: Vec<Journal> = crypto::open(FORMAT_STATES, data, opts)?;
+        self.with_journal_lock(|| {
+            let mut result = ImportResult::default();
+            let mut admitted = Vec::new();
+            for journal in journals {
+                let exists = !self.load(&journal.address)?.snapshots.is_empty();
+                if result.admit(exists, opts.conflict, &journal.address)? {
+                    admitted.push(journal);
+                }
+            }
+            for journal in &admitted {
+                self.save(journal)?;
+            }
+            Ok(result)
+        })
+        .await
     }
 }
 
@@ -266,55 +323,25 @@ impl PrivateStateProvider for FsPrivateStateProvider {
         state: &[u8],
     ) -> Result<(), PrivateStateError> {
         self.with_journal_lock(|| {
-            let ext_hex = hex::encode(extrinsic_hash);
-            self.ensure_address_marker(address)?;
-            // Reject duplicates: every lookup by tx id assumes one file per id.
-            if self.find_snapshot_path(address, &ext_hex)?.is_some() {
-                return Err(PrivateStateError::SnapshotAlreadyExists {
-                    address: address.to_string(),
-                    extrinsic_hash: ext_hex,
-                });
-            }
-            // Under the journal lock the leaf can't move between this check
-            // and the write below, so requiring `depends_on` to equal the
-            // current leaf is what actually prevents branching: two concurrent
-            // calls that read the same baseline serialize here, and the second
-            // sees the first's snapshot as the new leaf and is rejected with
-            // `JournalConflict` (it must rebuild on the fresh baseline) instead
-            // of writing a sibling.
-            let expected = depends_on.map(hex::encode);
-            let current_leaf = self.head_snapshot(address)?.map(|s| s.extrinsic_hash);
-            if current_leaf != expected {
-                return Err(PrivateStateError::JournalConflict {
-                    address: address.to_string(),
-                    expected,
-                    found: current_leaf,
-                });
-            }
-            let snapshot = Snapshot {
-                status: SnapshotStatus::Pending,
-                extrinsic_hash: ext_hex.clone(),
-                block_hash: None,
-                block_height: None,
-                depends_on: expected.clone(),
-                data: state.to_vec(),
-            };
-            let path = self.new_snapshot_path(address, &ext_hex);
-            // An error tells the caller that no snapshot exists, but a failed
-            // directory sync comes after the rename. The path is new, so remove it.
-            if let Err(err) = self.write_json_atomic(&path, &snapshot) {
-                if let Err(remove) = remove_file_opt(&path) {
+            let before = self.load(address)?;
+            let mut journal = before.clone();
+            journal.append_pending(extrinsic_hash, depends_on, state)?;
+            if let Err(err) = self.save(&journal) {
+                // An error tells the caller that no snapshot exists, but a
+                // failed directory sync comes after the rename.
+                if let Err(restore) = self.save(&before) {
                     warn!(
-                        path = %path.display(),
-                        error = %remove,
-                        "a failed append left its snapshot; remove the file before the next call"
+                        address,
+                        error = %restore,
+                        "the journal can hold the snapshot of a failed append; \
+                         check its head before the next call"
                     );
                 }
                 return Err(err);
             }
             debug!(
                 address,
-                extrinsic_hash = %ext_hex,
+                extrinsic_hash = %hex::encode(extrinsic_hash),
                 "appended pending snapshot"
             );
             Ok(())
@@ -326,61 +353,16 @@ impl PrivateStateProvider for FsPrivateStateProvider {
         &self,
         address: &str,
         extrinsic_hash: [u8; 32],
-        block_height: Option<u64>,
         block_hash: [u8; 32],
     ) -> Result<(), PrivateStateError> {
         self.with_journal_lock(|| {
-            let ext_hex = hex::encode(extrinsic_hash);
-            let block_hash_hex = hex::encode(block_hash);
-            let path = self.find_snapshot_path(address, &ext_hex)?.ok_or_else(|| {
-                PrivateStateError::SnapshotNotFound {
-                    address: address.to_string(),
-                    extrinsic_hash: ext_hex.clone(),
-                }
-            })?;
-            let mut snap: Snapshot = read_json_opt(&path)?.ok_or_else(|| {
-                PrivateStateError::Io(format!("snapshot disappeared at {}", path.display()))
-            })?;
-            // Confirmed is terminal. Idempotency keys on `block_hash` only,
-            // because the block hash uniquely identifies the block on chain;
-            // `block_height` is a derived property of that block, so a stored
-            // `None` height with a matching `block_hash` is just a less
-            // populated copy of the same record. Same-hash re-confirms succeed,
-            // and a None → Some(h) upgrade fills in the height without an
-            // error. Conflicting hashes (genuine corruption) still error.
-            if snap.status == SnapshotStatus::Confirmed {
-                let same_hash = snap.block_hash.as_deref() == Some(&block_hash_hex);
-                if !same_hash {
-                    return Err(PrivateStateError::InvalidFormat(format!(
-                        "snapshot already confirmed with a different block; \
-                         address={address}, extrinsic_hash={ext_hex}, \
-                         existing=(height={:?}, hash={:?}), \
-                         requested=(height={block_height:?}, hash={block_hash_hex})",
-                        snap.block_height, snap.block_hash,
-                    )));
-                }
-                // Same block, possibly enriching the height. Persist only when
-                // we'd actually add information, so the file isn't rewritten
-                // for a pure no-op.
-                if snap.block_height.is_none() && block_height.is_some() {
-                    snap.block_height = block_height;
-                    self.write_json_atomic(&path, &snap)?;
-                }
-                return Ok(());
-            }
-            snap.status = SnapshotStatus::Confirmed;
-            snap.block_height = block_height;
-            snap.block_hash = Some(block_hash_hex);
-            self.write_json_atomic(&path, &snap)?;
-            debug!(
-                address,
-                extrinsic_hash = %ext_hex,
-                block_height = ?block_height,
-                "confirmed snapshot"
-            );
-            Ok(())
+            let mut journal = self.load(address)?;
+            journal.confirm(extrinsic_hash, block_hash)?;
+            self.save(&journal)
         })
-        .await
+        .await?;
+        debug!(address, extrinsic_hash = %hex::encode(extrinsic_hash), "confirmed snapshot");
+        Ok(())
     }
 
     async fn mark_failed(
@@ -388,495 +370,49 @@ impl PrivateStateProvider for FsPrivateStateProvider {
         address: &str,
         extrinsic_hash: [u8; 32],
     ) -> Result<(), PrivateStateError> {
-        self.with_journal_lock(|| cascade_drop(self, address, &hex::encode(extrinsic_hash)))
-            .await?;
+        self.with_journal_lock(|| {
+            let mut journal = self.load(address)?;
+            journal.mark_failed(extrinsic_hash)?;
+            self.save(&journal)
+        })
+        .await?;
         debug!(address, extrinsic_hash = %hex::encode(extrinsic_hash), "marked snapshot failed");
         Ok(())
     }
 
-    async fn snapshots(&self, address: &str) -> Result<Vec<Snapshot>, PrivateStateError> {
-        // Topologically sorted by `depends_on` so callers see a causal order
-        // that survives import (which rewrites filename timestamps).
-        Ok(topo_sort(
-            self.load_snapshots(address)?
-                .into_iter()
-                .map(|(_, s)| s)
-                .collect(),
-        ))
-    }
-
-    /// Both fields come from a single `head_snapshot` call so a concurrent
-    /// `append_pending` can't produce a torn read where `data` and
-    /// `extrinsic_hash` come from different journal versions.
     async fn head_with_extrinsic(
         &self,
         address: &str,
     ) -> Result<Option<(Vec<u8>, [u8; 32])>, PrivateStateError> {
-        let Some(snap) = self.head_snapshot(address)? else {
-            return Ok(None);
-        };
-        let ext = parse_hash(&snap.extrinsic_hash)?;
-        Ok(Some((snap.data, ext)))
+        let head = self.load(address)?.snapshots.pop();
+        Ok(head.map(|s| (s.data, s.extrinsic_hash)))
+    }
+
+    async fn snapshots(&self, address: &str) -> Result<Vec<Snapshot>, PrivateStateError> {
+        Ok(self.load(address)?.snapshots)
     }
 
     async fn forget(&self, address: &str) -> Result<(), PrivateStateError> {
-        self.with_journal_lock(|| clear_dir(&self.address_dir(address)))
+        self.with_journal_lock(|| remove_file(&self.journal_path(address)))
             .await
     }
 
     async fn forget_all(&self) -> Result<(), PrivateStateError> {
-        self.with_journal_lock(|| clear_dir(&self.states_dir()))
-            .await
-    }
-
-    /// Errors with [`PrivateStateError::InvalidFormat`] when a journal is
-    /// malformed (more than one head, a cycle, or a missing parent), because
-    /// an import refuses such a journal. Errors with [`PrivateStateError::Io`]
-    /// when the caller cannot write `<root>/journal.lock`, for example on a
-    /// read-only filesystem. The journal lock covers the read of the journals,
-    /// not the encryption.
-    async fn export_private_states(
-        &self,
-        opts: &ExportOptions,
-    ) -> Result<EncryptedExport, PrivateStateError> {
-        opts.check_password()?;
-        let entries = self
-            .with_journal_lock(|| collect_export_entries(self))
+        let dir = self.states_dir();
+        self.with_journal_lock(|| not_found_as_none(fs::remove_dir_all(&dir), "clear", &dir))
             .await?;
-        let export = crypto::seal(FORMAT_STATES, opts, &entries)?;
-        debug!(count = entries.len(), "exported snapshot journal");
-        Ok(export)
-    }
-
-    async fn import_private_states(
-        &self,
-        data: &EncryptedExport,
-        opts: &ImportOptions,
-    ) -> Result<ImportResult, PrivateStateError> {
-        let entries = crypto::open(FORMAT_STATES, data, opts)?;
-        self.with_journal_lock(|| apply_import_entries(self, entries, opts.conflict))
-            .await
+        Ok(())
     }
 }
 
-// ---------------------------------------------------------------------------
-// Internal helpers
-// ---------------------------------------------------------------------------
-
-/// The journal leaf: the snapshot whose extrinsic_hash isn't referenced by
-/// any other snapshot's `depends_on`. A well-formed sequential journal has
-/// exactly one leaf AND every snapshot is reachable from a root via
-/// `depends_on`. Returns:
-///
-/// - `Ok(None)` if the journal is empty.
-/// - `Ok(Some(snap))` if there is exactly one leaf and the journal is
-///   acyclic (every snapshot is reachable from a root).
-/// - `Err(InvalidFormat)` if the journal is non-empty but malformed:
-///   - zero leaves (every snapshot is referenced; only possible if the
-///     graph is one big cycle),
-///   - more than one leaf (branching, e.g., from two concurrent
-///     `append_pending` calls sharing a parent),
-///   - an isolated cycle alongside a valid root-leaf (some snapshots
-///     unreachable from any root; detected via topo-sort reachability).
-///
-/// In every error case the caller can't safely pick a witness baseline.
-/// Resolve via `mark_failed` until the journal is
-/// single-leafed and fully reachable again.
-fn find_leaf(snapshots: Vec<Snapshot>) -> Result<Option<Snapshot>, PrivateStateError> {
-    if snapshots.is_empty() {
-        return Ok(None);
-    }
-    let total = snapshots.len();
-    let referenced: HashSet<String> = snapshots
-        .iter()
-        .filter_map(|s| s.depends_on.clone())
-        .collect();
-    let mut leaves: Vec<Snapshot> = snapshots
-        .iter()
-        .filter(|s| !referenced.contains(&s.extrinsic_hash))
-        .cloned()
-        .collect();
-
-    if leaves.is_empty() {
-        return Err(PrivateStateError::InvalidFormat(
-            "malformed journal: no leaf snapshot (depends_on cycle)".into(),
-        ));
-    }
-    if leaves.len() > 1 {
-        // Sort leaf hashes so the error is deterministic across directory
-        // iteration orderings.
-        let mut hashes: Vec<String> = leaves.into_iter().map(|s| s.extrinsic_hash).collect();
-        hashes.sort();
-        return Err(PrivateStateError::InvalidFormat(format!(
-            "malformed journal: {} leaves (branching); resolve via \
-             mark_failed. leaves=[{}]",
-            hashes.len(),
-            hashes.join(", ")
-        )));
-    }
-    // One leaf, but we still need to rule out an isolated cycle hiding
-    // alongside this valid root-leaf chain (e.g., {A_root, B<->C}). Do a
-    // BFS from every root (snapshot with `depends_on=None`) following
-    // child edges; anything not reached belongs to a cycle.
-    let by_hash: HashMap<&str, &Snapshot> = snapshots
-        .iter()
-        .map(|s| (s.extrinsic_hash.as_str(), s))
-        .collect();
-    let roots = snapshots
-        .iter()
-        .filter(|s| s.depends_on.is_none())
-        .map(|s| s.extrinsic_hash.as_str())
-        .collect();
-    let reachable: HashSet<&str> = walk_children(&snapshots, roots).into_iter().collect();
-    if reachable.len() != total {
-        let mut orphans: Vec<String> = by_hash
-            .keys()
-            .filter(|h| !reachable.contains(*h))
-            .map(|h| h.to_string())
-            .collect();
-        orphans.sort();
-        // Distinguish two unreachable shapes so the message points the
-        // user at the right tool. "Cycle" is the case where every
-        // unreachable snapshot's `depends_on` parent IS in the journal,
-        // but follows a cycle that excludes it from any root walk.
-        // "Orphan chain" is the case where at least one unreachable
-        // snapshot's parent is missing entirely (corrupted import /
-        // hand-edited file) so the chain can't be re-rooted without
-        // restoring the missing parent.
-        let all_parents_present = orphans.iter().all(|h| {
-            // SAFETY: orphan came from by_hash.keys, so it's a known hash.
-            by_hash[h.as_str()]
-                .depends_on
-                .as_deref()
-                .is_none_or(|p| by_hash.contains_key(p))
-        });
-        let reason = if all_parents_present {
-            "cycle (every unreachable snapshot's parent is in the journal \
-             but forms a closed loop)"
-        } else {
-            "orphan chain (at least one unreachable snapshot's \
-             `depends_on` parent is missing from the journal)"
-        };
-        return Err(PrivateStateError::InvalidFormat(format!(
-            "malformed journal: {} unreachable snapshot(s); {reason}. \
-             Resolve via mark_failed. unreachable=[{}]",
-            total - reachable.len(),
-            orphans.join(", ")
-        )));
-    }
-    Ok(leaves.pop())
-}
-
-/// Topologically sort snapshots so roots (no `depends_on`) come first and
-/// each snapshot follows its parent. Within one parent the order is
-/// extrinsic_hash-lexicographic so the result is deterministic.
-fn topo_sort(snapshots: Vec<Snapshot>) -> Vec<Snapshot> {
-    let mut by_hash: HashMap<String, Snapshot> = snapshots
-        .into_iter()
-        .map(|s| (s.extrinsic_hash.clone(), s))
-        .collect();
-
-    let mut roots: Vec<&str> = by_hash
-        .values()
-        .filter(|s| s.depends_on.is_none())
-        .map(|s| s.extrinsic_hash.as_str())
-        .collect();
-    roots.sort_unstable();
-    let order: Vec<String> = walk_children(by_hash.values(), roots)
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
-
-    let mut out: Vec<Snapshot> = order.iter().filter_map(|h| by_hash.remove(h)).collect();
-    // Orphans (snapshot whose `depends_on` points at a missing parent) won't
-    // be reached by the BFS; append them in hash order so they're still
-    // included in the inventory.
-    let mut orphans: Vec<Snapshot> = by_hash.into_values().collect();
-    orphans.sort_by(|a, b| a.extrinsic_hash.cmp(&b.extrinsic_hash));
-    out.extend(orphans);
-    out
-}
-
-/// The hashes reachable from `starts` along child edges (a child's
-/// `depends_on` names its parent), breadth first. Each hash appears once, and
-/// every child comes after its parent. Siblings come in hash order.
-fn walk_children<'a>(
-    snapshots: impl IntoIterator<Item = &'a Snapshot>,
-    starts: Vec<&'a str>,
-) -> Vec<&'a str> {
-    use std::collections::VecDeque;
-
-    let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
-    for s in snapshots {
-        if let Some(parent) = s.depends_on.as_deref() {
-            children.entry(parent).or_default().push(&s.extrinsic_hash);
-        }
-    }
-    for siblings in children.values_mut() {
-        siblings.sort_unstable();
-    }
-
-    let mut visited = HashSet::new();
-    let mut order = Vec::new();
-    let mut queue: VecDeque<&str> = starts.into();
-    while let Some(hash) = queue.pop_front() {
-        if !visited.insert(hash) {
-            continue;
-        }
-        order.push(hash);
-        if let Some(cs) = children.get(hash) {
-            queue.extend(cs);
-        }
-    }
-    order
-}
-
-/// Cascade-drop a snapshot and every snapshot that transitively depends on
-/// it. Walks the dependency graph (`depends_on` edges) starting from
-/// `start_hash`, collects every reachable extrinsic_hash, then deletes the
-/// corresponding files and syncs their directory. Errors with
-/// [`PrivateStateError::SnapshotNotFound`] if `start_hash` is not present.
-fn cascade_drop(
-    provider: &FsPrivateStateProvider,
-    address: &str,
-    start_hash: &str,
-) -> Result<(), PrivateStateError> {
-    let snapshots = provider.load_snapshots(address)?;
-    if !snapshots
-        .iter()
-        .any(|(_, s)| s.extrinsic_hash == start_hash)
-    {
-        return Err(PrivateStateError::SnapshotNotFound {
-            address: address.to_string(),
-            extrinsic_hash: start_hash.to_string(),
-        });
-    }
-    let path_by_hash: HashMap<&str, &Path> = snapshots
-        .iter()
-        .map(|(path, s)| (s.extrinsic_hash.as_str(), path.as_path()))
-        .collect();
-    let doomed = walk_children(snapshots.iter().map(|(_, s)| s), vec![start_hash]);
-
-    // Delete child-first (the reverse of the walk order) and stop at the
-    // first failure, so a partial cascade is always recoverable. The doomed
-    // set is the start snapshot plus everything that (transitively) depends
-    // on it. Deleting a parent before its child and then failing would leave
-    // the surviving child an orphan whose `depends_on` points at a
-    // now-missing parent, which `find_leaf` rejects. Deleting children
-    // before parents means every surviving doomed snapshot still has its
-    // parent on disk, so the journal stays a valid chain and re-running
-    // `mark_failed` resumes the drop from where it stopped.
-    for hash in doomed.into_iter().rev() {
-        if let Some(path) = path_by_hash.get(hash) {
-            remove_file_opt(path).map_err(|e| {
-                PrivateStateError::Io(format!(
-                    "cascade_drop on {address} stopped at snapshot {hash} ({}): {e}; \
-                     re-run mark_failed to resume",
-                    path.display()
-                ))
-            })?;
-        }
-    }
-    let dir = provider.address_dir(address);
-    sync_dir(&dir).map_err(|e| PrivateStateError::Io(format!("sync {}: {e}", dir.display())))
-}
-
-/// Walk the per-address journal directories, collecting every snapshot
-/// alongside the address it belongs to. The address is recovered from the
-/// `address.txt` marker each per-address dir holds. Errors with
-/// [`PrivateStateError::InvalidFormat`] for a journal that [`find_leaf`]
-/// refuses.
-fn collect_export_entries(
-    provider: &FsPrivateStateProvider,
-) -> Result<Vec<ExportEntry>, PrivateStateError> {
-    let mut out: Vec<ExportEntry> = Vec::new();
-    for dir in list_dir(&provider.states_dir())? {
-        if !dir.is_dir() {
-            continue;
-        }
-        let addr_marker = dir.join(ADDRESS_MARKER);
-        let Some(address) =
-            not_found_as_none(fs::read_to_string(&addr_marker), "read", &addr_marker)?
-        else {
-            continue;
-        };
-        let address = address.trim().to_string();
-        // Cross-check the marker against the directory name: the directory
-        // hash is the source of truth, so a tampered or stale marker must
-        // not silently rebind snapshots through an export/import round-trip.
-        let expected = provider.address_dir(&address);
-        if dir != expected {
-            return Err(PrivateStateError::InvalidFormat(format!(
-                "address marker at {} holds {:?} whose sha256 does not match \
-                 the directory name (expected directory {})",
-                addr_marker.display(),
-                address,
-                expected.display(),
-            )));
-        }
-        let snapshots: Vec<Snapshot> = read_json_dir(&dir)?.into_iter().map(|(_, s)| s).collect();
-        find_leaf(snapshots.clone()).map_err(|e| {
-            PrivateStateError::InvalidFormat(format!("cannot export the journal at {address}: {e}"))
-        })?;
-        out.extend(snapshots.into_iter().map(|snapshot| ExportEntry {
-            address: address.clone(),
-            snapshot,
-        }));
-    }
-    Ok(out)
-}
-
-/// Replay a snapshot stream into the per-address journal, honouring the
-/// conflict strategy. Snapshots for the same `(address, extrinsic_hash)`
-/// collide; everything else lives side-by-side.
-///
-/// Detect-before-mutate posture: every validation pass runs against an
-/// in-memory simulation of the merged journal, so any failure (hex parse,
-/// payload dedupe, conflict under `Error`, status monotonicity under
-/// `Overwrite`, post-merge `find_leaf` graph health) aborts before any
-/// file is written. The destination is therefore either fully updated or
-/// untouched.
-///
-/// Performance: snapshots for each touched address are loaded exactly
-/// once into a `HashMap<extrinsic_hash, PathBuf>`, so an N-entry import
-/// against an M-snapshot directory costs O(M + N) reads instead of the
-/// previous O(N * M) per-entry directory scans.
-fn apply_import_entries(
-    provider: &FsPrivateStateProvider,
-    entries: Vec<ExportEntry>,
-    conflict: ConflictStrategy,
-) -> Result<ImportResult, PrivateStateError> {
-    use std::collections::HashMap;
-
-    // Pass 1: validate hex on every snapshot's hash fields.
-    for entry in &entries {
-        validate_hash_field("extrinsic_hash", Some(&entry.snapshot.extrinsic_hash))?;
-        validate_hash_field("depends_on", entry.snapshot.depends_on.as_deref())?;
-        validate_hash_field("block_hash", entry.snapshot.block_hash.as_deref())?;
-    }
-
-    // Pass 2: reject duplicate (address, extrinsic_hash) pairs within the
-    // payload itself.
-    let mut seen_in_payload: HashSet<(String, String)> = HashSet::with_capacity(entries.len());
-    for entry in &entries {
-        let key = (entry.address.clone(), entry.snapshot.extrinsic_hash.clone());
-        if !seen_in_payload.insert(key) {
-            return Err(PrivateStateError::InvalidFormat(format!(
-                "duplicate entry in import payload: {} / {}",
-                entry.address, entry.snapshot.extrinsic_hash
-            )));
-        }
-    }
-
-    // Pass 3: load each touched address's directory once into a HashMap of
-    // (extrinsic_hash -> (path, snapshot)). Reused for the conflict check
-    // (Pass 4) and the merged-journal simulation (Pass 5).
-    let mut addresses_in_payload: HashSet<String> = HashSet::new();
-    for entry in &entries {
-        addresses_in_payload.insert(entry.address.clone());
-    }
-    let mut per_address: HashMap<String, HashMap<String, (PathBuf, Snapshot)>> = HashMap::new();
-    for address in &addresses_in_payload {
-        let mut by_hash: HashMap<String, (PathBuf, Snapshot)> = HashMap::new();
-        for (path, snap) in provider.load_snapshots(address)? {
-            by_hash.insert(snap.extrinsic_hash.clone(), (path, snap));
-        }
-        per_address.insert(address.clone(), by_hash);
-    }
-
-    // Pass 4: detect-before-mutate. For each entry, decide against the
-    // destination (using the cached HashMap) whether to write it, and stage
-    // the target path of the write. No on-disk changes yet.
-    let mut staged: Vec<(ExportEntry, Option<PathBuf>)> = Vec::with_capacity(entries.len());
-    let mut result = ImportResult::default();
-    for entry in entries {
-        let by_hash = per_address.get(&entry.address).expect("populated above");
-        let existing = by_hash.get(&entry.snapshot.extrinsic_hash);
-        // Status monotonicity: don't let an Overwrite import
-        // silently downgrade a Confirmed snapshot back to
-        // Pending and drop its `block_hash` / `block_height`.
-        if conflict == ConflictStrategy::Overwrite
-            && let Some((_, existing_snap)) = existing
-            && existing_snap.status == SnapshotStatus::Confirmed
-            && entry.snapshot.status == SnapshotStatus::Pending
-        {
-            return Err(PrivateStateError::InvalidFormat(format!(
-                "import would downgrade a Confirmed snapshot to \
-                 Pending at {} / {}; refusing to discard the \
-                 existing block_hash / block_height",
-                entry.address, entry.snapshot.extrinsic_hash
-            )));
-        }
-        let write = result.admit(existing.is_some(), conflict, || {
-            format!("{} / {}", entry.address, entry.snapshot.extrinsic_hash)
-        })?;
-        let target = write.then(|| match existing {
-            Some((path, _)) => path.clone(),
-            None => provider.new_snapshot_path(&entry.address, &entry.snapshot.extrinsic_hash),
-        });
-        // Update the in-memory view so Pass 5 can validate the merged
-        // journal without touching disk.
-        if target.is_some() {
-            per_address
-                .get_mut(&entry.address)
-                .expect("populated above")
-                .insert(
-                    entry.snapshot.extrinsic_hash.clone(),
-                    (PathBuf::new(), entry.snapshot.clone()),
-                );
-        }
-        staged.push((entry, target));
-    }
-
-    // Pass 5: run `find_leaf` on every address in the payload (even ones
-    // that only saw `Skip` actions), so a pre-existing malformed journal
-    // surfaces here instead of at the next contract call. Validating Skip
-    // addresses also catches the case where the import silently no-op'd
-    // against a broken destination.
-    for address in &addresses_in_payload {
-        let snaps: Vec<Snapshot> = per_address[address]
-            .values()
-            .map(|(_, s)| s.clone())
-            .collect();
-        if let Err(e) = find_leaf(snaps) {
-            return Err(PrivateStateError::InvalidFormat(format!(
-                "import produced a malformed journal at {address}: {e}"
-            )));
-        }
-    }
-
-    // Pass 6: commit. Every prior pass ran on borrowed data; the only IO
-    // failures left are filesystem-level (ENOSPC etc.), which we surface
-    // as `Io` like any other write.
-    for (entry, target) in staged {
-        provider.ensure_address_marker(&entry.address)?;
-        if let Some(path) = target {
-            provider.write_json_atomic(&path, &entry.snapshot)?;
-        }
-    }
-    Ok(result)
-}
-
-/// Verify that `field` (when present) is a 32-byte hex string. Used by the
-/// import path so a malformed payload errors out before mutating the store.
-fn validate_hash_field(name: &str, field: Option<&str>) -> Result<(), PrivateStateError> {
-    let Some(s) = field else {
-        return Ok(());
-    };
-    // Internally produced hashes always go through `hex::encode` (lowercase).
-    // Reject uppercase here so an import with mixed-case hex can't end up
-    // byte-unequal to an internally produced hash with the same value,
-    // which would silently break `HashSet<String>`-based comparisons in
-    // `find_leaf` and `find_snapshot_path`.
-    let is_lowercase_hex = s.len() == 64
-        && s.bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
-    if !is_lowercase_hex {
-        return Err(PrivateStateError::InvalidFormat(format!(
-            "field `{name}` is not 32 bytes of lowercase hex: {s}"
-        )));
-    }
-    Ok(())
+/// The journal in the file at `path`, or `None` when no file exists.
+fn read_journal(path: &Path) -> Result<Option<Journal>, PrivateStateError> {
+    not_found_as_none(fs::read(path), "read", path)?
+        .map(|bytes| {
+            serde_json::from_slice(&bytes)
+                .map_err(|e| PrivateStateError::Serialize(format!("{}: {e}", path.display())))
+        })
+        .transpose()
 }
 
 /// The paths of the entries in `dir`, or none when `dir` does not exist. Any
@@ -891,22 +427,6 @@ fn list_dir(dir: &Path) -> Result<Vec<PathBuf>, PrivateStateError> {
     entries
         .map(|entry| entry.map(|e| e.path()).map_err(io_err))
         .collect()
-}
-
-/// Every `*.json` record in `dir` with its path, sorted by file name. Empty
-/// when `dir` does not exist.
-fn read_json_dir<T: DeserializeOwned>(dir: &Path) -> Result<Vec<(PathBuf, T)>, PrivateStateError> {
-    let mut out = Vec::new();
-    for path in list_dir(dir)? {
-        if path.extension().and_then(|s| s.to_str()) != Some("json") {
-            continue;
-        }
-        if let Some(record) = read_json_opt(&path)? {
-            out.push((path, record));
-        }
-    }
-    out.sort_by(|a, b| a.0.file_name().cmp(&b.0.file_name()));
-    Ok(out)
 }
 
 /// Opens the lock file at `path`, created with mode 0600 on Unix.
@@ -947,10 +467,15 @@ fn write_atomic(path: &Path, contents: &[u8]) -> Result<(), PrivateStateError> {
         .map_err(|e| PrivateStateError::Io(format!("write {}: {e}", tmp.display())))?;
     fs::rename(&tmp, path)
         .map_err(|e| PrivateStateError::Io(format!("rename into {}: {e}", path.display())))?;
-    let dir = path
-        .parent()
-        .ok_or_else(|| PrivateStateError::Io("path has no parent directory".into()))?;
-    sync_dir(dir).map_err(|e| PrivateStateError::Io(format!("sync {}: {e}", dir.display())))
+    sync_parent(path)
+}
+
+/// Removes the file at `path`, when it exists, and syncs its directory.
+fn remove_file(path: &Path) -> Result<(), PrivateStateError> {
+    match not_found_as_none(fs::remove_file(path), "remove", path)? {
+        Some(()) => sync_parent(path),
+        None => Ok(()),
+    }
 }
 
 /// Writes `contents` to a new file at `path` and syncs it to disk. On Unix, the
@@ -974,14 +499,18 @@ fn create_owner_only_file(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     file.sync_all()
 }
 
-/// Syncs the entries of `dir` to disk, so a rename or a removal in `dir`
+/// Syncs the directory of `path` to disk, so a rename or a removal of `path`
 /// persists after a power loss. Other platforms skip it, because
 /// `File::open` fails on a directory on Windows.
-fn sync_dir(dir: &Path) -> std::io::Result<()> {
+fn sync_parent(path: &Path) -> Result<(), PrivateStateError> {
     #[cfg(unix)]
-    fs::File::open(dir)?.sync_all()?;
+    if let Some(dir) = path.parent() {
+        fs::File::open(dir)
+            .and_then(|dir| dir.sync_all())
+            .map_err(|e| PrivateStateError::Io(format!("sync {}: {e}", dir.display())))?;
+    }
     #[cfg(not(unix))]
-    let _ = dir;
+    let _ = path;
     Ok(())
 }
 
@@ -1002,38 +531,13 @@ fn not_found_as_none<T>(
     }
 }
 
-fn read_json_opt<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, PrivateStateError> {
-    not_found_as_none(fs::read(path), "read", path)?
-        .map(|bytes| {
-            serde_json::from_slice(&bytes)
-                .map_err(|e| PrivateStateError::Serialize(format!("{}: {e}", path.display())))
-        })
-        .transpose()
-}
-
-fn remove_file_opt(path: &Path) -> Result<(), PrivateStateError> {
-    not_found_as_none(fs::remove_file(path), "remove", path)?;
-    Ok(())
-}
-
-fn clear_dir(dir: &Path) -> Result<(), PrivateStateError> {
-    not_found_as_none(fs::remove_dir_all(dir), "clear", dir)?;
-    Ok(())
-}
-
-fn parse_hash(s: &str) -> Result<[u8; 32], PrivateStateError> {
-    let bytes = hex::decode(s)
-        .map_err(|e| PrivateStateError::InvalidFormat(format!("hash is not valid hex: {e}")))?;
-    bytes.try_into().map_err(|v: Vec<u8>| {
-        PrivateStateError::InvalidFormat(format!("hash must be 32 bytes; got {}", v.len()))
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ConflictStrategy;
 
     const PW: &str = "a-sufficiently-long-password";
+    const ADDRESS: &str = "0200aa";
 
     fn provider() -> (tempfile::TempDir, FsPrivateStateProvider) {
         let dir = tempfile::TempDir::new().unwrap();
@@ -1045,459 +549,71 @@ mod tests {
         [seed; 32]
     }
 
-    fn pending(hash: u8, parent: Option<u8>, data: &[u8]) -> Snapshot {
-        Snapshot {
-            status: SnapshotStatus::Pending,
-            extrinsic_hash: hex::encode(ext(hash)),
-            block_hash: None,
-            block_height: None,
-            depends_on: parent.map(|p| hex::encode(ext(p))),
-            data: data.to_vec(),
-        }
-    }
-
-    /// Write `snap` into the journal of `address` in the layout of
-    /// `append_pending`, but without its checks.
-    fn write_raw(p: &FsPrivateStateProvider, address: &str, snap: &Snapshot) {
-        p.ensure_address_marker(address).unwrap();
-        let path = p.new_snapshot_path(address, &snap.extrinsic_hash);
-        p.write_json_atomic(&path, snap).unwrap();
-    }
-
-    // Seal and open by hand, not with `crypto::seal` and `crypto::open`, so
-    // that these fixtures check the aad == format rule on their own.
-    fn envelope(format: &str, payload: &impl Serialize) -> EncryptedExport {
-        let bytes = serde_json::to_vec(payload).unwrap();
-        let (salt, ciphertext) = crypto::encrypt(PW, format.as_bytes(), &bytes).unwrap();
-        EncryptedExport {
-            format: format.to_string(),
-            salt,
-            ciphertext,
-        }
-    }
-
-    fn entries_of(export: &EncryptedExport) -> Vec<ExportEntry> {
-        let payload = crypto::decrypt(
-            PW,
-            FORMAT_STATES.as_bytes(),
-            &export.salt,
-            &export.ciphertext,
-        )
-        .unwrap();
-        serde_json::from_slice(&payload).unwrap()
-    }
-
-    #[tokio::test]
-    async fn mark_failed_cascades_to_dependents() {
-        let (_dir, p) = provider();
-        p.append_pending("0200aa", ext(1), None, b"s1")
-            .await
-            .unwrap();
-        p.append_pending("0200aa", ext(2), Some(ext(1)), b"s2")
-            .await
-            .unwrap();
-        p.append_pending("0200aa", ext(3), Some(ext(2)), b"s3")
-            .await
-            .unwrap();
-
-        // Mark the middle one as failed → head becomes the snapshot before
-        // it. The third snapshot, which transitively depends on the failed
-        // one, also gets dropped.
-        p.mark_failed("0200aa", ext(2)).await.unwrap();
-        let snaps = p.snapshots("0200aa").await.unwrap();
-        assert_eq!(snaps.len(), 1);
-        assert_eq!(snaps[0].extrinsic_hash, hex::encode(ext(1)));
-        assert_eq!(p.head_extrinsic("0200aa").await.unwrap(), Some(ext(1)));
-    }
-
-    #[tokio::test]
-    async fn forget_drops_everything_for_address() {
-        let (_dir, p) = provider();
-        p.append_pending("0200aa", ext(1), None, b"s1")
-            .await
-            .unwrap();
-        p.append_pending("0200bb", ext(2), None, b"s2")
-            .await
-            .unwrap();
-        p.forget("0200aa").await.unwrap();
-        assert!(p.head("0200aa").await.unwrap().is_none());
-        assert_eq!(p.head("0200bb").await.unwrap().as_deref(), Some(&b"s2"[..]));
-    }
-
-    #[tokio::test]
-    async fn export_import_roundtrip_preserves_journal() {
-        let (_src_dir, src) = provider();
-        // `append_pending` writes the address marker; the export path reads
-        // it to recover the plaintext address.
-        src.append_pending("0200aa", ext(1), None, b"s1")
-            .await
-            .unwrap();
-        src.confirm("0200aa", ext(1), Some(10), [0xee; 32])
-            .await
-            .unwrap();
-        src.append_pending("0200aa", ext(2), Some(ext(1)), b"s2")
-            .await
-            .unwrap();
-
-        let exp = src
-            .export_private_states(&ExportOptions::new(PW))
-            .await
-            .unwrap();
-
-        let (_dst_dir, dst) = provider();
-        let res = dst
-            .import_private_states(&exp, &ImportOptions::new(PW))
-            .await
-            .unwrap();
-        assert_eq!(res.imported, 2);
-
-        let snaps = dst.snapshots("0200aa").await.unwrap();
-        assert_eq!(snaps.len(), 2);
-        assert_eq!(snaps[0].status, SnapshotStatus::Confirmed);
-        assert_eq!(snaps[1].status, SnapshotStatus::Pending);
-    }
-
-    #[tokio::test]
-    async fn head_uses_depends_on_graph_not_filename_order() {
-        // `head` must return the journal leaf (the snapshot nothing else
-        // depends on), not just the lexicographically-last filename. The
-        // export/import path rewrites filenames with new timestamps, which
-        // would silently corrupt the head if it relied on filename order.
-        //
-        // Import names the files in payload order. The leaf has the smallest
-        // hash, so a payload in hash order gives the leaf the first filename,
-        // also when two timestamps tie.
-        let (_src_dir, src) = provider();
-        src.append_pending("0200aa", ext(3), None, b"s3")
-            .await
-            .unwrap();
-        src.append_pending("0200aa", ext(2), Some(ext(3)), b"s2")
-            .await
-            .unwrap();
-        src.append_pending("0200aa", ext(1), Some(ext(2)), b"s1")
-            .await
-            .unwrap();
-
-        let exp = src
-            .export_private_states(&ExportOptions::new(PW))
-            .await
-            .unwrap();
-        let mut entries = entries_of(&exp);
-        entries.sort_by(|a, b| a.snapshot.extrinsic_hash.cmp(&b.snapshot.extrinsic_hash));
-        let leaf_first = envelope(FORMAT_STATES, &entries);
-
-        let (_dst_dir, dst) = provider();
-        dst.import_private_states(&leaf_first, &ImportOptions::new(PW))
-            .await
-            .unwrap();
-
-        assert_eq!(dst.head_extrinsic("0200aa").await.unwrap(), Some(ext(1)));
-        assert_eq!(
-            dst.head("0200aa").await.unwrap().as_deref(),
-            Some(&b"s1"[..])
-        );
-    }
-
-    #[tokio::test]
-    async fn import_rejects_duplicate_extrinsic_hash_in_payload() {
-        // Two entries with the same `(address, extrinsic_hash)` in one
-        // payload must be rejected before mutating the store. Under
-        // `ConflictStrategy::Overwrite` the conflict check admits the second
-        // copy, so without this check the first copy is written before the
-        // second fails.
-        let (_src_dir, src) = provider();
-        src.append_pending("0200aa", ext(1), None, b"s1")
-            .await
-            .unwrap();
-        let exp = src
-            .export_private_states(&ExportOptions::new(PW))
-            .await
-            .unwrap();
-
-        // Decrypt, duplicate the entry, re-encrypt, then try to import.
-        let mut entries = entries_of(&exp);
-        entries.push(entries[0].clone());
-        let dup = envelope(FORMAT_STATES, &entries);
-
-        let (_dst_dir, dst) = provider();
-        let err = dst
-            .import_private_states(
-                &dup,
-                &ImportOptions::new(PW).with_conflict(ConflictStrategy::Overwrite),
-            )
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(err, PrivateStateError::InvalidFormat(_)),
-            "expected InvalidFormat, got {err:?}"
-        );
-        // The store is untouched: no partial write from the first copy.
-        assert!(dst.head("0200aa").await.unwrap().is_none());
-    }
-
-    #[tokio::test]
-    async fn append_pending_rejects_duplicate_extrinsic_hash() {
-        // A second append with the same extrinsic_hash would leave two files
-        // that claim one tx id, and each lookup by id would then pick one of
-        // them arbitrarily.
-        let (_dir, p) = provider();
-        p.append_pending("0200aa", ext(1), None, b"s1")
-            .await
-            .unwrap();
-        let err = p
-            .append_pending("0200aa", ext(1), None, b"s1-retry")
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(err, PrivateStateError::SnapshotAlreadyExists { .. }),
-            "expected SnapshotAlreadyExists, got {err:?}"
-        );
-        // Only one file ended up on disk.
-        assert_eq!(p.snapshots("0200aa").await.unwrap().len(), 1);
-    }
-
-    #[tokio::test]
-    async fn concurrent_appends_keep_a_single_leaf() {
-        // Two stores on one root, as in two processes, race to extend the
-        // same baseline. Exactly one wins and the other gets
-        // JournalConflict, so the journal never branches.
-        //
-        // One race can miss the overlap, so the test runs many rounds.
-        for round in 0..50 {
-            let (dir, p) = provider();
-            p.append_pending("0200aa", ext(1), None, b"s1")
+    /// A store whose journal at [`ADDRESS`] holds the pending snapshots `1`
+    /// to `count`.
+    async fn store_with_pending(count: u8) -> (tempfile::TempDir, FsPrivateStateProvider) {
+        let (dir, p) = provider();
+        for seed in 1..=count {
+            let parent = (seed > 1).then(|| ext(seed - 1));
+            p.append_pending(ADDRESS, ext(seed), parent, &[seed])
                 .await
                 .unwrap();
-            // A std barrier releases both threads together. A tokio barrier
-            // queues the woken task behind the other append on one worker.
-            let barrier = Arc::new(std::sync::Barrier::new(2));
-            let append = |hash: u8, state: &'static [u8]| {
-                let p = FsPrivateStateProvider::new(dir.path());
-                let barrier = barrier.clone();
-                let rt = tokio::runtime::Handle::current();
-                tokio::task::spawn_blocking(move || {
-                    barrier.wait();
-                    rt.block_on(p.append_pending("0200aa", ext(hash), Some(ext(1)), state))
-                })
-            };
-            let (a, b) = (append(2, b"a"), append(3, b"b"));
-            let (ra, rb) = (a.await.unwrap(), b.await.unwrap());
-            let oks = [&ra, &rb].iter().filter(|r| r.is_ok()).count();
-            let conflicts = [&ra, &rb]
-                .iter()
-                .filter(|r| matches!(r, Err(PrivateStateError::JournalConflict { .. })))
-                .count();
-            assert_eq!(
-                oks, 1,
-                "round {round}: exactly one append should win: {ra:?} / {rb:?}"
-            );
-            assert_eq!(
-                conflicts, 1,
-                "round {round}: the loser should see JournalConflict"
-            );
-            assert_eq!(p.snapshots("0200aa").await.unwrap().len(), 2);
-            assert!(p.head("0200aa").await.is_ok(), "leaf must stay unique");
         }
+        (dir, p)
     }
 
-    /// A `forget` between the marker write and the snapshot write of an
-    /// append leaves a journal with no `address.txt`, which an export skips
-    /// with no error.
-    #[tokio::test]
-    async fn forget_and_forget_all_wait_for_the_journal_lock() {
-        let (dir, p) = provider();
-        p.append_pending("0200aa", ext(1), None, b"s1")
-            .await
-            .unwrap();
-        let held = open_lock_file(&dir.path().join(JOURNAL_LOCK)).unwrap();
-        held.lock().unwrap();
-
-        let rt = tokio::runtime::Handle::current();
-        let forget = {
-            let (p, rt) = (p.clone(), rt.clone());
-            std::thread::spawn(move || rt.block_on(p.forget("0200aa")))
-        };
-        let forget_all = {
-            let p = FsPrivateStateProvider::new(dir.path());
-            std::thread::spawn(move || rt.block_on(p.forget_all()))
-        };
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        assert!(
-            p.head("0200aa").await.unwrap().is_some(),
-            "a forget ran while another store held the lock"
-        );
-
-        drop(held);
-        forget.join().unwrap().unwrap();
-        forget_all.join().unwrap().unwrap();
-        assert!(p.head("0200aa").await.unwrap().is_none());
-    }
-
-    /// An export that reads during a `mark_failed` of another store can see a
-    /// child without its parent, a journal that no import restores.
-    #[tokio::test]
-    async fn an_export_waits_for_the_journal_lock() {
-        let (dir, p) = provider();
-        p.append_pending("0200aa", ext(1), None, b"s1")
-            .await
-            .unwrap();
-        let held = open_lock_file(&dir.path().join(JOURNAL_LOCK)).unwrap();
-        held.lock().unwrap();
-
-        let export = {
-            let p = FsPrivateStateProvider::new(dir.path());
-            let rt = tokio::runtime::Handle::current();
-            std::thread::spawn(move || {
-                rt.block_on(p.export_private_states(&ExportOptions::new(PW)))
-            })
-        };
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        write_raw(&p, "0200aa", &pending(2, Some(1), b"s2"));
-        drop(held);
-
-        let entries = entries_of(&export.join().unwrap().unwrap());
-        assert_eq!(
-            entries.len(),
-            2,
-            "the export read the journal while another store held the lock"
-        );
-    }
-
-    /// An import refuses a branched journal, so an export that seals one
-    /// gives a backup that fails only at the restore.
-    #[tokio::test]
-    async fn an_export_refuses_a_journal_that_an_import_refuses() {
-        let (_dir, p) = provider();
-        for (hash, parent) in [(1, None), (2, Some(1)), (3, Some(1))] {
-            write_raw(&p, "0200aa", &pending(hash, parent, b"x"));
-        }
-        let err = p
-            .export_private_states(&ExportOptions::new(PW))
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(err, PrivateStateError::InvalidFormat(ref m)
-                if m.contains("0200aa") && m.contains("branching")),
-            "expected InvalidFormat naming 0200aa, got {err:?}"
-        );
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_cascade_from_mid_chain_removes_children_before_parents() {
-        // The chain is 1 <- 5 <- 3. The cascade starts at 5, which is not a
-        // root, and its child 3 sorts below it. The read-only address
-        // directory makes the first removal fail, and the error names it.
-        use std::os::unix::fs::PermissionsExt;
-        let (_dir, p) = provider();
-        p.append_pending("0200aa", ext(1), None, b"s1")
-            .await
-            .unwrap();
-        p.append_pending("0200aa", ext(5), Some(ext(1)), b"s5")
-            .await
-            .unwrap();
-        p.append_pending("0200aa", ext(3), Some(ext(5)), b"s3")
-            .await
-            .unwrap();
-
-        let dir = p.address_dir("0200aa");
-        let orig = std::fs::metadata(&dir).unwrap().permissions();
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
-        let err = p.mark_failed("0200aa", ext(5)).await.unwrap_err();
-        std::fs::set_permissions(&dir, orig).unwrap();
-
-        let first = format!("stopped at snapshot {}", hex::encode(ext(3)));
-        assert!(
-            matches!(err, PrivateStateError::Io(ref m) if m.contains(&first)),
-            "expected the first removal at the child, got {err:?}"
-        );
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn mark_failed_that_cannot_remove_a_file_asks_for_a_rerun_and_resumes() {
-        // A failed removal must leave a valid journal, return an Io error
-        // that asks for a re-run, and finish the drop on that re-run. The
-        // read-only address directory makes the removal fail.
-        use std::os::unix::fs::PermissionsExt;
-        let (_dir, p) = provider();
-        p.append_pending("0200aa", ext(1), None, b"s1")
-            .await
-            .unwrap();
-        p.append_pending("0200aa", ext(2), Some(ext(1)), b"s2")
-            .await
-            .unwrap();
-        p.confirm("0200aa", ext(1), None, ext(9)).await.unwrap();
-
-        let dir = p.address_dir("0200aa");
-        let orig = std::fs::metadata(&dir).unwrap().permissions();
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
-
-        // Drop ext(2): removal fails under the read-only dir.
-        let err = p.mark_failed("0200aa", ext(2)).await.unwrap_err();
-        assert!(
-            matches!(err, PrivateStateError::Io(ref m) if m.contains("re-run mark_failed")),
-            "expected a recoverable Io error, got {err:?}"
-        );
-
-        // Journal is still intact and readable (nothing orphaned).
-        std::fs::set_permissions(&dir, orig).unwrap();
-        assert_eq!(p.snapshots("0200aa").await.unwrap().len(), 2);
-        assert!(p.head("0200aa").await.is_ok());
-
-        // Re-run completes the drop.
-        p.mark_failed("0200aa", ext(2)).await.unwrap();
-        let remaining = p.snapshots("0200aa").await.unwrap();
-        assert_eq!(remaining.len(), 1);
-        assert_eq!(remaining[0].extrinsic_hash, hex::encode(ext(1)));
+    async fn hashes(p: &FsPrivateStateProvider) -> Vec<[u8; 32]> {
+        let snapshots = p.snapshots(ADDRESS).await.unwrap();
+        snapshots.into_iter().map(|s| s.extrinsic_hash).collect()
     }
 
     #[tokio::test]
-    async fn head_errors_on_branching_journal() {
-        // Two snapshots sharing the same `depends_on` parent: both are leaves,
-        // so the journal has no unique head. `head` / `head_extrinsic` must
-        // surface this rather than silently picking one based on filename
-        // order.
-        let (_dir, p) = provider();
-        p.append_pending("0200aa", ext(1), None, b"s1")
-            .await
-            .unwrap();
-        p.append_pending("0200aa", ext(2), Some(ext(1)), b"a")
-            .await
-            .unwrap();
-        // `append_pending` now rejects a sibling (its `depends_on` no longer
-        // matches the leaf), so write the branching snapshot straight to
-        // disk to exercise `find_leaf`'s defense against an already-branched
-        // journal (one produced by import, manual editing, or a pre-fix
-        // version of the SDK).
-        write_raw(&p, "0200aa", &pending(3, Some(1), b"b"));
+    async fn mark_failed_drops_every_later_snapshot() {
+        let (_dir, p) = store_with_pending(3).await;
+        p.mark_failed(ADDRESS, ext(2)).await.unwrap();
+        assert_eq!(hashes(&p).await, [ext(1)]);
+    }
 
-        let err = p.head("0200aa").await.unwrap_err();
+    /// The verdicts of two calls can come in the other order. A confirm that
+    /// drops every older snapshot also drops the pending one of the first
+    /// call, whose verdict then finds nothing to settle.
+    #[tokio::test]
+    async fn a_confirm_keeps_an_older_snapshot_that_is_still_pending() {
+        let (_dir, p) = store_with_pending(3).await;
+
+        p.confirm(ADDRESS, ext(2), ext(9)).await.unwrap();
+        assert_eq!(hashes(&p).await, [ext(1), ext(2), ext(3)]);
+
+        p.confirm(ADDRESS, ext(1), ext(9)).await.unwrap();
+        assert_eq!(hashes(&p).await, [ext(2), ext(3)]);
+    }
+
+    /// The store keeps no state from before a confirmed snapshot, so a drop
+    /// of one makes the next call start from the default state.
+    #[tokio::test]
+    async fn mark_failed_refuses_a_confirmed_snapshot() {
+        let (_dir, p) = store_with_pending(1).await;
+        p.confirm(ADDRESS, ext(1), ext(9)).await.unwrap();
+
+        let err = p.mark_failed(ADDRESS, ext(1)).await.unwrap_err();
         assert!(
-            matches!(err, PrivateStateError::InvalidFormat(ref m) if m.contains("2 leaves")),
-            "expected InvalidFormat with branching message, got {err:?}"
+            matches!(err, PrivateStateError::SnapshotConfirmed { .. }),
+            "got {err:?}"
         );
-        let err = p.head_extrinsic("0200aa").await.unwrap_err();
-        assert!(
-            matches!(err, PrivateStateError::InvalidFormat(ref m) if m.contains("2 leaves")),
-            "expected InvalidFormat with branching message, got {err:?}"
-        );
+        assert_eq!(hashes(&p).await, [ext(1)]);
     }
 
     #[tokio::test]
-    async fn head_errors_on_depends_on_cycle() {
-        // Construct a cycle by hand on disk: A.depends_on = B,
-        // B.depends_on = A. `append_pending` won't let us do this through the
-        // public API (it would require a future child to predate its parent),
-        // but a corrupted directory could.
-        let (_dir, p) = provider();
-        write_raw(&p, "0200aa", &pending(0xAA, Some(0xBB), b"a"));
-        write_raw(&p, "0200aa", &pending(0xBB, Some(0xAA), b"b"));
+    async fn confirm_is_idempotent_but_refuses_another_block() {
+        let (_dir, p) = store_with_pending(1).await;
+        p.confirm(ADDRESS, ext(1), [0xbb; 32]).await.unwrap();
+        p.confirm(ADDRESS, ext(1), [0xbb; 32]).await.unwrap();
 
-        let err = p.head("0200aa").await.unwrap_err();
+        let err = p.confirm(ADDRESS, ext(1), [0xcc; 32]).await.unwrap_err();
         assert!(
-            matches!(err, PrivateStateError::InvalidFormat(ref m) if m.contains("no leaf")),
-            "expected InvalidFormat with cycle message, got {err:?}"
+            matches!(err, PrivateStateError::SnapshotConfirmed { ref block_hash, .. }
+                if *block_hash == "bb".repeat(32)),
+            "got {err:?}"
         );
     }
 
@@ -1505,11 +621,8 @@ mod tests {
     async fn mark_failed_errors_on_unknown_hash() {
         // Matches `confirm`'s SnapshotNotFound semantics so a typo doesn't
         // silently no-op.
-        let (_dir, p) = provider();
-        p.append_pending("0200aa", ext(1), None, b"s1")
-            .await
-            .unwrap();
-        let err = p.mark_failed("0200aa", ext(42)).await.unwrap_err();
+        let (_dir, p) = store_with_pending(1).await;
+        let err = p.mark_failed(ADDRESS, ext(42)).await.unwrap_err();
         assert!(
             matches!(err, PrivateStateError::SnapshotNotFound { .. }),
             "expected SnapshotNotFound, got {err:?}"
@@ -1517,321 +630,167 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn confirm_is_idempotent_but_rejects_conflicting_reconfirm() {
-        let (_dir, p) = provider();
-        p.append_pending("0200aa", ext(1), None, b"s1")
-            .await
-            .unwrap();
-        p.confirm("0200aa", ext(1), Some(42), [0xbb; 32])
-            .await
-            .unwrap();
-        // Same block info: idempotent Ok.
-        p.confirm("0200aa", ext(1), Some(42), [0xbb; 32])
-            .await
-            .unwrap();
-        // Same block hash but height absent: still idempotent, since the
-        // hash uniquely identifies the block and `None` is just a less
-        // populated copy of the same record.
-        p.confirm("0200aa", ext(1), None, [0xbb; 32]).await.unwrap();
-        let snap = &p.snapshots("0200aa").await.unwrap()[0];
-        assert_eq!(snap.block_height, Some(42));
-        // Different block hash: refuse.
+    async fn append_pending_rejects_duplicate_extrinsic_hash() {
+        // The second append names the head as its parent, as a retry after a
+        // read of the journal does, so only the check of the hash refuses it.
+        let (_dir, p) = store_with_pending(1).await;
         let err = p
-            .confirm("0200aa", ext(1), Some(42), [0xcc; 32])
+            .append_pending(ADDRESS, ext(1), Some(ext(1)), b"retry")
             .await
             .unwrap_err();
         assert!(
-            matches!(err, PrivateStateError::InvalidFormat(ref m)
-                if m.contains("already confirmed")),
-            "expected InvalidFormat(already confirmed...), got {err:?}"
+            matches!(err, PrivateStateError::SnapshotAlreadyExists { .. }),
+            "expected SnapshotAlreadyExists, got {err:?}"
         );
+        assert_eq!(hashes(&p).await, [ext(1)]);
     }
 
+    /// The caller of a failed append submits nothing. A snapshot that stays
+    /// is the head of a transaction that never existed, and the next call
+    /// builds on it. A directory that the store cannot read makes the sync
+    /// after the rename fail.
+    #[cfg(unix)]
     #[tokio::test]
-    async fn confirm_upgrades_none_height_to_some_when_block_hash_matches() {
-        let (_dir, p) = provider();
-        p.append_pending("0200aa", ext(1), None, b"s1")
-            .await
-            .unwrap();
-        // First confirm with no height (the typical contract call
-        // path: subxt's TxInBlock only exposes the hash).
-        p.confirm("0200aa", ext(1), None, [0xbb; 32]).await.unwrap();
-        assert_eq!(p.snapshots("0200aa").await.unwrap()[0].block_height, None);
-        // Later out-of-band reconciliation fills in the height. The block
-        // hash is the same, so this upgrades the record rather than
-        // erroring on Some vs None mismatch.
-        p.confirm("0200aa", ext(1), Some(42), [0xbb; 32])
-            .await
-            .unwrap();
-        assert_eq!(
-            p.snapshots("0200aa").await.unwrap()[0].block_height,
-            Some(42)
-        );
-    }
+    async fn an_append_that_fails_after_the_rename_leaves_no_snapshot() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_dir, p) = store_with_pending(1).await;
+        let states = p.states_dir();
+        let set_mode =
+            |mode| fs::set_permissions(&states, fs::Permissions::from_mode(mode)).unwrap();
 
-    #[tokio::test]
-    async fn find_leaf_detects_isolated_cycle_alongside_root_leaf() {
-        // {A_clean_root, B<->C}: A is the only non-referenced snapshot, so
-        // a leaf-only check returns A. The reachability check must catch
-        // that {B, C} are unreachable from any root via depends_on and
-        // surface InvalidFormat.
-        let (_dir, p) = provider();
-        for s in [
-            pending(0xAA, None, b"a"),
-            pending(0xBB, Some(0xCC), b"b"),
-            pending(0xCC, Some(0xBB), b"c"),
-        ] {
-            write_raw(&p, "0200aa", &s);
-        }
-        let err = p.head("0200aa").await.unwrap_err();
+        set_mode(0o300);
+        let result = p.append_pending(ADDRESS, ext(2), Some(ext(1)), b"s2").await;
+        set_mode(0o700);
+
         assert!(
-            matches!(err, PrivateStateError::InvalidFormat(ref m)
-                if m.contains("cycle (every unreachable snapshot's parent")),
-            "expected InvalidFormat(cycle...), got {err:?}"
+            matches!(result, Err(PrivateStateError::Io(ref m)) if m.starts_with("sync")),
+            "got {result:?}"
         );
+        assert_eq!(hashes(&p).await, [ext(1)]);
     }
 
     #[tokio::test]
-    async fn find_leaf_distinguishes_orphan_chain_from_cycle() {
-        // {C<-MISSING}: a single snapshot whose `depends_on` points at a
-        // hash not in the journal. Single leaf (C), so the branching
-        // check passes. Reachable={} (no roots), total=1; the orphan-
-        // chain branch fires because C's parent is missing from the
-        // journal. The cycle case (all parents present) is covered by
-        // `find_leaf_detects_isolated_cycle_alongside_root_leaf`.
-        let (_dir, p) = provider();
-        write_raw(&p, "0200aa", &pending(0xCC, Some(0xFF), b"c"));
-        let err = p.head("0200aa").await.unwrap_err();
-        assert!(
-            matches!(err, PrivateStateError::InvalidFormat(ref m)
-                if m.contains("orphan chain")),
-            "expected InvalidFormat(orphan chain...), got {err:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn import_rejects_a_hash_that_is_not_lowercase_hex() {
-        for hash in [
-            "not-hex".to_string(),
-            // 64 chars, valid hex content, but uppercase: would not be
-            // byte-equal to an internally produced lowercase encoding
-            // of the same bytes.
-            "AA".repeat(32),
-        ] {
-            let bad = vec![ExportEntry {
-                address: "0200aa".into(),
-                snapshot: Snapshot {
-                    extrinsic_hash: hash.clone(),
-                    ..pending(0, None, b"x")
-                },
-            }];
-            let exp = envelope(FORMAT_STATES, &bad);
-            let (_dir, dst) = provider();
-            let err = dst
-                .import_private_states(&exp, &ImportOptions::new(PW))
-                .await
-                .unwrap_err();
-            assert!(
-                matches!(err, PrivateStateError::InvalidFormat(ref m)
-                    if m.contains("lowercase hex")),
-                "{hash}: expected InvalidFormat(lowercase hex), got {err:?}"
-            );
+    async fn concurrent_appends_keep_one_head() {
+        // Two stores on one root, as in two processes, race to extend the
+        // same baseline. Exactly one wins and the other gets JournalConflict,
+        // so no append is lost.
+        //
+        // One race can miss the overlap, so the test runs many rounds.
+        for round in 0..50 {
+            let (dir, p) = store_with_pending(1).await;
+            // A std barrier releases both threads together. A tokio barrier
+            // queues the woken task behind the other append on one worker.
+            let barrier = Arc::new(std::sync::Barrier::new(2));
+            let append = |hash: u8| {
+                let p = FsPrivateStateProvider::new(dir.path());
+                let barrier = barrier.clone();
+                let rt = tokio::runtime::Handle::current();
+                tokio::task::spawn_blocking(move || {
+                    barrier.wait();
+                    rt.block_on(p.append_pending(ADDRESS, ext(hash), Some(ext(1)), &[hash]))
+                })
+            };
+            let (a, b) = (append(2), append(3));
+            let (ra, rb) = (a.await.unwrap(), b.await.unwrap());
+            let winner = match (&ra, &rb) {
+                (Ok(()), Err(PrivateStateError::JournalConflict { .. })) => ext(2),
+                (Err(PrivateStateError::JournalConflict { .. }), Ok(())) => ext(3),
+                _ => panic!("round {round}: expected one winner and one conflict: {ra:?} / {rb:?}"),
+            };
+            assert_eq!(hashes(&p).await, [ext(1), winner], "round {round}");
         }
     }
 
+    /// A `forget` between the read and the write of another store's append is
+    /// lost: the append writes the forgotten journal again.
     #[tokio::test]
-    async fn ensure_address_marker_rejects_mismatched_existing_marker() {
-        let (_dir, p) = provider();
-        // First write seeds the directory + marker via append_pending.
-        p.append_pending("0200aa", ext(1), None, b"s1")
-            .await
-            .unwrap();
-        // Corrupt the marker by hand.
-        let dir = p.address_dir("0200aa");
-        fs::write(dir.join(ADDRESS_MARKER), "0200ff").unwrap();
-        // Second write to the same address must reject rather than
-        // silently let the stale marker persist.
-        let err = p
-            .append_pending("0200aa", ext(2), Some(ext(1)), b"s2")
-            .await
-            .unwrap_err();
+    async fn forget_and_forget_all_wait_for_the_journal_lock() {
+        let (dir, p) = store_with_pending(1).await;
+        let held = open_lock_file(&dir.path().join(JOURNAL_LOCK)).unwrap();
+        held.lock().unwrap();
+
+        let rt = tokio::runtime::Handle::current();
+        let forget = {
+            let (p, rt) = (p.clone(), rt.clone());
+            std::thread::spawn(move || rt.block_on(p.forget(ADDRESS)))
+        };
+        let forget_all = {
+            let p = FsPrivateStateProvider::new(dir.path());
+            std::thread::spawn(move || rt.block_on(p.forget_all()))
+        };
+        std::thread::sleep(std::time::Duration::from_millis(100));
         assert!(
-            matches!(err, PrivateStateError::InvalidFormat(ref m)
-                if m.contains("address marker") && m.contains("does not match")
-                    || m.contains("address marker") && m.contains("holds")),
-            "expected InvalidFormat(address marker mismatch), got {err:?}"
+            p.head(ADDRESS).await.unwrap().is_some(),
+            "a forget ran while another store held the lock"
         );
+
+        drop(held);
+        forget.join().unwrap().unwrap();
+        forget_all.join().unwrap().unwrap();
+        assert!(p.head(ADDRESS).await.unwrap().is_none());
     }
 
     #[tokio::test]
-    async fn export_rejects_tampered_marker() {
-        let (_dir, p) = provider();
-        p.append_pending("0200aa", ext(1), None, b"s1")
+    async fn forget_drops_the_journal_of_one_address() {
+        let (_dir, p) = store_with_pending(1).await;
+        p.append_pending("0200bb", ext(2), None, b"other")
             .await
             .unwrap();
-        // Tamper with the marker so its sha256 no longer matches the dir.
-        let dir = p.address_dir("0200aa");
-        fs::write(dir.join(ADDRESS_MARKER), "evil-address").unwrap();
-        let err = p
-            .export_private_states(&ExportOptions::new(PW))
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(err, PrivateStateError::InvalidFormat(ref m)
-                if m.contains("sha256") && m.contains("does not match")),
-            "expected InvalidFormat(sha256 mismatch), got {err:?}"
-        );
+        p.forget(ADDRESS).await.unwrap();
+        assert!(p.head(ADDRESS).await.unwrap().is_none());
+        assert_eq!(p.head("0200bb").await.unwrap(), Some(b"other".to_vec()));
     }
 
     #[tokio::test]
-    async fn import_rejects_post_merge_branching() {
-        // Destination already has B<-A. Import a payload containing
-        // C<-A. The merged journal has two leaves under A; the importer
-        // must reject so the user discovers the breakage at the import
-        // call site instead of the next contract call.
-        let (_src_dir, src) = provider();
-        // Populate the destination's pre-import state by importing a
-        // single-tx history to make sure we end up with a valid sibling
-        // path; the helper does that fine.
-        src.append_pending("0200aa", ext(1), None, b"s1")
-            .await
-            .unwrap();
-        src.append_pending("0200aa", ext(2), Some(ext(1)), b"s2")
-            .await
-            .unwrap();
-        let dst_exp = src
+    async fn an_import_restores_the_exported_journal() {
+        let (_src_dir, src) = store_with_pending(2).await;
+        src.confirm(ADDRESS, ext(1), [0xee; 32]).await.unwrap();
+        let export = src
             .export_private_states(&ExportOptions::new(PW))
             .await
             .unwrap();
 
         let (_dst_dir, dst) = provider();
-        dst.import_private_states(&dst_exp, &ImportOptions::new(PW))
+        let result = dst
+            .import_private_states(&export, &ImportOptions::new(PW))
             .await
             .unwrap();
-        // Now build an external payload with C<-ext(1) (a second child of A).
-        let bad = vec![ExportEntry {
-            address: "0200aa".into(),
-            snapshot: pending(3, Some(1), b"s3"),
-        }];
-        let exp = envelope(FORMAT_STATES, &bad);
-        let err = dst
-            .import_private_states(&exp, &ImportOptions::new(PW))
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(err, PrivateStateError::InvalidFormat(ref m)
-                if m.contains("malformed journal") && m.contains("0200aa")),
-            "expected InvalidFormat(malformed journal at 0200aa), got {err:?}"
-        );
+
+        assert_eq!(result.imported, 1);
+        let restored = dst.snapshots(ADDRESS).await.unwrap();
+        assert_eq!(restored, src.snapshots(ADDRESS).await.unwrap());
+        assert_eq!(restored[0].block_hash, Some([0xee; 32]));
     }
 
+    /// The contract that conflicts comes second, so an import that writes
+    /// before it meets the conflict leaves the first one behind.
     #[tokio::test]
-    async fn import_conflict_writes_nothing() {
-        let (_dir, dst) = provider();
-        dst.append_pending("0200aa", ext(1), None, b"old")
-            .await
-            .unwrap();
-        // The new entry comes first, so an import that writes before it meets
-        // the conflict leaves that entry behind.
-        let payload = vec![
-            ExportEntry {
-                address: "0200bb".into(),
-                snapshot: pending(2, None, b"new"),
-            },
-            ExportEntry {
-                address: "0200aa".into(),
-                snapshot: pending(1, None, b"other"),
-            },
-        ];
-        let exp = envelope(FORMAT_STATES, &payload);
+    async fn an_import_conflict_writes_nothing() {
+        let journal = |address: &str| {
+            let mut journal = Journal {
+                address: address.to_owned(),
+                snapshots: Vec::new(),
+            };
+            journal.append_pending(ext(2), None, b"new").unwrap();
+            journal
+        };
+        let journals = [journal("0200bb"), journal(ADDRESS)];
+        let export = crypto::seal(FORMAT_STATES, &ExportOptions::new(PW), &journals).unwrap();
+        let (_dir, dst) = store_with_pending(1).await;
 
-        let err = dst
-            .import_private_states(&exp, &ImportOptions::new(PW))
-            .await
-            .unwrap_err();
-        let label = format!("0200aa / {}", hex::encode(ext(1)));
+        let opts = ImportOptions::new(PW);
+        let err = dst.import_private_states(&export, &opts).await.unwrap_err();
         assert!(
-            matches!(err, PrivateStateError::ImportConflict(ref l) if *l == label),
-            "expected ImportConflict({label}), got {err:?}"
+            matches!(err, PrivateStateError::ImportConflict(ref a) if a == ADDRESS),
+            "got {err:?}"
         );
         assert!(dst.head("0200bb").await.unwrap().is_none());
-        let snaps = dst.snapshots("0200aa").await.unwrap();
-        assert_eq!(snaps.len(), 1);
-        assert_eq!(snaps[0].data, b"old");
-    }
+        assert_eq!(hashes(&dst).await, [ext(1)]);
 
-    #[tokio::test]
-    async fn import_overwrite_refuses_to_downgrade_confirmed_to_pending() {
-        // Destination has X Confirmed with a recorded block. An older
-        // backup tries to overwrite with X Pending. The destination's
-        // block_hash / block_height would be lost; refuse before any
-        // write.
-        let (_dir, dst) = provider();
-        dst.append_pending("0200aa", ext(1), None, b"s1")
-            .await
-            .unwrap();
-        dst.confirm("0200aa", ext(1), Some(42), [0xbb; 32])
-            .await
-            .unwrap();
-
-        let payload = vec![ExportEntry {
-            address: "0200aa".into(),
-            snapshot: pending(1, None, b"s1"),
-        }];
-        let exp = envelope(FORMAT_STATES, &payload);
-        let err = dst
-            .import_private_states(
-                &exp,
-                &ImportOptions::new(PW).with_conflict(ConflictStrategy::Overwrite),
-            )
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(err, PrivateStateError::InvalidFormat(ref m)
-                if m.contains("would downgrade a Confirmed snapshot")),
-            "expected InvalidFormat(would downgrade...), got {err:?}"
-        );
-        // Destination remained intact.
-        let snap = &dst.snapshots("0200aa").await.unwrap()[0];
-        assert_eq!(snap.status, SnapshotStatus::Confirmed);
-        assert_eq!(snap.block_height, Some(42));
-    }
-
-    #[tokio::test]
-    async fn import_skip_still_validates_destination_journal_health() {
-        // Destination has a pre-existing branched journal at address A
-        // (two leaves sharing a parent, constructed by direct file
-        // writes). A Skip-strategy import whose entries collide with
-        // existing snapshots no-ops every write, but the importer must
-        // still surface the pre-existing branching so the user discovers
-        // the breakage at the import call site instead of at the next
-        // contract call.
-        let (_dir, dst) = provider();
-        // A is the shared root; B and C are siblings under A.
-        for (h, parent) in [(1, None), (2, Some(1)), (3, Some(1))] {
-            write_raw(&dst, "0200aa", &pending(h, parent, b"x"));
-        }
-
-        // Skip-strategy import containing only an entry that already
-        // exists (ext(1)). Every iteration takes the Skip arm.
-        let payload = vec![ExportEntry {
-            address: "0200aa".into(),
-            snapshot: pending(1, None, b"x"),
-        }];
-        let exp = envelope(FORMAT_STATES, &payload);
-        let err = dst
-            .import_private_states(
-                &exp,
-                &ImportOptions::new(PW).with_conflict(ConflictStrategy::Skip),
-            )
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(err, PrivateStateError::InvalidFormat(ref m)
-                if m.contains("malformed journal at 0200aa")
-                    && m.contains("branching")),
-            "expected InvalidFormat(malformed journal at 0200aa, branching), got {err:?}"
-        );
+        let opts = opts.with_conflict(ConflictStrategy::Overwrite);
+        let result = dst.import_private_states(&export, &opts).await.unwrap();
+        assert_eq!((result.imported, result.overwritten), (1, 1));
+        assert_eq!(hashes(&dst).await, [ext(2)]);
     }
 
     /// One seed's private state can hold its secrets, so a second wallet on
@@ -1840,16 +799,16 @@ mod tests {
     async fn for_wallet_isolates_wallets_and_survives_a_restart() {
         let base = tempfile::TempDir::new().unwrap();
         let a = FsPrivateStateProvider::for_wallet(base.path(), "wallet-a");
-        a.append_pending("0200aa", ext(1), None, b"a-secret")
+        a.append_pending(ADDRESS, ext(1), None, b"a-secret")
             .await
             .unwrap();
-        a.confirm("0200aa", ext(1), None, ext(9)).await.unwrap();
+        a.confirm(ADDRESS, ext(1), ext(9)).await.unwrap();
 
         let b = FsPrivateStateProvider::for_wallet(base.path(), "wallet-b");
-        assert_eq!(b.head("0200aa").await.unwrap(), None);
+        assert_eq!(b.head(ADDRESS).await.unwrap(), None);
 
         let a2 = FsPrivateStateProvider::for_wallet(base.path(), "wallet-a");
-        assert_eq!(a2.head("0200aa").await.unwrap(), Some(b"a-secret".to_vec()));
+        assert_eq!(a2.head(ADDRESS).await.unwrap(), Some(b"a-secret".to_vec()));
     }
 
     #[cfg(unix)]
@@ -1865,22 +824,15 @@ mod tests {
     async fn a_new_store_is_owner_only() {
         let base = tempfile::TempDir::new().unwrap();
         let p = FsPrivateStateProvider::for_wallet(base.path(), "wallet-a");
-        p.append_pending("0200aa", ext(1), None, b"s1")
+        p.append_pending(ADDRESS, ext(1), None, b"s1")
             .await
             .unwrap();
 
-        let address_dir = p.address_dir("0200aa");
-        let snapshot = p
-            .find_snapshot_path("0200aa", &hex::encode(ext(1)))
-            .unwrap()
-            .unwrap();
         for (path, mode) in [
             (p.root.clone(), 0o700),
             (p.root.join(JOURNAL_LOCK), 0o600),
             (p.states_dir(), 0o700),
-            (address_dir.clone(), 0o700),
-            (address_dir.join(ADDRESS_MARKER), 0o600),
-            (snapshot, 0o600),
+            (p.journal_path(ADDRESS), 0o600),
         ] {
             let actual = mode_of(&path);
             assert_eq!(
@@ -1897,14 +849,13 @@ mod tests {
     async fn a_write_does_not_follow_a_planted_link() {
         let base = tempfile::TempDir::new().unwrap();
         let p = FsPrivateStateProvider::for_wallet(base.path(), "wallet-a");
-        let address_dir = p.address_dir("0200aa");
-        fs::create_dir_all(&address_dir).unwrap();
+        fs::create_dir_all(p.states_dir()).unwrap();
         let target = base.path().join("target");
         fs::write(&target, b"keep").unwrap();
-        let marker_tmp = address_dir.join(ADDRESS_MARKER).with_extension("tmp");
-        std::os::unix::fs::symlink(&target, marker_tmp).unwrap();
+        let tmp = p.journal_path(ADDRESS).with_extension("tmp");
+        std::os::unix::fs::symlink(&target, tmp).unwrap();
 
-        p.append_pending("0200aa", ext(1), None, b"s1")
+        p.append_pending(ADDRESS, ext(1), None, b"s1")
             .await
             .unwrap();
 

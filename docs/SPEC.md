@@ -114,11 +114,11 @@ midnight-core                    meta-crate; re-exports the public API
 | `DeployBuilder<'_, P>` / `ConnectBuilder<P>` | contract | Typestate builders; `DeployBuilder::send` submits the deploy and returns a `PendingDeploy`. |
 | `TransactionRequest` | types | What to build: `shielded`, `unshielded`, `shielded_swap`, `register_dust`, `register_dust_to` or `sponsor`, adjusted with `without_fee`, `with_ttl` and `with_coin_selection`. `send_transaction` and `fill` take it. Not `Clone`. |
 | `PendingTx` / `TransactionReceipt` | provider | Watch handle over `submit_and_watch`; `get_receipt` waits for finality. It returns the `TransactionReceipt` only when the chain applied the transaction; a landed transaction that did not apply fails with `ProviderError::NotApplied`, and other failures carry a typed `SubmitError`. |
-| `PendingCall<T>` | contract | A submitted circuit call and its decoded result. `get_receipt()` waits with no SDK deadline and settles the private-state snapshot by the verdict. A drop leaves the snapshot `Pending`. |
+| `PendingCall<T>` | contract | A submitted circuit call and its decoded result. `get_receipt()` waits with no SDK deadline and settles the private-state snapshot by the verdict. A drop leaves the snapshot pending. |
 | `FeeLessCall` | contract | A circuit call with no Dust fee, from a call builder's `.without_fee()`: the transaction for the payer (`tx`), and the private state after the call's witnesses (`next_private_state`), for the caller to record after the payer's transaction applied. |
 | `NextPrivateState` | contract | A private state that a call computed and the journal does not hold, on `FeeLessCall`, `ContractError::TransactionFailed` and `ContractError::SnapshotUnsettled`. `record(&receipt)` makes it the confirmed journal head, and refuses it with `JournalConflict` when another call moved the head after the witnesses ran. `as_bytes()` reads it; its `Debug` prints only the address and the length. |
 | `Constructor` | contract | A contract's constructor as an `ir::Circuit`, the declarations it calls and the state it starts from. The generated `Contract::deploy` sets it, and the deploy runs it before any proof. |
-| `PendingDeploy<P>` | contract | Same as `PendingTx` for deploys, plus `into_contract()`. A wait fails with `TransactionFailed` when the deploy did not apply. `into_contract()` waits for the best block itself when no `get_receipt` ran, then reads the contract from the node at the block that applied the deploy. One deadline bounds the wait and the read. `get_receipt` settles the deploy's private-state snapshot as a call's wait does, and the best-block wait of `into_contract` leaves it `Pending`. |
+| `PendingDeploy<P>` | contract | Same as `PendingTx` for deploys, plus `into_contract()`. A wait fails with `TransactionFailed` when the deploy did not apply. `into_contract()` waits for the best block itself when no `get_receipt` ran, then reads the contract from the node at the block that applied the deploy. One deadline bounds the wait and the read. `get_receipt` settles the deploy's private-state snapshot as a call's wait does, and the best-block wait of `into_contract` leaves it pending. |
 | `Prover` | provider | Where the provider proves: `Prover::local()` (the default) or `Prover::remote(url)`, an HTTP proof server (`/check` + `/prove`). Set with `with_prover`. `Prover::custom` takes any `midnight_helpers::ProofProvider` behind the `test-util` feature. |
 
 ## Provider ↔ Wallet model
@@ -352,7 +352,7 @@ provider.prepare(envelope) → PreparedTx                   // the extrinsic has
 decode the typed return value from ExecutionResult.result
   └─ an error: the PreparedTx drops, which hands the inputs back
   ↓
-append the Pending private-state snapshot, if the witnesses changed the state
+append the pending private-state snapshot, if the witnesses changed the state
   └─ an error: the PreparedTx drops, then PendingSnapshotFailed
   ↓
 prepared.send().await → PendingTx → PendingCall<T>        // .send() returns here

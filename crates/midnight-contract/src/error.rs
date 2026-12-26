@@ -167,7 +167,7 @@ pub enum ContractError {
     /// [`Contract::indexer_events_at`](crate::Contract::indexer_events_at)
     /// with the block hash of the receipt gives those events. Unlike [`SubmissionWait`], the
     /// chain gave a verdict. `PendingCall::get_receipt` drops the orphan
-    /// `Pending` snapshot, when the call recorded one, with `mark_failed`
+    /// pending snapshot, when the call recorded one, with `mark_failed`
     /// before it returns this error.
     ///
     /// [`SubmissionWait`]: ContractError::SubmissionWait
@@ -199,7 +199,7 @@ pub enum ContractError {
     /// [`Contract::indexer_events_at`](crate::Contract::indexer_events_at) with
     /// the block hash of the receipt gives its events.
     ///
-    /// When the store failed, the snapshot stays `Pending`, and the next call on
+    /// When the store failed, the snapshot stays pending, and the next call on
     /// the contract starts from it. Correct the store error, then settle the
     /// snapshot under the extrinsic hash of the receipt: call
     /// [`confirm`](midnight_provider::PrivateStateProvider::confirm) after an
@@ -284,13 +284,15 @@ pub enum ContractError {
     /// chain, no snapshot exists, and the wallet has the inputs that the build
     /// reserved back. Fix the store error in `source`, then try again.
     #[error(
-        "`append_pending` failed for extrinsic {extrinsic_hash:x}: {source}. The \
+        "`append_pending` failed for extrinsic {:x}: {source}. The \
          transaction was not submitted, and nothing reached the chain: fix the \
-         store error, then try again."
+         store error, then try again.",
+        **extrinsic_hash
     )]
     PendingSnapshotFailed {
         /// The extrinsic hash of the transaction that the SDK did not submit.
-        extrinsic_hash: ExtrinsicHash,
+        // Boxed for the size limit below the enum.
+        extrinsic_hash: Box<ExtrinsicHash>,
         /// The private-state store error that prevented the snapshot.
         source: midnight_provider::PrivateStateError,
     },
@@ -410,7 +412,7 @@ mod tests {
             ),
             (
                 ContractError::PendingSnapshotFailed {
-                    extrinsic_hash,
+                    extrinsic_hash: Box::new(extrinsic_hash),
                     source: PrivateStateError::Io("disk full".into()),
                 },
                 "not submitted".to_string(),
