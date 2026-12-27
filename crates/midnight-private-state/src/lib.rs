@@ -2,16 +2,13 @@
 //!
 //! Some Compact contracts use stateful witnesses: the value a witness feeds
 //! the circuit depends on data kept off-chain between calls. This crate
-//! provides a durable, contract-scoped journal of private-state snapshots,
-//! one per submitted transaction.
+//! provides a durable journal of private-state snapshots per contract, one
+//! snapshot per submitted transaction.
 //!
-//! Each snapshot is keyed by the transaction that produced it
-//! (`extrinsic_hash`) and, once the chain finalizes that transaction, by the
-//! block it landed in (`block_height` + `block_hash`). Snapshots progress
-//! through a small lifecycle:
-//!
-//! - [`SnapshotStatus::Pending`]: submitted, not yet finalized.
-//! - [`SnapshotStatus::Confirmed`]: finalized and applied by the chain.
+//! The transaction that produced a [`Snapshot`] identifies it. The snapshot is
+//! pending until the chain finalizes and applies that transaction, and then it
+//! is confirmed in the block that holds the transaction. The journal keeps the
+//! last confirmed snapshot and every snapshot that still depends on a verdict.
 //!
 //! See `docs/private-state.md` for the call flow and recovery semantics.
 
@@ -26,7 +23,7 @@ pub use fs::FsPrivateStateProvider;
 /// Minimum length of an export password, in characters.
 const MIN_PASSWORD_LEN: usize = 16;
 
-const FORMAT_STATES: &str = "midnight-rs-private-state-journal-export-v1";
+const FORMAT_STATES: &str = "midnight-rs-private-state-journal-export-v2";
 
 /// Errors surfaced by a [`PrivateStateProvider`].
 #[derive(Debug, thiserror::Error)]
@@ -62,22 +59,33 @@ pub enum PrivateStateError {
         extrinsic_hash: String,
     },
 
-    /// A snapshot with this extrinsic_hash already exists at this address.
-    /// `append_pending` rejects duplicates rather than recording two files
-    /// for the same tx (which would leave `confirm` / `mark_failed` walking
-    /// an ambiguous match set).
+    /// The journal of this contract already holds a snapshot of this
+    /// transaction.
     #[error("snapshot already exists: address={address}, extrinsic_hash={extrinsic_hash}")]
     SnapshotAlreadyExists {
         address: String,
         extrinsic_hash: String,
     },
 
-    /// `append_pending`'s `depends_on` no longer matches the journal's
-    /// current leaf: another append advanced the head between the caller
-    /// reading its baseline and this write. Re-read the head (rebuild on
-    /// the fresh baseline) and retry. This is what stops two concurrent
-    /// calls on the same contract from branching the journal.
-    #[error("journal conflict: address={address}, depends_on={expected:?}, current leaf={found:?}")]
+    /// The snapshot is confirmed in `block_hash`. A finalized block does not
+    /// change, so the store refuses a `mark_failed` of the snapshot and a
+    /// `confirm` in another block.
+    #[error(
+        "snapshot is already confirmed: address={address}, extrinsic_hash={extrinsic_hash}, \
+         block_hash={block_hash}"
+    )]
+    SnapshotConfirmed {
+        address: String,
+        extrinsic_hash: String,
+        block_hash: String,
+    },
+
+    /// `append_pending`'s `depends_on` is not the journal's current head:
+    /// another append advanced the head between the caller reading its
+    /// baseline and this write. Re-read the head (rebuild on the fresh
+    /// baseline) and retry. This is what stops two concurrent calls on the
+    /// same contract from losing a state.
+    #[error("journal conflict: address={address}, depends_on={expected:?}, current head={found:?}")]
     JournalConflict {
         address: String,
         expected: Option<String>,
@@ -85,47 +93,26 @@ pub enum PrivateStateError {
     },
 }
 
-/// Lifecycle state of a snapshot in the journal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum SnapshotStatus {
-    /// The transaction has been submitted but has not yet finalized. The
-    /// snapshot is the SDK's best guess at the post-call state.
-    /// Subsequent calls may chain off this snapshot's bytes; a later
-    /// `mark_failed` will cascade-roll back this and any descendants.
-    Pending,
-    /// The transaction is finalized on chain AND the `Midnight` pallet
-    /// reported `TxApplied` (every fallible segment applied) for the
-    /// extrinsic. `PendingCall::get_receipt` reads the pallet's outcome events
-    /// from the finalized block, so a tx that finalized with
-    /// `PartialSuccess` or `Failure` is never promoted to `Confirmed`: the
-    /// contract path cascade-drops the pending snapshot via `mark_failed`
-    /// and surfaces `ContractError::TransactionFailed`. Callers that later
-    /// learn out of band that a `Confirmed` snapshot should be reverted
-    /// can still invoke `mark_failed` manually.
-    Confirmed,
-}
-
 /// One recorded snapshot of a contract's private state.
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Snapshot {
-    pub status: SnapshotStatus,
-    /// Hex of the 32-byte extrinsic hash (subxt's) of the transaction that
-    /// recorded the snapshot. It identifies the snapshot.
-    pub extrinsic_hash: String,
-    /// Hex of the 32-byte block hash. [`PrivateStateProvider::confirm`] sets
-    /// it once the tx is finalized.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub block_hash: Option<String>,
-    /// [`PrivateStateProvider::confirm`] sets it once the tx is finalized.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub block_height: Option<u64>,
-    /// Extrinsic hash of the previous snapshot at this address, which the
-    /// new state was built on, or `None` for the first snapshot. Rollbacks
-    /// cascade along it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub depends_on: Option<String>,
+    /// The extrinsic hash (subxt's) of the transaction that recorded the
+    /// snapshot. It identifies the snapshot.
+    #[serde(with = "hex::serde")]
+    pub extrinsic_hash: [u8; 32],
+    /// The hash of the finalized block in which the chain applied the
+    /// transaction. `None` while the snapshot is pending.
+    ///
+    /// A pending snapshot is the SDK's best guess at the state after the call.
+    /// The next call can build on it, and a `mark_failed` of it then also
+    /// drops the snapshot of that call.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "optional_hash"
+    )]
+    pub block_hash: Option<[u8; 32]>,
     /// Opaque post-call state bytes, which the witness layer replays for the
     /// next call.
     #[serde(with = "base64_bytes")]
@@ -136,13 +123,25 @@ pub struct Snapshot {
 impl std::fmt::Debug for Snapshot {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Snapshot")
-            .field("status", &self.status)
-            .field("extrinsic_hash", &self.extrinsic_hash)
-            .field("block_hash", &self.block_hash)
-            .field("block_height", &self.block_height)
-            .field("depends_on", &self.depends_on)
+            .field("extrinsic_hash", &hex::encode(self.extrinsic_hash))
+            .field("block_hash", &self.block_hash.map(hex::encode))
             .field("data_len", &self.data.len())
             .finish_non_exhaustive()
+    }
+}
+
+mod optional_hash {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    struct Hash(#[serde(with = "hex::serde")] [u8; 32]);
+
+    pub fn serialize<S: Serializer>(hash: &Option<[u8; 32]>, s: S) -> Result<S::Ok, S::Error> {
+        hash.map(Hash).serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<[u8; 32]>, D::Error> {
+        Ok(Option::<Hash>::deserialize(d)?.map(|hash| hash.0))
     }
 }
 
@@ -161,13 +160,13 @@ mod base64_bytes {
     }
 }
 
-/// How [`import_private_states`](PrivateStateProvider::import_private_states)
-/// resolves an entry that already exists in the store.
+/// How [`FsPrivateStateProvider::import_private_states`] resolves a contract
+/// that already has a journal in the store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ConflictStrategy {
-    /// Keep the existing snapshot; ignore the imported one.
+    /// Keep the existing journal; ignore the imported one.
     Skip,
-    /// Replace the existing snapshot with the imported one.
+    /// Replace the existing journal with the imported one.
     Overwrite,
     /// Fail the whole import if any conflict is detected.
     #[default]
@@ -236,7 +235,7 @@ impl std::fmt::Debug for ImportOptions {
     }
 }
 
-/// Outcome counts from an import.
+/// The number of contracts for each outcome of an import.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ImportResult {
     pub imported: usize,
@@ -245,18 +244,18 @@ pub struct ImportResult {
 }
 
 impl ImportResult {
-    /// Count one imported entry under `strategy` and decide whether to write
-    /// it.
+    /// Count the contract at `address` under `strategy` and decide whether to
+    /// write its imported journal.
     ///
-    /// Returns `true` when the entry is new, or when it `exists` and
+    /// Returns `true` when the contract is new, or when it `exists` and
     /// `strategy` is [`ConflictStrategy::Overwrite`]. Errors with
-    /// [`PrivateStateError::ImportConflict`], which names the entry with
-    /// `label`, when it `exists` and `strategy` is [`ConflictStrategy::Error`].
+    /// [`PrivateStateError::ImportConflict`] when it `exists` and `strategy`
+    /// is [`ConflictStrategy::Error`].
     pub(crate) fn admit(
         &mut self,
         exists: bool,
         strategy: ConflictStrategy,
-        label: impl FnOnce() -> String,
+        address: &str,
     ) -> Result<bool, PrivateStateError> {
         match (exists, strategy) {
             (false, _) => {
@@ -271,7 +270,9 @@ impl ImportResult {
                 self.overwritten += 1;
                 Ok(true)
             }
-            (true, ConflictStrategy::Error) => Err(PrivateStateError::ImportConflict(label())),
+            (true, ConflictStrategy::Error) => {
+                Err(PrivateStateError::ImportConflict(address.to_owned()))
+            }
         }
     }
 }
@@ -287,17 +288,27 @@ pub struct EncryptedExport {
 
 /// A journaled key-value store for contract private state.
 ///
-/// Private states form a per-address append-only journal: each circuit call
-/// records a [`Snapshot`] tagged with the transaction that produced it.
-/// Subsequent calls read the latest snapshot's `data` as their witness
-/// baseline. The journal supports rollback (cascading through `depends_on`)
-/// so a reorg or post-finalization failure can unwind dependent pending
-/// snapshots.
+/// Each circuit call that changes the private state appends a [`Snapshot`]
+/// tagged with its transaction. The next call reads the data of the last
+/// snapshot, the journal head, as its witness baseline. So each snapshot
+/// builds on the one before it.
+///
+/// The journal keeps only what a verdict can still change: the last confirmed
+/// snapshot, and every snapshot from the first pending one on.
 #[async_trait]
 pub trait PrivateStateProvider: Send + Sync {
     /// Append a new pending snapshot. `extrinsic_hash` is the unique tx id;
     /// `depends_on` should be the current head's extrinsic_hash (or `None`
     /// if this is the first snapshot at this address).
+    ///
+    /// # Errors
+    ///
+    /// The journal holds no snapshot of the transaction after an error.
+    ///
+    /// - [`PrivateStateError::SnapshotAlreadyExists`] when the journal holds a
+    ///   snapshot with `extrinsic_hash`.
+    /// - [`PrivateStateError::JournalConflict`] when `depends_on` is not the
+    ///   current head.
     async fn append_pending(
         &self,
         address: &str,
@@ -306,33 +317,34 @@ pub trait PrivateStateProvider: Send + Sync {
         state: &[u8],
     ) -> Result<(), PrivateStateError>;
 
-    /// Promote a pending snapshot to confirmed, recording the block it
-    /// landed in. `block_height` is optional, since some subxt code paths
-    /// only know the block hash and would otherwise have to pass a sentinel
-    /// that's indistinguishable from a genuine genesis-block confirmation.
+    /// Promote a pending snapshot to confirmed in the finalized block
+    /// `block_hash`, and drop the confirmed snapshot that it replaces.
     ///
-    /// Errors with [`PrivateStateError::SnapshotNotFound`] if no snapshot
-    /// with `extrinsic_hash` exists at `address`. Re-confirming a snapshot
-    /// that is already [`SnapshotStatus::Confirmed`] succeeds only when the
-    /// new `(block_height, block_hash)` matches the existing record; a
-    /// conflicting re-confirm errors with
-    /// [`PrivateStateError::InvalidFormat`] instead of silently overwriting
-    /// the durable record.
+    /// An older snapshot that is still pending stays, with every snapshot
+    /// after it. A second confirm in the same block does nothing.
+    ///
+    /// # Errors
+    ///
+    /// - [`PrivateStateError::SnapshotNotFound`] when the journal holds no
+    ///   snapshot with `extrinsic_hash`.
+    /// - [`PrivateStateError::SnapshotConfirmed`] when the snapshot is
+    ///   confirmed in another block.
     async fn confirm(
         &self,
         address: &str,
         extrinsic_hash: [u8; 32],
-        block_height: Option<u64>,
         block_hash: [u8; 32],
     ) -> Result<(), PrivateStateError>;
 
-    /// Mark a snapshot as failed and remove it. Cascading: any snapshots
-    /// that transitively `depends_on` this one are removed too.
+    /// Drop a pending snapshot whose transaction the chain did not apply, and
+    /// every snapshot after it, a confirmed one too.
     ///
-    /// Errors with [`PrivateStateError::SnapshotNotFound`] if no snapshot
-    /// with `extrinsic_hash` exists at `address`, matching the semantics of
-    /// [`Self::confirm`] so callers see a consistent error variant when
-    /// addressing a missing snapshot.
+    /// # Errors
+    ///
+    /// - [`PrivateStateError::SnapshotNotFound`] when the journal holds no
+    ///   snapshot with `extrinsic_hash`.
+    /// - [`PrivateStateError::SnapshotConfirmed`] when the snapshot is
+    ///   confirmed. The journal holds no older state to return to.
     async fn mark_failed(
         &self,
         address: &str,
@@ -365,29 +377,14 @@ pub trait PrivateStateProvider: Send + Sync {
         Ok(self.head_with_extrinsic(address).await?.map(|(_, e)| e))
     }
 
-    /// All snapshots recorded for `address`, oldest first.
+    /// The snapshots that the journal of `address` holds, oldest first.
     async fn snapshots(&self, address: &str) -> Result<Vec<Snapshot>, PrivateStateError>;
 
-    /// Drop every snapshot for `address`.
+    /// Drop the journal of `address`.
     async fn forget(&self, address: &str) -> Result<(), PrivateStateError>;
 
-    /// Drop every snapshot for every address.
+    /// Drop the journal of every address.
     async fn forget_all(&self) -> Result<(), PrivateStateError>;
-
-    /// Export the full snapshot journal (every address, every snapshot) as
-    /// a password-encrypted envelope.
-    async fn export_private_states(
-        &self,
-        opts: &ExportOptions,
-    ) -> Result<EncryptedExport, PrivateStateError>;
-
-    /// Restore a snapshot journal from an envelope produced by
-    /// [`Self::export_private_states`].
-    async fn import_private_states(
-        &self,
-        data: &EncryptedExport,
-        opts: &ImportOptions,
-    ) -> Result<ImportResult, PrivateStateError>;
 }
 
 #[cfg(test)]
@@ -412,11 +409,8 @@ mod tests {
     fn the_debug_of_a_snapshot_hides_the_private_state() {
         let data = vec![0xde, 0xad, 0xbe, 0xef];
         let snapshot = Snapshot {
-            status: SnapshotStatus::Pending,
-            extrinsic_hash: "01".repeat(32),
+            extrinsic_hash: [1; 32],
             block_hash: None,
-            block_height: None,
-            depends_on: None,
             data: data.clone(),
         };
         let debug = format!("{snapshot:?}");

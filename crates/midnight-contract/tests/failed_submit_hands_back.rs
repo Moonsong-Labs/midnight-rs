@@ -2,7 +2,7 @@
 //! wallet.
 //!
 //! The deploy and the call build against the devnet, and their private-state
-//! store refuses the `Pending` snapshot, so each stops after its prepare and
+//! store refuses the pending snapshot, so each stops after its prepare and
 //! before its submit. Neither transaction left the process, so the drop of its
 //! prepared transaction must give the wallet the fee Dust back at once. A
 //! build that kept the reservation would keep that Dust reserved until its TTL
@@ -29,8 +29,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use midnight_contract::ContractError;
 use midnight_provider::{
-    EncryptedExport, ExportOptions, FsPrivateStateProvider, ImportOptions, ImportResult,
-    MidnightProvider, PrivateStateError, PrivateStateProvider, Snapshot,
+    FsPrivateStateProvider, MidnightProvider, PrivateStateError, PrivateStateProvider, Snapshot,
 };
 use midnight_wallet::Wallet;
 
@@ -74,12 +73,9 @@ impl PrivateStateProvider for RefusesSnapshots {
         &self,
         address: &str,
         extrinsic_hash: [u8; 32],
-        block_height: Option<u64>,
         block_hash: [u8; 32],
     ) -> Result<(), PrivateStateError> {
-        self.0
-            .confirm(address, extrinsic_hash, block_height, block_hash)
-            .await
+        self.0.confirm(address, extrinsic_hash, block_hash).await
     }
 
     async fn mark_failed(
@@ -107,21 +103,6 @@ impl PrivateStateProvider for RefusesSnapshots {
 
     async fn forget_all(&self) -> Result<(), PrivateStateError> {
         self.0.forget_all().await
-    }
-
-    async fn export_private_states(
-        &self,
-        opts: &ExportOptions,
-    ) -> Result<EncryptedExport, PrivateStateError> {
-        self.0.export_private_states(opts).await
-    }
-
-    async fn import_private_states(
-        &self,
-        data: &EncryptedExport,
-        opts: &ImportOptions,
-    ) -> Result<ImportResult, PrivateStateError> {
-        self.0.import_private_states(data, opts).await
     }
 }
 
