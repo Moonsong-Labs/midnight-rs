@@ -212,7 +212,7 @@ pub(crate) fn exported_circuit<'a>(info: &'a ContractInfo, name: &str) -> &'a Ci
 /// The tables a circuit body resolves a `call` through: every circuit the
 /// contract defines, plus its witness and native declarations.
 pub(crate) fn program(info: &ContractInfo) -> interpreter::Program<'_> {
-    interpreter::Program::new(&info.helpers, &info.witnesses, &info.natives)
+    interpreter::Program::from(&info.ir)
 }
 
 /// No witnesses, a scratch private state, no contract address, the epoch.

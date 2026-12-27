@@ -2,22 +2,22 @@ use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
 
 use crate::ir::{Type, Witness};
-use crate::types::Circuit;
+use crate::types::{Circuit, ContractInfo};
 
-use super::circuit_calls::{type_to_value_conversion, typed_params, value_to_type_conversion};
+use super::circuit_calls::{type_to_value_conversion, typed_params};
 use super::generics::GenericStructs;
 use super::helpers::{make_ident, to_pascal_case};
 use super::ledger::{circuit_decode, circuit_setup};
 use super::types::type_to_tokens;
 
 pub(crate) fn emit_circuit_types(
-    circuits: &[Circuit],
-    witnesses: &[Witness],
+    info: &ContractInfo,
+    contract_name: &str,
     generics: &GenericStructs,
 ) -> TokenStream {
     let mut items = Vec::new();
 
-    for circuit in circuits {
+    for circuit in &info.circuits {
         items.push(emit_return_type(
             "circuit",
             &circuit.name,
@@ -26,7 +26,7 @@ pub(crate) fn emit_circuit_types(
         ));
     }
 
-    for witness in witnesses {
+    for witness in &info.witnesses {
         items.push(emit_return_type(
             "witness",
             witness.name.name(),
@@ -35,8 +35,9 @@ pub(crate) fn emit_circuit_types(
         ));
     }
 
-    if !witnesses.is_empty() {
-        items.push(emit_witnesses(witnesses, generics));
+    if !info.witnesses.is_empty() {
+        let ledger_name = format_ident!("{}", contract_name);
+        items.push(emit_witnesses(&info.witnesses, &ledger_name, generics));
     }
 
     quote! { #(#items)* }
@@ -105,7 +106,11 @@ pub(crate) fn emit_pure_circuits(
 /// the private state (serde_json), dispatches by name, and converts args/return
 /// between the interpreter's `Value` and the typed forms. All the stringly /
 /// `Value` / byte plumbing lives here, in generated code.
-fn emit_witnesses(witnesses: &[Witness], generics: &GenericStructs) -> TokenStream {
+fn emit_witnesses(
+    witnesses: &[Witness],
+    ledger_name: &Ident,
+    generics: &GenericStructs,
+) -> TokenStream {
     // Trait method signatures.
     let trait_methods = witnesses.iter().map(|w| {
         let method = make_ident(w.name.name());
@@ -122,13 +127,6 @@ fn emit_witnesses(witnesses: &[Witness], generics: &GenericStructs) -> TokenStre
         }
     });
 
-    // The witness names this contract declares; anything else is
-    // `WitnessOutcome::Unknown`, checked before touching the private state.
-    // Precondition: `witnesses` is non-empty (gated by the caller's
-    // `!witnesses.is_empty()` check); an empty list would expand
-    // `#(#known_names)|*` into an unparsable empty pattern.
-    let known_names = witnesses.iter().map(|w| w.name.name());
-
     // Adapter dispatch arms (matched on the on-chain witness name).
     let arms = witnesses.iter().map(|w| {
         let name = w.name.name();
@@ -138,21 +136,11 @@ fn emit_witnesses(witnesses: &[Witness], generics: &GenericStructs) -> TokenStre
         let mut idents = Vec::new();
         for (i, arg) in w.arguments.iter().enumerate() {
             let ident = format_ident!("__arg{i}");
-            let fetch = quote! {
-                __args.get(#i).cloned().ok_or_else(|| {
-                    midnight_contract::runtime::InterpreterError::Witness(
-                        ::std::format!("{}: missing argument {}", #name, #i)
-                    )
-                })?
-            };
-            // The conversion evaluates to Result<_, InterpreterError>;
-            // `call_witness` returns the same error type, so `?` it.
-            let conv = value_to_type_conversion(
-                &arg.ty,
-                &format!("witness `{}` argument `{}`", name, arg.name.name()),
-                generics,
-            );
-            bindings.push(quote! { let #ident = { let __val = #fetch; #conv }?; });
+            let ty = type_to_tokens(&arg.ty, generics);
+            bindings.push(quote! {
+                let #ident: #ty =
+                    midnight_contract::runtime::witness_argument(__witness, __args, #i)?;
+            });
             idents.push(ident);
         }
 
@@ -246,14 +234,13 @@ fn emit_witnesses(witnesses: &[Witness], generics: &GenericStructs) -> TokenStre
             > {
                 // Decide an unknown name before decoding the private state, so
                 // an undecodable blob can't mask it.
-                match __name {
-                    #(#known_names)|* => {}
-                    _ => {
-                        return ::core::result::Result::Ok(
-                            midnight_contract::runtime::WitnessOutcome::Unknown,
-                        );
-                    }
-                }
+                let ::core::option::Option::Some(__witness) =
+                    #ledger_name::__ir().witness(__name)
+                else {
+                    return ::core::result::Result::Ok(
+                        midnight_contract::runtime::WitnessOutcome::Unknown,
+                    );
+                };
                 let __bytes = __ctx.private_state();
                 let mut __ps: <W as Witnesses>::PrivateState = if __bytes.is_empty() {
                     ::core::default::Default::default()
@@ -266,8 +253,9 @@ fn emit_witnesses(witnesses: &[Witness], generics: &GenericStructs) -> TokenStre
                 };
                 let __ret = match __name {
                     #(#arms)*
-                    // Dead arm: the name was matched against the known set
-                    // above. Kept non-panicking per the generated-code rule.
+                    // Dead arm: the IR declares the name, and each witness of
+                    // the IR has an arm. Kept non-panicking per the
+                    // generated-code rule.
                     __other => {
                         return ::core::result::Result::Err(
                             midnight_contract::runtime::InterpreterError::Witness(

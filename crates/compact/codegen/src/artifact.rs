@@ -3,9 +3,9 @@
 //! The artifact is the compiler's analyzed IR in its own
 //! vocabulary, and this module keeps that vocabulary. It groups the
 //! artifact's elements into the shapes the generator asks for (exported
-//! circuits, helper circuits, witnesses, ledger fields) and refuses any type
-//! or expression no consumer can execute. Nothing is re-encoded, so the
-//! interpreter and the code generator run on one representation.
+//! circuits, witnesses, ledger fields) and refuses any type or expression no
+//! consumer can execute. Nothing is re-encoded, so the interpreter and the code
+//! generator run on one representation.
 //!
 //! Naming: the artifact prints identifiers as `%sym.uniq`. The model carries
 //! them whole; a consumer that wants the source-level name calls
@@ -60,45 +60,30 @@ pub fn load_str(text: &str) -> Result<ContractInfo, Box<dyn std::error::Error>> 
     let datum = ir::sexp::read_one(text).map_err(ir::Error::from)?;
     check_compiler_version(&ir::parse::compiler_version(&datum)?)?;
     let artifact = ir::parse::parse(&datum)?;
-    Ok(from_program(&artifact)?)
+    Ok(from_program(text, artifact)?)
 }
 
 /// The whole artifact as the crate's typed model.
-fn from_program(artifact: &ir::AnalyzedIr) -> Result<ContractInfo, ArtifactError> {
+fn from_program(text: &str, artifact: ir::AnalyzedIr) -> Result<ContractInfo, ArtifactError> {
     let mut circuits = Vec::new();
     for (export_name, _) in &artifact.exports {
         let Some(c) = artifact.circuit(export_name) else {
             continue; // an exported ledger field
         };
-        check_circuit(c)?;
         circuits.push(Circuit {
             name: export_name.clone(),
             def: c.clone(),
         });
     }
 
-    // Every circuit is callable from an exported body, so all of them travel
-    // with the contract.
-    let mut helpers = Vec::new();
-    for c in artifact.circuits() {
-        check_circuit(c)?;
-        helpers.push(c.clone());
-    }
-
-    let mut natives = Vec::new();
-    for n in artifact.elements.iter().filter_map(|e| match e {
-        ir::ProgramElement::Native(n) => Some(n),
-        _ => None,
-    }) {
-        check_type(&n.result_type)?;
-        natives.push(n.clone());
-    }
+    // An exported body can call each of these.
+    artifact.circuits().try_for_each(check_circuit)?;
+    artifact
+        .natives()
+        .try_for_each(|n| check_type(&n.result_type))?;
 
     let mut witnesses = Vec::new();
-    for w in artifact.elements.iter().filter_map(|e| match e {
-        ir::ProgramElement::Witness(w) => Some(w),
-        _ => None,
-    }) {
+    for w in artifact.witnesses() {
         for a in &w.arguments {
             check_type(&a.ty)?;
         }
@@ -116,14 +101,9 @@ fn from_program(artifact: &ir::AnalyzedIr) -> Result<ContractInfo, ArtifactError
     };
     // A constructor that the interpreter cannot run still loads: a deploy then
     // sets the contract's state with `with_initial_state`.
-    let constructor = artifact
-        .ledger()
-        .map(|decl| &decl.constructor)
+    let constructor = Some(artifact.constructor())
         .filter(|c| !is_empty_constructor(c))
-        .map(|c| {
-            let lowered = lower_constructor(c);
-            check_circuit(&lowered).map(|()| lowered).map_err(|e| e.0)
-        });
+        .map(|c| check_circuit(&c).map(|()| c).map_err(|e| e.0));
 
     // An exported alias prints as `talias`, so only the declaration of a
     // struct itself matches.
@@ -147,33 +127,18 @@ fn from_program(artifact: &ir::AnalyzedIr) -> Result<ContractInfo, ArtifactError
         .collect();
 
     Ok(ContractInfo {
+        text: text.to_string(),
+        ir: artifact,
         circuits,
         witnesses,
         ledger,
         constructor,
-        helpers,
-        natives,
         struct_declarations,
     })
 }
 
-fn is_empty_constructor(c: &ir::Constructor) -> bool {
+fn is_empty_constructor(c: &ir::Circuit) -> bool {
     c.arguments.is_empty() && matches!(&c.body, ir::Expr::Tuple(elements) if elements.is_empty())
-}
-
-/// The constructor as a circuit with a unit result, so that the interpreter
-/// runs it as it runs a circuit. The name `constructor` is a Compact keyword,
-/// so no circuit, witness or native of the artifact has it.
-fn lower_constructor(c: &ir::Constructor) -> ir::Circuit {
-    ir::Circuit {
-        name: ir::Ident("constructor".to_string()),
-        exported: false,
-        pure: false,
-        proof: false,
-        arguments: c.arguments.clone(),
-        result_type: ir::Type::unit(),
-        body: c.body.clone(),
-    }
 }
 
 fn ledger_field(f: &ir::LedgerBinding) -> Result<LedgerField, ArtifactError> {

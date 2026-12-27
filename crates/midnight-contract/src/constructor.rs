@@ -18,20 +18,25 @@ use crate::runtime::{ExecutionResult, InterpreterError, Value, WitnessProvider};
 /// The generated `Contract::deploy` builds one from the analyzed IR and gives
 /// it to [`DeployBuilder::with_constructor`](crate::DeployBuilder::with_constructor).
 #[derive(Debug, Clone)]
-pub struct Constructor {
+pub struct Constructor<'a> {
     /// The constructor as a circuit with a unit result.
-    pub circuit: compact_analyzed_ir::Circuit,
-    /// The circuits of the contract, which the constructor can call.
-    pub circuits: Vec<compact_analyzed_ir::Circuit>,
-    /// The witnesses of the contract, which the constructor can call.
-    pub witnesses: Vec<compact_analyzed_ir::Witness>,
-    /// The natives of the contract, which the constructor can call.
-    pub natives: Vec<compact_analyzed_ir::Native>,
+    circuit: compact_analyzed_ir::Circuit,
+    /// The declarations that the constructor can call.
+    program: Program<'a>,
     /// The state that the constructor starts from.
-    pub state: ContractState<InMemoryDB>,
+    state: ContractState<InMemoryDB>,
 }
 
-impl Constructor {
+impl<'a> Constructor<'a> {
+    /// The constructor of the contract `ir`, which starts from `state`.
+    pub fn new(ir: &'a compact_analyzed_ir::AnalyzedIr, state: ContractState<InMemoryDB>) -> Self {
+        Self {
+            circuit: ir.constructor(),
+            program: Program::from(ir),
+            state,
+        }
+    }
+
     /// Refuse `args` when they leave out an argument of the constructor.
     pub(crate) fn check_args(&self, args: &[(&str, Value)]) -> Result<(), ContractError> {
         let missing: Vec<&str> = self
@@ -72,10 +77,9 @@ impl Constructor {
         coin_public_key: CoinPublicKey,
         block_time: Timestamp,
     ) -> Result<(ContractState<InMemoryDB>, Vec<u8>), ContractError> {
-        let program = Program::new(&self.circuits, &self.witnesses, &self.natives);
         let ran = crate::call::run_call(
             &self.circuit,
-            &program,
+            &self.program,
             &self.state,
             block_time,
             None,
@@ -127,34 +131,24 @@ fn refuse_effects(
 mod tests {
     use std::path::Path;
 
+    use compact_codegen::types::ContractInfo;
     use midnight_typed_state::StateValue;
 
     use super::*;
     use crate::runtime::NoWitnesses;
 
-    /// A constructor loaded through `compact_codegen` from the compiled
-    /// fixture `analyzed_ir` (relative to the workspace root), with `circuit`
-    /// in place of the fixture's own constructor when it is given. Its state
-    /// holds each ledger cell at its default.
-    fn constructor(analyzed_ir: &str, circuit: Option<&str>) -> Constructor {
+    /// The compiled fixture `analyzed_ir`, relative to the workspace root.
+    fn load(analyzed_ir: &str) -> ContractInfo {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
             .join(analyzed_ir);
-        let info = compact_codegen::artifact::load(&path)
-            .unwrap_or_else(|e| panic!("load {}: {e}", path.display()));
-        let circuit = match circuit {
-            Some(name) => info
-                .circuits
-                .iter()
-                .find(|c| c.name == name)
-                .unwrap_or_else(|| panic!("no circuit `{name}`"))
-                .def
-                .clone(),
-            None => match info.constructor {
-                Some(Ok(c)) => c,
-                other => panic!("expected a runnable constructor, got {other:?}"),
-            },
-        };
+        compact_codegen::artifact::load(&path)
+            .unwrap_or_else(|e| panic!("load {}: {e}", path.display()))
+    }
+
+    /// The constructor of `info`, from a state that holds each ledger cell at
+    /// its default.
+    fn constructor(info: &ContractInfo) -> Constructor<'_> {
         let cells: Vec<StateValue<InMemoryDB>> = info
             .ledger
             .iter()
@@ -165,16 +159,24 @@ mod tests {
                 _ => panic!("the fixture field `{}` is not a typed cell", field.name),
             })
             .collect();
+        let state = ContractState::new(
+            StateValue::Array(cells.into()),
+            midnight_typed_state::StorageHashMap::new(),
+            midnight_typed_state::ContractMaintenanceAuthority::default(),
+        );
+        Constructor::new(&info.ir, state)
+    }
+
+    /// [`constructor`] with the exported circuit `name` in place of the
+    /// contract's own constructor.
+    fn constructor_that_runs<'a>(info: &'a ContractInfo, name: &str) -> Constructor<'a> {
+        let circuit = info
+            .ir
+            .circuit(name)
+            .unwrap_or_else(|| panic!("no circuit `{name}`"));
         Constructor {
-            circuit,
-            circuits: info.helpers,
-            witnesses: info.witnesses,
-            natives: info.natives,
-            state: ContractState::new(
-                StateValue::Array(cells.into()),
-                midnight_typed_state::StorageHashMap::new(),
-                midnight_typed_state::ContractMaintenanceAuthority::default(),
-            ),
+            circuit: circuit.clone(),
+            ..constructor(info)
         }
     }
 
@@ -184,7 +186,7 @@ mod tests {
 
     /// Run `constructor` as a deploy does, with no private state.
     fn deploy_run(
-        constructor: &Constructor,
+        constructor: &Constructor<'_>,
         args: Vec<(&str, Value)>,
         witnesses: &dyn WitnessProvider,
     ) -> Result<ContractState<InMemoryDB>, ContractError> {
@@ -213,7 +215,7 @@ mod tests {
     /// that does not name it.
     #[test]
     fn a_missing_constructor_argument_is_named() {
-        assert_refused(constructor(TINY, None).check_args(&[]), r#"["v"]"#);
+        assert_refused(constructor(&load(TINY)).check_args(&[]), r#"["v"]"#);
     }
 
     /// A check that reads the run alone passes a mint, because the interpreter
@@ -221,8 +223,9 @@ mod tests {
     /// read of the block time.
     #[test]
     fn a_mint_is_refused_and_a_clock_read_is_not() {
+        let kernel = load(KERNEL);
         let minted = deploy_run(
-            &constructor(KERNEL, Some("mint")),
+            &constructor_that_runs(&kernel, "mint"),
             vec![
                 ("domain_sep", Value::AlignedValue([1u8; 32].into())),
                 ("amount", Value::Integer(5)),
@@ -232,7 +235,7 @@ mod tests {
         assert_refused(minted, "makes a ledger effect");
 
         deploy_run(
-            &constructor(KERNEL, Some("block_time_lt")),
+            &constructor_that_runs(&kernel, "block_time_lt"),
             vec![("time", Value::Integer(2_000))],
             &NoWitnesses,
         )
@@ -260,19 +263,7 @@ mod tests {
                        (return (tuple))))))"#
         ))
         .expect("the constructor loads");
-        let Some(Ok(circuit)) = info.constructor else {
-            panic!(
-                "expected a runnable constructor, got {:?}",
-                info.constructor
-            );
-        };
-        let constructor = Constructor {
-            circuit,
-            circuits: Vec::new(),
-            witnesses: Vec::new(),
-            natives: Vec::new(),
-            state: ContractState::default(),
-        };
+        let constructor = Constructor::new(&info.ir, ContractState::default());
 
         let ran = deploy_run(&constructor, vec![], &NoWitnesses);
         assert!(
@@ -291,11 +282,12 @@ mod tests {
     /// replay alone passes it, and the deploy drops the coin.
     #[test]
     fn a_shielded_coin_is_refused() {
-        let spent = deploy_run(&constructor(PLAIN, Some("take")), vec![], &NoWitnesses);
+        let plain = load(PLAIN);
+        let spent = deploy_run(&constructor_that_runs(&plain, "take"), vec![], &NoWitnesses);
         assert_refused(spent, "spends a shielded coin");
 
         let created = deploy_run(
-            &constructor(PLAIN, Some("give")),
+            &constructor_that_runs(&plain, "give"),
             vec![("amount", Value::Integer(5))],
             &NoWitnesses,
         );

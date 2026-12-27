@@ -7,7 +7,6 @@ pub(crate) mod circuit_calls;
 mod circuits;
 mod constants;
 mod data_types;
-mod emit_ir;
 mod generics;
 pub(crate) mod helpers;
 mod ledger;
@@ -54,13 +53,12 @@ impl<'a> EmitCtxt<'a> {
         let constants = constants::emit_field_constants(&self.info.ledger);
         let generics = &self.generics;
         let data_types = data_types::emit_data_types(self.info, generics, &mut self.emitted_types);
-        let circuit_types =
-            circuits::emit_circuit_types(&self.info.circuits, &self.info.witnesses, generics);
-        let ir_constants = circuit_calls::emit_circuit_ir_constants(self.info);
+        let circuit_types = circuits::emit_circuit_types(self.info, self.contract_name, generics);
+        let embedded_ir = circuit_calls::emit_embedded_ir(&self.info.text);
         let wrapper = ledger::emit_ledger_wrapper(
             &self.info.ledger,
             self.contract_name,
-            &ir_constants,
+            &embedded_ir,
             self.info,
             generics,
         );
