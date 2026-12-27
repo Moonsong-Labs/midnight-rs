@@ -124,8 +124,8 @@ async fn a_registration_to_another_dust_address_funds_that_wallet() {
         .await
         .expect("build the fee-less transfer")
         .into_bytes();
-    // The hot wallet values its Dust at the time of its last Dust event, so
-    // the first attempt can fall short.
+    // The Dust of the registration accrues with time, so the first attempt can
+    // fall short.
     let deadline = Instant::now() + Duration::from_secs(120);
     let funded = loop {
         match hot

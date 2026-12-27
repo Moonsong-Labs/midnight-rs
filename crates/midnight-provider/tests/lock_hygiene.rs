@@ -55,10 +55,9 @@ struct MockState {
     /// the connection down — the observable for "subscriptions got cleaned
     /// up".
     stalled_subs: AtomicUsize,
-    /// When set, the unshielded subscription alone is held open without
-    /// events. Dust and zswap still complete, which is what an address with
-    /// no new transactions looks like to a resync.
-    quiet_unshielded: AtomicBool,
+    /// When set, the unshielded subscription alone counts as stalled until
+    /// `replaced` is set, and then it completes.
+    unshielded_waits_for_replace: AtomicBool,
     /// The number of subscriptions that completed the handshake, in every
     /// mode. It only grows, so it shows a pass that starts after a sync
     /// stopped.
@@ -112,11 +111,15 @@ async fn handle_ws(stream: TcpStream, state: Arc<MockState>) {
     let (mut ws, sub) = subscriber_handshake(stream).await;
     state.opened_subs.fetch_add(1, Ordering::SeqCst);
     let query = sub["payload"]["query"].as_str().unwrap_or("").to_string();
-    if query.contains("unshieldedTransactions") && state.quiet_unshielded.load(Ordering::SeqCst) {
-        // The shape of an address with no new transactions: the stream is
-        // healthy and answers pings, it simply has nothing to deliver.
-        drain(&mut ws).await;
-        return;
+    if query.contains("unshieldedTransactions")
+        && state.unshielded_waits_for_replace.load(Ordering::SeqCst)
+    {
+        state.stalled_subs.fetch_add(1, Ordering::SeqCst);
+        wait_until("the chain to be replaced", || {
+            state.replaced.load(Ordering::SeqCst)
+        })
+        .await;
+        state.stalled_subs.fetch_sub(1, Ordering::SeqCst);
     }
     if state.stall.load(Ordering::SeqCst) {
         state.stalled_subs.fetch_add(1, Ordering::SeqCst);
@@ -412,10 +415,8 @@ impl midnight_wallet::chain_pin::SyncSource for SwappableChain {
 /// for it. That is the failure the pin exists to catch, so it must not be the
 /// failure the pin creates.
 ///
-/// The replay is held open for about ten seconds by the quiet unshielded
-/// stream, which is the window the chain is replaced in. A resync that does
-/// not resume the unshielded replay reads that silence as a failure, and ends
-/// with `timeout waiting for unshielded sync`.
+/// The mock holds the unshielded stream open until the chain is replaced, so
+/// the replace always lands inside the replay.
 #[tokio::test]
 async fn a_chain_replaced_during_a_resync_is_caught_by_the_next_one() {
     let (url, state) = spawn_mock().await;
@@ -426,27 +427,19 @@ async fn a_chain_replaced_during_a_resync_is_caught_by_the_next_one() {
         .await
         .expect("initial sync against the mock indexer");
 
-    state.quiet_unshielded.store(true, Ordering::SeqCst);
-
-    // The replace lands after the resync has checked the old pin and while its
-    // replay is still running. The replay settles on the resume idle bound,
-    // around ten seconds. Thirty leaves room on a loaded machine while still
-    // failing fast.
-    let (resync, ()) = tokio::join!(
-        tokio::time::timeout(Duration::from_secs(30), wallet.sync(&chain)),
-        async {
-            tokio::time::sleep(Duration::from_secs(2)).await;
-            // A reset devnet replaces the chain of the node and the indexer.
-            chain.replace();
-            state.replaced.store(true, Ordering::SeqCst);
-        }
-    );
-    resync
-        .expect("the resync must reach a verdict inside the idle bound")
-        .expect(
-            "the resync itself completes: a quiet unshielded stream means at-tip, and the swap \
-             is not visible to it",
-        );
+    state
+        .unshielded_waits_for_replace
+        .store(true, Ordering::SeqCst);
+    let (resync, ()) = tokio::join!(wallet.sync(&chain), async {
+        wait_until("the resync to open its unshielded replay", || {
+            state.stalled_subs.load(Ordering::SeqCst) == 1
+        })
+        .await;
+        // A reset devnet replaces the chain of the node and the indexer.
+        chain.replace();
+        state.replaced.store(true, Ordering::SeqCst);
+    });
+    resync.expect("the resync itself completes: the replace is not visible to it");
 
     let err = wallet
         .sync(&chain)
@@ -555,7 +548,7 @@ async fn a_node_that_trails_the_indexer_passes_the_check() {
 /// its subscriptions, and no later pass starts.
 ///
 /// A handle that only detaches the task leaves the stalled pass open until
-/// the resume idle bound, around ten seconds, and the loop runs on after it.
+/// the replay's idle bound, and the loop runs on after it.
 #[tokio::test]
 async fn dropping_the_background_sync_closes_its_subscriptions() {
     let (url, state) = spawn_mock().await;
@@ -570,8 +563,8 @@ async fn dropping_the_background_sync_closes_its_subscriptions() {
 
     drop(sync);
 
-    // Keep this bound under the resume idle bound. At that bound the stalled
-    // pass ends by itself and closes its subscriptions.
+    // Keep this bound under the replay's idle bound. At that bound the
+    // stalled pass ends by itself and closes its subscriptions.
     tokio::time::timeout(
         Duration::from_secs(2),
         wait_until("subscription sockets to close", || {

@@ -98,7 +98,7 @@ pub enum WalletError {
     },
 
     /// Ledger parameters decoded from an indexer block failed sanity
-    /// checks; fee and TTL math would compute nonsense from them.
+    /// checks; the Dust math would compute nonsense from them.
     #[error("corrupt ledger parameters from indexer: {field} = {value}")]
     CorruptParameters {
         /// The offending parameter field.

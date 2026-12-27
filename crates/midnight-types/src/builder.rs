@@ -947,10 +947,10 @@ fn generationless_fee_availability(
 /// The latest chain time that `block_context` knows: its block time, or the
 /// time of its last block when that is later.
 ///
-/// A wallet anchors the block time of its build context at its Dust state,
-/// which can trail the chain, and keeps the time of the chain's latest block
-/// as the last block's time. A context that the helpers make for a block, or
-/// with no block, holds an earlier last block time.
+/// A wallet sets the block time of its build context to the time of its last
+/// sync, which can trail the chain, and keeps the time of the chain's latest
+/// block as the last block's time. A context that the helpers make for a
+/// block, or with no block, holds an earlier last block time.
 ///
 /// The ledger defines `last_block_time` as the time of the block before
 /// `tblock`, so it is never after `tblock` on chain. The wallet's use is a
@@ -1927,15 +1927,14 @@ mod tests {
         context.with_ledger_state(|ls| ls.parameters.global_ttl)
     }
 
-    /// A wallet's block time is its Dust anchor, which can trail the chain
-    /// by up to the smaller of `global_ttl` and `dust_grace_period`. A TTL
-    /// counted from it reaches the chain already expired when it is shorter
-    /// than that lag.
+    /// A wallet's block time is that of its last sync, which trails the chain
+    /// when the indexer does. A TTL counted from it reaches the chain already
+    /// expired when it is shorter than that lag.
     #[test]
-    fn a_ttl_counts_from_the_chain_time_not_the_dust_anchor() {
-        let anchor = 1_000_000;
-        let chain_now = anchor + 20 * 60;
-        let context = context_at(anchor, chain_now);
+    fn a_ttl_counts_from_the_chain_time_not_the_wallet_time() {
+        let wallet_time = 1_000_000;
+        let chain_now = wallet_time + 20 * 60;
+        let context = context_at(wallet_time, chain_now);
         assert_eq!(
             intent_ttl(&context, Some(std::time::Duration::from_secs(300))).unwrap(),
             Timestamp::from_secs(chain_now + 300)
@@ -2195,7 +2194,7 @@ mod tests {
 
     /// A reservation must end when its transaction can no longer land, which
     /// is at the earliest TTL of its intents. With no intent, it gets the
-    /// longest TTL from the chain time, not from the Dust anchor.
+    /// longest TTL from the chain time, not from the wallet time.
     #[test]
     fn a_build_expires_with_its_earliest_intent() {
         let context = context_at(1_000, 2_000);
@@ -2237,8 +2236,8 @@ mod tests {
     /// The chain refuses Dust actions once the block time passes their
     /// `ctime` plus the grace period, so a build that pays with Dust cannot
     /// land after that, whatever its TTL. An intent with no Dust lands until
-    /// its TTL. The grace period counts from the `ctime`, the Dust anchor,
-    /// which trails the chain time.
+    /// its TTL. The grace period counts from the `ctime`, the wallet time,
+    /// which can trail the chain time.
     #[test]
     fn a_build_that_pays_with_dust_expires_when_its_dust_leaves_the_grace_period() {
         let ctime = Timestamp::from_secs(1_000_000);
@@ -2302,16 +2301,19 @@ mod tests {
     /// A release matches an entry by its input and its stamp. A build that
     /// takes the inputs of an expired build must carry another stamp.
     /// Otherwise the late release of the expired build drops the entry of the
-    /// later one. The Dust anchor can stay the same for hours, so a stamp from
-    /// it does not move between the two builds.
+    /// later one. The wallet time stays the same while the indexer stalls, so
+    /// a stamp from it does not move between the two builds.
     #[test]
     fn a_build_after_an_expired_one_carries_a_later_stamp() {
-        let anchor = 1_000;
+        let wallet_time = 1_000;
         let t0 = 2_000;
 
-        let a = prepared_on(&context_at(anchor, t0), unproven_expiring_at(&[t0 + 60]));
+        let a = prepared_on(
+            &context_at(wallet_time, t0),
+            unproven_expiring_at(&[t0 + 60]),
+        );
         let b = prepared_on(
-            &context_at(anchor, t0 + 120),
+            &context_at(wallet_time, t0 + 120),
             unproven_expiring_at(&[t0 + 180]),
         );
         assert!(b.reserved_at() > a.expires_at());

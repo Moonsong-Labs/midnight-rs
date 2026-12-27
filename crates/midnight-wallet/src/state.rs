@@ -5,8 +5,8 @@ use midnight_helpers::midnight_serialize::tagged_deserialize;
 use midnight_helpers::mn_ledger::events::EventDetails;
 use midnight_helpers::mn_ledger::semantics::ZswapLocalStateExt;
 use midnight_helpers::{
-    BlockContext, DefaultDB, DustLocalState, DustNullifier, DustWallet, Event, LedgerContext,
-    LedgerParameters, SecretKeys, SignatureVerifyingKey, Sp, Timestamp,
+    BlockContext, DefaultDB, DustLocalState, DustNullifier, DustParameters, DustWallet, Event,
+    LedgerContext, LedgerParameters, SecretKeys, SignatureVerifyingKey, Sp, Timestamp,
     WalletState as ZswapLocalState, ledger_8,
 };
 use midnight_indexer_client::{IndexerEndpoint, SubscriptionClient};
@@ -69,12 +69,8 @@ pub struct WalletState {
     /// [`crate::chain_pin`].
     chain_pin: Option<ChainPin>,
 
-    // Chain parameters (from latest block via indexer HTTP)
-    parameters: LedgerParameters,
-    /// The context a build runs at: `tblock` is the Dust anchor
-    /// ([`dust_anchor`]), and `last_block_time` the time of the chain's latest
-    /// block, which a build counts its TTL from. Both differ from the ledger's
-    /// meaning of the fields; see [`chain_time`].
+    /// The time of the chain that this wallet synced to; see
+    /// [`synced_context`].
     block_context: Option<BlockContext>,
 
     /// In-flight reservations: spends built locally but not yet observed
@@ -165,62 +161,22 @@ fn make_dust_checkpoint(
     })
 }
 
-/// The time a build needs from its sync to its block. After the sync that
-/// funds it, a build proves its parts in one round of parallel requests, then
-/// it signs and submits, and the chain includes it. The margin holds the
-/// deadline of one `Prover::remote` request (midnight-provider) for the
-/// proofs, and as much again for the rest. `chain_now` is the time of the
-/// indexer's latest block, so an indexer that lags uses part of that rest.
-const DUST_ANCHOR_MARGIN: midnight_helpers::Duration =
-    midnight_helpers::Duration::from_secs(10 * 60);
-
-/// The `tblock` that a wallet anchors its block context at, after a replay
-/// whose last Dust event carried `last_dust_block_time`.
+/// The block context of a wallet that read the chain's latest block, of time
+/// `block_time`, and then replayed its Dust into `dust_wallet`.
 ///
-/// `tblock` sets the proof's `DustActions.ctime`. A build counts the TTL of
-/// its intents from `chain_now`, which the block context keeps beside the
-/// anchor as its `last_block_time`. The chain checks two things of `ctime`:
-///
-/// 1. `root_history.get(ctime)` matches the wallet's Dust root. The chain
-///    keeps `root_history` only for `global_ttl`: each block drops the
-///    entries before `tblock - global_ttl`, so an older `ctime` resolves to no
-///    root.
-/// 2. `ctime + dust_grace_period >= chain.current_tblock` when it applies the
-///    transaction.
-///
-/// Check 1 wants the most recent time that the chain resolves to the wallet's
-/// root: `last_dust_block_time + 1s`. The root history changes only on a Dust
-/// event, so every time in the gap after the last one resolves to it. Check 2
-/// wants a `tblock` near the chain's current time `chain_now`. On devnet the
-/// genesis is hardcoded months before wall clock while the chain runs in real
-/// time, so a Dust time from a genesis event is too old for it.
-///
-/// So the anchor is the newest race-safe candidate while the smaller of
-/// `global_ttl` and `dust_grace_period` still covers it for
-/// [`DUST_ANCHOR_MARGIN`] after `chain_now`: `last_dust_block_time + 1s`, or
-/// `previous` when the replay saw no Dust event. Otherwise it is `chain_now`.
-/// That fallback accepts a small race (a Dust event indexed between the
-/// replay's tip and the latest block query), but a candidate whose window ends
-/// before a build can land needs it.
-///
-/// `previous` is race-safe only when no Dust event changed the wallet's state
-/// after it was taken.
-fn dust_anchor(
-    last_dust_block_time: Option<Timestamp>,
-    previous: Option<Timestamp>,
-    chain_now: Timestamp,
-    parameters: &LedgerParameters,
-) -> Timestamp {
-    // The chain enforces both bounds. The Dust grace period is often much
-    // shorter, and it rejects a stale `ctime` with `OutOfDustValidityWindow`.
-    let window = parameters.global_ttl.min(parameters.dust.dust_grace_period);
-    match last_dust_block_time
-        .map(|t| t + midnight_helpers::Duration::from_secs(1))
-        .or(previous)
-    {
-        Some(t) if t + window >= chain_now + DUST_ANCHOR_MARGIN => t,
-        _ => chain_now,
-    }
+/// A build takes the Dust `ctime` from this block time. The chain refuses a
+/// Dust spend unless `root_history.get(ctime)` is the root that the spend
+/// proves against. The ledger adds the root of each block to that history, so
+/// the time to use is that of the newest block whose Dust the wallet holds.
+/// The replay ran after the read, so the wallet holds the Dust of the block
+/// that it read. When the replay also applied an event of a later block, the
+/// Dust state names the time of that block.
+fn synced_context(block_time: Timestamp, dust_wallet: &DustWallet<DefaultDB>) -> BlockContext {
+    let time = dust_wallet
+        .dust_local_state
+        .as_ref()
+        .map_or(block_time, |dust| dust.sync_time.max(block_time));
+    midnight_helpers::make_block_context(time, Default::default(), time)
 }
 
 /// Tagged-deserialize a ledger 9 event.
@@ -228,17 +184,30 @@ fn decode_event(raw: &[u8], kind: &str) -> Result<Event<DefaultDB>, WalletError>
     tagged_deserialize(raw).map_err(|e| WalletError::Sync(format!("deserialize {kind} event: {e}")))
 }
 
-/// Hex-decode and tagged-deserialize the `ledger_parameters` carried on an
-/// indexer block. Both initial sync and resync read parameters from the
-/// latest block so governance changes (fees, TTL, dust rates) take effect.
-fn decode_ledger_parameters(
-    block: &midnight_indexer_client::Block,
-) -> Result<LedgerParameters, WalletError> {
-    let params_bytes = crate::replay::encoded_ledger_parameters(block)?;
-    let parameters: LedgerParameters = tagged_deserialize(&params_bytes[..])
+/// The Dust parameters of the ledger parameters that the indexer serves on
+/// `block`.
+///
+/// # Errors
+///
+/// [`WalletError::CorruptParameters`] when a parameter is zero that the Dust
+/// math divides by or multiplies with. The decode checks the structure only,
+/// and no live chain has a zero there.
+fn dust_parameters(block: &midnight_indexer_client::Block) -> Result<DustParameters, WalletError> {
+    let encoded = crate::replay::encoded_ledger_parameters(block)?;
+    let parameters: LedgerParameters = tagged_deserialize(&encoded[..])
         .map_err(|e| WalletError::Sync(format!("deserialize ledger params: {e}")))?;
-    validate_ledger_parameters(&parameters)?;
-    Ok(parameters)
+    let dust = parameters.dust;
+    let zero = |field| WalletError::CorruptParameters {
+        field,
+        value: "0".into(),
+    };
+    if dust.night_dust_ratio == 0 {
+        return Err(zero("dust.night_dust_ratio"));
+    }
+    if dust.generation_decay_rate == 0 {
+        return Err(zero("dust.generation_decay_rate"));
+    }
+    Ok(dust)
 }
 
 /// The time of an indexer block, which the indexer gives in milliseconds.
@@ -247,52 +216,6 @@ fn block_time(block: &midnight_indexer_client::Block) -> Result<Timestamp, Walle
         .timestamp
         .ok_or_else(|| WalletError::Sync("latest block has no timestamp".into()))?;
     Ok(Timestamp::from_secs((ms / 1000) as u64))
-}
-
-/// Reject decoded ledger parameters the wallet's own math cannot sensibly
-/// consume. Deserialization is purely structural, so a corrupt or hostile
-/// indexer can deliver a well-formed blob full of zeros; without these
-/// checks the wallet would compute nonsense fees and TTLs from it. The
-/// checks are deliberately minimal: only fields the wallet actually
-/// reads, with values no live chain can have.
-///
-/// - `global_ttl` anchors every transaction's validity window and pending
-///   reservation eviction; a non-positive TTL makes every transaction
-///   instantly expired.
-/// - `dust.night_dust_ratio` scales NIGHT to dust capacity in the fee
-///   availability math; zero means no fee could ever be paid.
-/// - `dust.generation_decay_rate` is a divisor in the ledger's dust cap
-///   math (`DustParameters::time_to_cap`); zero divides by zero.
-/// - `fee_prices.overall_price` is the base price every fee dimension
-///   scales from (`fees_with_margin`); non-positive prices every
-///   transaction at zero dust.
-fn validate_ledger_parameters(p: &LedgerParameters) -> Result<(), WalletError> {
-    use midnight_helpers::base_crypto::cost_model::FixedPoint;
-
-    let corrupt =
-        |field: &'static str, value: String| WalletError::CorruptParameters { field, value };
-    if p.global_ttl.as_seconds() <= 0 {
-        return Err(corrupt("global_ttl", p.global_ttl.as_seconds().to_string()));
-    }
-    if p.dust.night_dust_ratio == 0 {
-        return Err(corrupt(
-            "dust.night_dust_ratio",
-            p.dust.night_dust_ratio.to_string(),
-        ));
-    }
-    if p.dust.generation_decay_rate == 0 {
-        return Err(corrupt(
-            "dust.generation_decay_rate",
-            p.dust.generation_decay_rate.to_string(),
-        ));
-    }
-    if p.fee_prices.overall_price <= FixedPoint::ZERO {
-        return Err(corrupt(
-            "fee_prices.overall_price",
-            f64::from(p.fee_prices.overall_price).to_string(),
-        ));
-    }
-    Ok(())
 }
 
 /// Snapshot of everything a resync's replay phase consumes, taken from a
@@ -323,9 +246,9 @@ pub struct ResyncPlan {
 }
 
 impl ResyncPlan {
-    /// Run the resync's replay phase: resume the three indexer subscriptions
-    /// from the snapshotted cursors and fetch the latest block (chain time +
-    /// ledger parameters), all without touching the wallet.
+    /// Run the resync's replay phase: read the latest block for the chain
+    /// time, then resume the three indexer subscriptions from the snapshotted
+    /// cursors, all without touching the wallet.
     ///
     /// Returns the validated [`ResyncCommit`] to apply with
     /// [`WalletState::commit_resync`]. On any replay or fetch error nothing was
@@ -351,16 +274,21 @@ impl ResyncPlan {
             last_block_height,
         } = self;
 
-        let sub_client = SubscriptionClient::new(indexer.clone());
+        // Read before the replays, so each of them reaches at least this
+        // block; see `synced_context`.
+        let block = latest_block(&indexer).await?;
+        require_ledger_9(&block)?;
+        let block_time = block_time(&block)?;
+
+        let sub_client = SubscriptionClient::new(indexer);
 
         let start_tx_id = last_tx_id.map(|id| id + 1).unwrap_or(0);
 
-        let (dust_res, zswap_res, unshielded_res, block_res) = tokio::join!(
+        let (dust_res, zswap_res, unshielded_res) = tokio::join!(
             replay_dust_events(
                 &sub_client,
                 dust_wallet,
                 dust_event_id + 1,
-                true,
                 None::<fn(&DustWallet<DefaultDB>, i64)>,
                 None,
             ),
@@ -369,7 +297,6 @@ impl ResyncPlan {
                 &secret_keys,
                 zswap_state,
                 zswap_event_id + 1,
-                true,
                 None,
             ),
             replay_unshielded_events(
@@ -378,15 +305,8 @@ impl ResyncPlan {
                 unshielded_utxos,
                 start_tx_id,
                 last_block_height,
-                // A resume, like the two replays above: the wallet already
-                // holds a cursor, so a stream with nothing to deliver means
-                // this address is at the tip. An address with no new
-                // transactions is the ordinary case, and reading its silence
-                // as a failure ends the resync.
-                true,
                 None,
             ),
-            crate::replay::latest_block(&indexer),
         );
 
         // Await every result before returning. If any task failed, no commit
@@ -399,25 +319,19 @@ impl ResyncPlan {
             last_block_height,
             spent: spent_unshielded,
         } = unshielded_res?;
-        let block = block_res?;
-        crate::replay::require_ledger_9(&block)?;
         let DustReplay {
             wallet: dust_wallet,
             last_id: dust_event_id,
-            last_block_time: last_dust_block_time,
             spend_nullifiers: dust_nullifiers,
         } = dust;
         let ZswapReplay {
             state: zswap_state,
             last_id: zswap_event_id,
         } = zswap;
-        let chain_tblock = block_time(&block)?;
-        let parameters = decode_ledger_parameters(&block)?;
 
         Ok(ResyncCommit {
             dust_wallet,
             dust_event_id,
-            last_dust_block_time,
             dust_nullifiers,
             zswap_state,
             zswap_event_id,
@@ -425,13 +339,12 @@ impl ResyncPlan {
             last_tx_id,
             last_block_height,
             spent_unshielded,
-            chain_tblock,
-            parameters,
+            block_time,
         })
     }
 }
 
-/// Validated results of a resync's replay tasks and latest-block fetch,
+/// Validated results of a resync's latest-block fetch and replay tasks,
 /// ready to be committed into a [`WalletState`] via
 /// [`WalletState::commit_resync`].
 ///
@@ -443,7 +356,6 @@ impl ResyncPlan {
 pub struct ResyncCommit {
     dust_wallet: DustWallet<DefaultDB>,
     dust_event_id: i64,
-    last_dust_block_time: Option<Timestamp>,
     dust_nullifiers: Vec<DustNullifier>,
     zswap_state: ZswapLocalState<DefaultDB>,
     zswap_event_id: i64,
@@ -451,8 +363,8 @@ pub struct ResyncCommit {
     last_tx_id: i64,
     last_block_height: i64,
     spent_unshielded: Vec<SpentUtxoKey>,
-    chain_tblock: Timestamp,
-    parameters: LedgerParameters,
+    /// The time of the block that the resync read before its replays.
+    block_time: Timestamp,
 }
 
 /// Snapshot of what a shielded rescan's replay consumes, taken from a
@@ -571,7 +483,6 @@ async fn sync_on_chain(
         ),
         None => (None, DustStart::Fresh, Vec::new(), 0, 0),
     };
-    let resuming = zswap_resume.is_some();
 
     let sub_client = SubscriptionClient::new(plan.indexer.clone());
     info!(
@@ -586,7 +497,6 @@ async fn sync_on_chain(
                     &plan.keys.zswap,
                     state,
                     next_id,
-                    true,
                     progress.clone(),
                 )
                 .await
@@ -611,7 +521,6 @@ async fn sync_on_chain(
             utxos,
             start_tx_id,
             height,
-            resuming,
             progress.clone(),
         ),
     );
@@ -725,7 +634,7 @@ impl WalletState {
     /// and assemble the wallet.
     ///
     /// The sync has replayed the shielded and unshielded streams already.
-    /// `block` is the chain's latest block.
+    /// `block` is the chain's latest block, which the sync read before them.
     async fn finish_sync(
         plan: SyncPlan,
         block: &midnight_indexer_client::Block,
@@ -751,14 +660,14 @@ impl WalletState {
         } = start;
         let wallet_id = wallet_storage_id(&address);
 
-        let parameters = decode_ledger_parameters(block)?;
-        let block_timestamp = block_time(block)?;
+        let block_time = block_time(block)?;
 
         let (dust_wallet, start_dust_id) = match dust {
             DustStart::Resume { wallet, next_id } => (*wallet, next_id),
             DustStart::Fresh => {
                 let mut wallet = keys.dust;
-                wallet.dust_local_state = Some(Sp::new(DustLocalState::new(parameters.dust)));
+                wallet.dust_local_state =
+                    Some(Sp::new(DustLocalState::new(dust_parameters(block)?)));
                 (wallet, 0)
             }
         };
@@ -777,12 +686,10 @@ impl WalletState {
                 unshielded_utxos: unshielded_utxos.clone(),
             },
         );
-        let dust_resuming = start_dust_id > 0;
         let dust = replay_dust_events(
             &sub_client,
             dust_wallet,
             start_dust_id,
-            dust_resuming,
             dust_checkpoint,
             progress.clone(),
         )
@@ -790,16 +697,9 @@ impl WalletState {
         let DustReplay {
             wallet: dust_wallet,
             last_id: dust_event_id,
-            last_block_time: last_dust_block_time,
             spend_nullifiers: dust_nullifiers,
         } = dust;
-
-        let tblock = dust_anchor(last_dust_block_time, None, block_timestamp, &parameters);
-        let block_context = Some(midnight_helpers::make_block_context(
-            tblock,
-            Default::default(),
-            block_timestamp,
-        ));
+        let block_context = Some(synced_context(block_time, &dust_wallet));
 
         info!(
             zswap_event_id,
@@ -838,7 +738,6 @@ impl WalletState {
             last_block_height,
             last_tx_id: Some(last_tx_id),
             chain_pin,
-            parameters,
             block_context,
             pending: Arc::new(Mutex::new(PendingBook::new(reservations, file))),
             storage_dir,
@@ -1037,12 +936,12 @@ impl WalletState {
     /// its unshielded UTXOs and its Dust, each less what a still-pending build
     /// reserved.
     ///
-    /// It also moves the block time of `ctx`'s block context to this wallet's
-    /// Dust anchor, which a build reads as the Dust `ctime`, so the Dust spends
-    /// witness a root that the chain holds at that time. The time of the last
-    /// block stays as `ctx` has it, so a build still counts its TTL from the
-    /// chain time of `ctx`. A `ctx` with no block context takes this wallet's
-    /// whole.
+    /// It also moves the block time of `ctx`'s block context to the time of
+    /// this wallet (see [`synced_context`]), which a build reads as the Dust
+    /// `ctime`, so the Dust spends witness a root that the chain holds at that
+    /// time. The time of the last block stays as `ctx` has it, so a build still
+    /// counts its TTL from the chain time of `ctx`. A `ctx` with no block
+    /// context takes this wallet's whole.
     ///
     /// The only mutation of the wallet is TTL eviction of expired `pending`
     /// entries against the chain time of `block_context`: entries whose
@@ -1189,13 +1088,11 @@ impl WalletState {
     ///   replay observed on-chain, evaluated against the pending set as it
     ///   is *now*. Reservations added after the plan snapshot survive (their
     ///   spends cannot have been observed by a replay that started earlier).
-    /// - `parameters` and `block_context` are refreshed from the chain view
-    ///   the replay fetched.
+    /// - `block_context` moves to the chain time of the replay.
     pub fn commit_resync(&mut self, commit: ResyncCommit) -> Result<(), WalletError> {
         let ResyncCommit {
             dust_wallet,
             dust_event_id,
-            last_dust_block_time,
             dust_nullifiers,
             zswap_state,
             zswap_event_id,
@@ -1203,8 +1100,7 @@ impl WalletState {
             last_tx_id,
             last_block_height,
             spent_unshielded,
-            chain_tblock,
-            parameters,
+            block_time,
         } = commit;
 
         // Dirty-check inputs, captured before the assignments below
@@ -1213,15 +1109,13 @@ impl WalletState {
         // `save` at the end must be skipped when nothing durable moved;
         // otherwise every no-op resync rewrites the multi-MB
         // `zswap-N.bin`/`dust_wallet-N.bin` generation files. Dirty means:
-        // a sync cursor advanced, the pending set changed across
-        // `clear_confirmed`, or the chain's ledger parameters changed (a
-        // governance move). `block_context` is recomputed on every resync
+        // a sync cursor advanced, or the pending set changed across
+        // `clear_confirmed`. `block_context` is recomputed on every resync
         // and is not persisted state, so it deliberately does not count.
         let cursors_advanced = dust_event_id != self.dust_event_id
             || zswap_event_id != self.zswap_event_id
             || Some(last_tx_id) != self.last_tx_id
             || last_block_height > self.last_block_height;
-        let parameters_changed = parameters != self.parameters;
 
         self.dust_wallet = dust_wallet;
         self.dust_event_id = dust_event_id;
@@ -1230,23 +1124,7 @@ impl WalletState {
         self.unshielded_utxos = unshielded_utxos;
         self.last_tx_id = Some(last_tx_id);
         self.last_block_height = last_block_height;
-        // Refresh parameters from the latest block so governance changes to
-        // fees/TTL/dust rates take effect. Assigned before `global_ttl` is
-        // read below so the anchor math uses the fresh value.
-        self.parameters = parameters;
-
-        let previous = self.block_context.as_ref().map(|bc| bc.tblock);
-        let tblock = dust_anchor(
-            last_dust_block_time,
-            previous,
-            chain_tblock,
-            &self.parameters,
-        );
-        self.block_context = Some(midnight_helpers::make_block_context(
-            tblock,
-            Default::default(),
-            chain_tblock,
-        ));
+        self.block_context = Some(synced_context(block_time, &self.dust_wallet));
 
         // Reservations whose spends this replay just observed confirmed are
         // no longer in flight; drop them so the underlying UTXOs become
@@ -1255,14 +1133,14 @@ impl WalletState {
             .reservations_mut()
             .clear_confirmed(&spent_unshielded, &dust_nullifiers);
 
-        // Re-persist the committed state (moved cursors, refreshed
-        // parameters, cleared pending set) so a crash before the next sync
-        // resumes from here. Must run after `clear_confirmed` above: `save`
-        // rewrites (or removes) `pending.json` from the in-memory set.
+        // Re-persist the committed state (moved cursors, cleared pending set)
+        // so a crash before the next sync resumes from here. Must run after
+        // `clear_confirmed` above: `save` rewrites (or removes) `pending.json`
+        // from the in-memory set.
         // No-op resyncs skip this save (see the dirty-check above and
         // `persist`): pre-build resyncs are frequent and must not rewrite
         // the generation files.
-        self.persist(cursors_advanced || parameters_changed || pending_changed)
+        self.persist(cursors_advanced || pending_changed)
     }
 
     // -------------------------------------------------------------------------
@@ -1358,7 +1236,7 @@ impl WalletState {
     /// must not change a registration between plan and commit, as for
     /// [`Self::commit_resync`]. Callers must keep resyncs from interleaving
     /// (see [`ShieldedRescanPlan::run`]). Everything else a resync writes
-    /// (dust, unshielded, parameters, block context, pending reservations) is
+    /// (dust, unshielded, block context, pending reservations) is
     /// left alone here.
     pub fn commit_shielded_rescan(
         &mut self,
@@ -1407,15 +1285,7 @@ pub(crate) async fn replay_zswap_from_genesis(
         });
     };
     info!(fork_id, "the shielded stream continues in ledger 9");
-    replay_zswap_events(
-        sub_client,
-        secret_keys,
-        pre_fork.state,
-        fork_id,
-        false,
-        progress,
-    )
-    .await
+    replay_zswap_events(sub_client, secret_keys, pre_fork.state, fork_id, progress).await
 }
 
 /// Replay the ledger 9 events of the zswap stream from `start_id`.
@@ -1424,7 +1294,6 @@ pub(crate) async fn replay_zswap_events(
     secret_keys: &SecretKeys,
     initial_state: ZswapLocalState<DefaultDB>,
     start_id: i64,
-    resuming: bool,
     progress: Option<mpsc::Sender<SyncProgress>>,
 ) -> Result<ZswapReplay, WalletError> {
     let mut state = initial_state;
@@ -1433,7 +1302,6 @@ pub(crate) async fn replay_zswap_events(
         LedgerStream::Zswap,
         Generation::V9,
         start_id,
-        resuming,
         progress,
         |events| {
             let decoded = events
@@ -1470,8 +1338,6 @@ pub(crate) struct DustReplay {
     pub wallet: DustWallet<DefaultDB>,
     /// The id of the last event consumed.
     pub last_id: i64,
-    /// The block time of the last event that carried one.
-    pub last_block_time: Option<Timestamp>,
     /// The nullifiers of the Dust spends the replay saw processed.
     pub spend_nullifiers: Vec<DustNullifier>,
 }
@@ -1488,11 +1354,9 @@ pub(crate) async fn replay_dust_events(
     sub_client: &SubscriptionClient,
     mut dust_wallet: DustWallet<DefaultDB>,
     start_id: i64,
-    resuming: bool,
     checkpoint: Option<impl Fn(&DustWallet<DefaultDB>, i64)>,
     progress: Option<mpsc::Sender<SyncProgress>>,
 ) -> Result<DustReplay, WalletError> {
-    let mut last_block_time: Option<Timestamp> = None;
     // Nullifiers of every DustSpendProcessed event seen during this replay,
     // surfaced to the caller so it can clear confirmed pending reservations.
     let mut spend_nullifiers: Vec<DustNullifier> = Vec::new();
@@ -1500,17 +1364,12 @@ pub(crate) async fn replay_dust_events(
     // The closure owns `checkpoint` and borrows the rest through these
     // bindings. The sync's checkpoint is `Send` but not `Sync`, so a borrow of
     // it would make the replay future lose `Send`.
-    let (wallet, last_time, nullifiers) = (
-        &mut dust_wallet,
-        &mut last_block_time,
-        &mut spend_nullifiers,
-    );
+    let (wallet, nullifiers) = (&mut dust_wallet, &mut spend_nullifiers);
     let replay = replay_ledger_events(
         sub_client,
         LedgerStream::Dust,
         Generation::V9,
         start_id,
-        resuming,
         progress,
         move |events| {
             let decoded = events
@@ -1523,14 +1382,7 @@ pub(crate) async fn replay_dust_events(
                     WalletError::Sync(format!("apply dust events id={:?}: {e}", id_range(events)))
                 })?;
             }
-            for ev in &decoded {
-                if let Some(t) = event_block_time(ev) {
-                    *last_time = Some(t);
-                }
-                if let Some(n) = event_spend_nullifier(ev) {
-                    nullifiers.push(n);
-                }
-            }
+            nullifiers.extend(decoded.iter().filter_map(event_spend_nullifier));
             if let Some(id) = dust_checkpoint_id(&mut consumed, events)
                 && let Some(save) = &checkpoint
             {
@@ -1544,7 +1396,6 @@ pub(crate) async fn replay_dust_events(
     Ok(DustReplay {
         wallet: dust_wallet,
         last_id: replay.last_id,
-        last_block_time,
         spend_nullifiers,
     })
 }
@@ -1561,16 +1412,6 @@ fn dust_checkpoint_id(consumed: &mut u64, events: &[EncodedEvent]) -> Option<i64
         return None;
     }
     events.last().map(|event| event.id)
-}
-
-/// Extract the block_time from a dust event, if present.
-fn event_block_time(event: &Event<DefaultDB>) -> Option<Timestamp> {
-    match &event.content {
-        EventDetails::DustInitialUtxo { block_time, .. } => Some(*block_time),
-        EventDetails::DustSpendProcessed { block_time, .. } => Some(*block_time),
-        EventDetails::DustGenerationDtimeUpdate { block_time, .. } => Some(*block_time),
-        _ => None,
-    }
 }
 
 /// Extract the spend nullifier from a dust event, if it is a processed
@@ -1660,44 +1501,6 @@ mod tests {
     };
     use super::*;
 
-    /// The anchor sets the `ctime` that the node checks, so a wrong one fails
-    /// no sync. Only the node rejects the transaction later.
-    #[test]
-    fn dust_anchor_keeps_the_newest_race_safe_time_inside_the_dust_window() {
-        const HOUR: u64 = 60 * 60;
-        let parameters = params_with(|p| {
-            p.global_ttl = midnight_helpers::Duration::from_secs(14 * 24 * 60 * 60);
-            p.dust.dust_grace_period = midnight_helpers::Duration::from_secs(3 * 60 * 60);
-        });
-        let now = 100 * HOUR;
-        let at = Timestamp::from_secs;
-        let oldest_kept = at(now) - parameters.dust.dust_grace_period + DUST_ANCHOR_MARGIN;
-        let second = midnight_helpers::Duration::from_secs(1);
-        let cases = [
-            // The last Dust event wins over an older anchor.
-            (
-                Some(at(now - HOUR)),
-                Some(at(now - 2 * HOUR)),
-                at(now - HOUR + 1),
-            ),
-            // A replay that saw no Dust event keeps the previous anchor.
-            (None, Some(at(now - HOUR)), at(now - HOUR)),
-            // Inside `global_ttl` but older than the Dust grace period.
-            (Some(at(now - 4 * HOUR)), None, at(now)),
-            // Inside the Dust grace period, but too close to its end to land.
-            (None, Some(oldest_kept - second), at(now)),
-            // Far enough from the end of the Dust grace period.
-            (None, Some(oldest_kept), oldest_kept),
-        ];
-        for (last_dust, previous, expected) in cases {
-            assert_eq!(
-                dust_anchor(last_dust, previous, at(now), &parameters),
-                expected,
-                "last Dust event {last_dust:?}, previous anchor {previous:?}"
-            );
-        }
-    }
-
     #[test]
     fn event_spend_nullifier_matches_dust_spend_processed_only() {
         let nullifier = DustNullifier(Fr::from(7u64));
@@ -1760,7 +1563,6 @@ mod tests {
             last_block_height: 0,
             last_tx_id: None,
             chain_pin: None,
-            parameters: INITIAL_PARAMETERS,
             block_context: None,
             pending: Arc::new(Mutex::new(PendingBook::new(
                 PendingReservations::default(),
@@ -1791,44 +1593,19 @@ mod tests {
     }
 
     #[test]
-    fn decode_ledger_parameters_rejects_missing_or_malformed() {
+    fn dust_parameters_rejects_missing_or_malformed() {
         assert!(matches!(
-            decode_ledger_parameters(&block_with_params(None)),
+            dust_parameters(&block_with_params(None)),
             Err(WalletError::Sync(_))
         ));
         assert!(matches!(
-            decode_ledger_parameters(&block_with_params(Some("zz".into()))),
+            dust_parameters(&block_with_params(Some("zz".into()))),
             Err(WalletError::Sync(_))
         ));
     }
 
-    /// A build evicts an expired reservation before it selects, so the
-    /// balance read must not count one as reserved either. Expiry is in chain
-    /// time, which runs ahead of the Dust anchor: a reservation that expired
-    /// between the two is dead, and one that expires at the chain time is not
-    /// yet.
-    #[test]
-    fn reserved_dust_nullifiers_skip_an_expired_reservation() {
-        let mut wallet = test_wallet(None);
-        let anchor = Timestamp::from_secs(100_000);
-        let chain_now = anchor + midnight_helpers::Duration::from_secs(600);
-        wallet.block_context = Some(midnight_helpers::make_block_context(
-            anchor,
-            Default::default(),
-            chain_now,
-        ));
-        let between = anchor + midnight_helpers::Duration::from_secs(300);
-        wallet.reserve_pending(dust(&[1]), Vec::new(), Vec::new(), anchor, between);
-        wallet.reserve_pending(dust(&[2]), Vec::new(), Vec::new(), anchor, chain_now);
-
-        assert_eq!(
-            wallet.reserved_dust_nullifiers(),
-            vec![DustNullifier(Fr::from(2u64))]
-        );
-    }
-
-    /// The shielded and unshielded readings hold the inputs of a live
-    /// reservation and free those of an expired one, as a build does.
+    /// Each reading holds the inputs of a live reservation and frees those of
+    /// an expired one, as a build does.
     #[test]
     fn readings_hold_only_the_inputs_of_a_live_reservation() {
         let mut wallet = test_wallet(None);
@@ -1850,20 +1627,24 @@ mod tests {
         };
         wallet.unshielded_utxos = vec![expired_utxo.clone(), live_utxo.clone()];
         wallet.reserve_pending(
-            Vec::new(),
+            dust(&[1]),
             vec![expired_utxo.spent_key()],
             vec![expired_coin],
             reserved_at,
             expired,
         );
         wallet.reserve_pending(
-            Vec::new(),
+            dust(&[2]),
             vec![live_utxo.spent_key()],
             vec![live_coin],
             reserved_at,
             now,
         );
 
+        assert_eq!(
+            wallet.reserved_dust_nullifiers(),
+            vec![DustNullifier(Fr::from(2u64))]
+        );
         let spendable: Vec<u128> = wallet
             .spendable_shielded_coins()
             .iter()
@@ -1956,13 +1737,13 @@ mod tests {
     /// took the wallet's whole block context counts the TTL from the wallet's
     /// older view.
     #[test]
-    fn funding_takes_the_dust_anchor_and_keeps_the_chain_time() {
+    fn funding_takes_the_wallet_time_and_keeps_the_chain_time() {
         let mut wallet = test_wallet(None);
-        let anchor = Timestamp::from_secs(1_000);
+        let wallet_time = Timestamp::from_secs(1_000);
         wallet.block_context = Some(midnight_helpers::make_block_context(
-            anchor,
+            wallet_time,
             Default::default(),
-            Timestamp::from_secs(1_100),
+            wallet_time,
         ));
         let node_time = Timestamp::from_secs(1_200);
         let ctx = midnight_types::build::execution_context(
@@ -1979,7 +1760,7 @@ mod tests {
         wallet.funding(&ctx).expect("funding");
 
         let funded = ctx.latest_block_context();
-        assert_eq!(funded.tblock, anchor);
+        assert_eq!(funded.tblock, wallet_time);
         assert_eq!(chain_time(&funded), node_time);
     }
 
@@ -2120,7 +1901,6 @@ mod tests {
         ResyncCommit {
             dust_wallet: wallet.dust_wallet.clone(),
             dust_event_id: wallet.dust_event_id,
-            last_dust_block_time: None,
             dust_nullifiers: Vec::new(),
             zswap_state: wallet.zswap_state.clone(),
             zswap_event_id: wallet.zswap_event_id,
@@ -2128,8 +1908,7 @@ mod tests {
             last_tx_id: wallet.last_tx_id.unwrap_or(0),
             last_block_height: wallet.last_block_height,
             spent_unshielded: Vec::new(),
-            chain_tblock: Timestamp::from_secs(1_000),
-            parameters: wallet.parameters.clone(),
+            block_time: Timestamp::from_secs(1_000),
         }
     }
 
@@ -2144,28 +1923,30 @@ mod tests {
         (dir, wallet)
     }
 
-    /// A resync that keeps the Dust anchor must still move the chain time
-    /// that a build counts its TTL from. A TTL from the anchor reaches the
-    /// chain already expired when it is shorter than the anchor's lag.
+    /// The chain looks up the Dust root of a spend at the time of the wallet.
+    /// A time behind the block that the resync read leaves out the Dust that
+    /// accrued since. A time behind a later block whose event the replay
+    /// applied resolves to a root without that event, and only the chain
+    /// refuses the spend.
     #[test]
-    fn a_resync_keeps_the_chain_time_beside_the_dust_anchor() {
-        let mut wallet = test_wallet(None);
-        let anchor = Timestamp::from_secs(1_000);
-        wallet.block_context = Some(midnight_helpers::make_block_context(
-            anchor,
-            Default::default(),
-            anchor,
-        ));
-        let mut commit = noop_commit(&wallet);
-        commit.chain_tblock = anchor + midnight_helpers::Duration::from_secs(600);
-        wallet.commit_resync(commit).unwrap();
+    fn a_resync_moves_to_the_newest_block_whose_dust_it_holds() {
+        let at = Timestamp::from_secs;
+        for (last_dust_event, block, expected) in [(500, 1_000, 1_000), (1_006, 1_000, 1_006)] {
+            let mut wallet = test_wallet(None);
+            let mut dust = DustLocalState::new(INITIAL_PARAMETERS.dust);
+            dust.sync_time = at(last_dust_event);
+            let mut commit = noop_commit(&wallet);
+            commit.dust_wallet.dust_local_state = Some(Sp::new(dust));
+            commit.block_time = at(block);
+            wallet.commit_resync(commit).unwrap();
 
-        let context = wallet.block_context().expect("a block context");
-        assert_eq!(context.tblock, anchor, "no Dust event moved the anchor");
-        assert_eq!(
-            chain_time(context),
-            anchor + midnight_helpers::Duration::from_secs(600)
-        );
+            let context = wallet.block_context().expect("a block context");
+            assert_eq!(
+                context.tblock,
+                at(expected),
+                "last Dust event at {last_dust_event}, block at {block}"
+            );
+        }
     }
 
     #[test]
@@ -2193,19 +1974,6 @@ mod tests {
         wallet.commit_resync(commit).unwrap();
 
         assert_eq!(wallet.dust_event_id, 1);
-        assert_eq!(stored_generations(dir.path()), vec![2]);
-    }
-
-    #[test]
-    fn resync_commit_persists_when_parameters_change() {
-        let (dir, mut wallet) = saved_wallet();
-
-        let mut commit = noop_commit(&wallet);
-        commit
-            .parameters
-            .cardano_to_midnight_bridge_fee_basis_points += 1;
-        wallet.commit_resync(commit).unwrap();
-
         assert_eq!(stored_generations(dir.path()), vec![2]);
     }
 
@@ -2323,56 +2091,39 @@ mod tests {
         assert_eq!(saved.unshielded_spends().count(), 1);
     }
 
-    fn params_with(
-        mutate: impl FnOnce(&mut midnight_helpers::LedgerParameters),
-    ) -> midnight_helpers::LedgerParameters {
-        let mut p = INITIAL_PARAMETERS;
-        mutate(&mut p);
-        p
-    }
-
+    /// A zero ratio values every Dust UTXO at zero, and a zero rate divides
+    /// by zero in the ledger. Both decode, because the decode checks the
+    /// structure only.
     #[test]
-    fn decode_ledger_parameters_rejects_corrupt_values_at_decode() {
-        use midnight_helpers::base_crypto::cost_model::FixedPoint;
+    fn a_zero_dust_parameter_is_refused() {
+        let encoded = |mutate: fn(&mut DustParameters)| {
+            let mut parameters = INITIAL_PARAMETERS;
+            mutate(&mut parameters.dust);
+            let mut bytes = Vec::new();
+            tagged_serialize(&parameters, &mut bytes).unwrap();
+            block_with_params(Some(hex::encode(bytes)))
+        };
 
-        // `decode_ledger_parameters` itself refuses a structurally valid blob
-        // with a zeroed field. So the initial sync and the resync both refuse
-        // it before any fee math runs. A valid blob decodes to the parameters
-        // it encodes.
+        assert_eq!(
+            dust_parameters(&encoded(|_| {})).unwrap(),
+            INITIAL_PARAMETERS.dust
+        );
         let cases = [
-            (None, INITIAL_PARAMETERS),
             (
-                Some("global_ttl"),
-                params_with(|p| p.global_ttl = midnight_helpers::Duration::from_secs(0)),
+                "dust.night_dust_ratio",
+                encoded(|dust| dust.night_dust_ratio = 0),
             ),
             (
-                Some("dust.night_dust_ratio"),
-                params_with(|p| p.dust.night_dust_ratio = 0),
-            ),
-            (
-                Some("dust.generation_decay_rate"),
-                params_with(|p| p.dust.generation_decay_rate = 0),
-            ),
-            (
-                Some("fee_prices.overall_price"),
-                params_with(|p| p.fee_prices.overall_price = FixedPoint::ZERO),
+                "dust.generation_decay_rate",
+                encoded(|dust| dust.generation_decay_rate = 0),
             ),
         ];
-        for (expected_field, params) in cases {
-            let mut encoded = Vec::new();
-            tagged_serialize(&params, &mut encoded).unwrap();
-            match (
-                expected_field,
-                decode_ledger_parameters(&block_with_params(Some(hex::encode(&encoded)))),
-            ) {
-                (None, Ok(decoded)) => assert_eq!(decoded, params),
-                (Some(expected), Err(WalletError::CorruptParameters { field, .. })) => {
-                    assert_eq!(field, expected);
-                }
-                (expected, other) => {
-                    panic!("corrupt field {expected:?}: got {other:?}")
-                }
-            }
+        for (expected, block) in cases {
+            let err = dust_parameters(&block).unwrap_err();
+            assert!(
+                matches!(&err, WalletError::CorruptParameters { field, .. } if *field == expected),
+                "{expected}: {err:?}"
+            );
         }
     }
 
@@ -2502,22 +2253,58 @@ mod tests {
         assert!(wallet.registered_coins().is_empty());
     }
 
-    /// Mock-WebSocket-server test for a replay's resume, driven through the
-    /// zswap replay.
+    /// Mock-indexer tests for a resume.
     mod resume_ws {
         use midnight_indexer_client::testutil::{
-            accept_subscriber, bind, ledger_event, next_json, send_next, subscription_variable,
+            accept_subscriber, bind, ledger_event, next_json, read_json_body, send_next,
+            subscription_variable, write_json_response,
         };
 
         use super::*;
+
+        /// The time of the block that a resync reads is the time of its
+        /// builds, so the replays must reach that block. A block read beside
+        /// or after the replays can be newer than the Dust that they deliver,
+        /// and only the chain refuses the spend. The block here is of ledger
+        /// 8, which ends the resync with no replay.
+        #[tokio::test]
+        async fn a_resync_reads_the_block_before_it_replays() {
+            let (listener, url) = bind().await;
+            let server = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                read_json_body(&mut stream)
+                    .await
+                    .expect("the first connection must carry the block query");
+                let block = serde_json::json!({ "data": { "block": {
+                    "hash": "00".repeat(32),
+                    "height": 1,
+                    "timestamp": 1_000_000,
+                    "ledgerParameters": hex::encode(b"midnight:ledger-parameters[v5]:"),
+                }}});
+                write_json_response(&mut stream, "200 OK", &block.to_string()).await;
+            });
+
+            let mut wallet = test_wallet(None);
+            wallet.indexer = url.into();
+            let err = wallet
+                .resync_plan()
+                .run()
+                .await
+                .err()
+                .expect("a ledger 8 chain fails the resync");
+            server.await.unwrap();
+            assert!(
+                matches!(err, WalletError::UnknownLedger { .. }),
+                "got: {err:?}"
+            );
+        }
 
         /// A resume asks for the event it already applied, so the indexer
         /// answers at once and its `max_id` says the wallet is at the tip.
         ///
         /// Asking for the next event instead leaves the indexer with nothing
-        /// to send, and the replay can only read that silence by waiting out
-        /// its 10s timeout. Every build pays that, because
-        /// `fund_transaction` resyncs first.
+        /// to send, and the replay fails once it has waited out its timeout.
+        /// Every build fails then, because `fund_transaction` resyncs first.
         #[tokio::test]
         async fn zswap_resume_at_the_tip_returns_without_waiting() {
             let (listener, url) = bind().await;
@@ -2532,16 +2319,10 @@ mod tests {
             let sub_client = SubscriptionClient::new(&url);
             let keys = crate::keys::RoleKeys::derive(&test_seed());
             let started = std::time::Instant::now();
-            let replay = replay_zswap_events(
-                &sub_client,
-                &keys.zswap,
-                ZswapLocalState::new(),
-                8,
-                true,
-                None,
-            )
-            .await
-            .expect("a resume at the tip must succeed");
+            let replay =
+                replay_zswap_events(&sub_client, &keys.zswap, ZswapLocalState::new(), 8, None)
+                    .await
+                    .expect("a resume at the tip must succeed");
 
             assert_eq!(
                 replay.last_id, 7,
@@ -2660,7 +2441,6 @@ mod tests {
                 &SubscriptionClient::new(&url),
                 wallet,
                 0,
-                false,
                 None::<fn(&midnight_helpers::DustWallet<DefaultDB>, i64)>,
                 None,
             )
