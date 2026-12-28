@@ -7,8 +7,8 @@ use crate::{NIGHT, Nullifier, ShieldedTokenType, UnshieldedTokenType};
 
 /// The wallet's Dust, valued at the chain time of the last sync or resync.
 ///
-/// That is the time of the newest block that it read from the indexer. So the
-/// readings leave out the Dust that accrued after it.
+/// That is one second after the newest block that it read from the indexer. So
+/// the readings leave out the Dust that accrued after it.
 ///
 /// A build reserves the Dust UTXOs it spends. The reservation ends when a sync
 /// or resync sees the chain confirm the transaction. It also ends when a

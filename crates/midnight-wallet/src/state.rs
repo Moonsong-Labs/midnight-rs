@@ -164,19 +164,30 @@ fn make_dust_checkpoint(
 /// The block context of a wallet that read the chain's latest block, of time
 /// `block_time`, and then replayed its Dust into `dust_wallet`.
 ///
-/// A build takes the Dust `ctime` from this block time. The chain refuses a
-/// Dust spend unless `root_history.get(ctime)` is the root that the spend
-/// proves against. The ledger adds the root of each block to that history, so
-/// the time to use is that of the newest block whose Dust the wallet holds.
-/// The replay ran after the read, so the wallet holds the Dust of the block
-/// that it read. When the replay also applied an event of a later block, the
-/// Dust state names the time of that block.
+/// Its last block is the newest one whose Dust the wallet holds. The replay
+/// ran after the read, so the wallet holds the Dust of the block that it read.
+/// When the replay also applied an event of a later block, the Dust state
+/// names the time of that block.
+///
+/// Its block time is one second later, because a build lands in a later block.
+/// A build takes the Dust `ctime` from it, and the chain checks two things:
+///
+/// 1. `root_history.get(ctime)` is the root that the Dust spend proves
+///    against. The ledger adds the root of each block to that history, and
+///    blocks are more than a second apart, so this is the root of the last
+///    block.
+/// 2. A registration pays its fee with the Dust that its tNIGHT generated up
+///    to `ctime`. A coin of the last block has none at the time of that block.
 fn synced_context(block_time: Timestamp, dust_wallet: &DustWallet<DefaultDB>) -> BlockContext {
-    let time = dust_wallet
+    let last_block_time = dust_wallet
         .dust_local_state
         .as_ref()
         .map_or(block_time, |dust| dust.sync_time.max(block_time));
-    midnight_helpers::make_block_context(time, Default::default(), time)
+    midnight_helpers::make_block_context(
+        last_block_time + midnight_helpers::Duration::from_secs(1),
+        Default::default(),
+        last_block_time,
+    )
 }
 
 /// Tagged-deserialize a ledger 9 event.
@@ -1927,11 +1938,12 @@ mod tests {
     /// A time behind the block that the resync read leaves out the Dust that
     /// accrued since. A time behind a later block whose event the replay
     /// applied resolves to a root without that event, and only the chain
-    /// refuses the spend.
+    /// refuses the spend. At the time of the block itself, a coin of that
+    /// block has no Dust to pay for its registration.
     #[test]
-    fn a_resync_moves_to_the_newest_block_whose_dust_it_holds() {
+    fn a_resync_moves_past_the_newest_block_whose_dust_it_holds() {
         let at = Timestamp::from_secs;
-        for (last_dust_event, block, expected) in [(500, 1_000, 1_000), (1_006, 1_000, 1_006)] {
+        for (last_dust_event, block, expected) in [(500, 1_000, 1_001), (1_006, 1_000, 1_007)] {
             let mut wallet = test_wallet(None);
             let mut dust = DustLocalState::new(INITIAL_PARAMETERS.dust);
             dust.sync_time = at(last_dust_event);
