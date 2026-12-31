@@ -53,7 +53,6 @@ pub(crate) async fn replay(
         LedgerStream::Zswap,
         Generation::V8,
         0,
-        false,
         progress,
         |events| {
             let decoded = events

@@ -21,8 +21,8 @@
 //! # Indexer trust model
 //!
 //! The indexer is the wallet's **sole** data source: shielded state, dust
-//! state, the unshielded UTXO set, and the ledger parameters used for fee
-//! and TTL math are all rebuilt from indexer subscriptions and blocks.
+//! state with its parameters, and the unshielded UTXO set are all rebuilt
+//! from indexer subscriptions and blocks.
 //!
 //! The sync checks the indexer's position against the node, not its
 //! answers. Each sync compares the indexer's latest block with the node's
@@ -40,8 +40,8 @@
 //! backwards within a subscription connection
 //! ([`WalletError::EventOrder`]), an event with a malformed field rejects
 //! the whole event before any part of it is applied
-//! ([`WalletError::MalformedUtxo`], decode errors), and decoded ledger
-//! parameters are sanity-checked before fee math consumes them
+//! ([`WalletError::MalformedUtxo`], decode errors), and the Dust
+//! parameters are sanity-checked before the Dust math consumes them
 //! ([`WalletError::CorruptParameters`]). Sync keeps the owner address of a
 //! UTXO as it comes, because the subscription asks for the UTXOs of one
 //! address. These checks catch corruption and protocol violations, not

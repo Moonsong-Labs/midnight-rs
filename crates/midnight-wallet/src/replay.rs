@@ -104,9 +104,9 @@ pub(crate) struct UnshieldedTxProgress {
 /// The first attempt asks for the last event already applied, not the next
 /// one. The indexer answers at once with that event and its `max_id`, which
 /// says whether anything newer exists, and [`already_read`] drops the event
-/// itself. Asking for the next one leaves the stream silent at the tip, and
-/// the only way to read that silence is to wait out the idle timeout. A
-/// reconnect mid-replay has events waiting, so it resumes from the next one.
+/// itself. Asking for the next one leaves the stream silent at the tip, which
+/// the replay reads as a stall. A reconnect mid-replay has events waiting, so
+/// it resumes from the next one.
 fn resume_id(read_this_replay: u64, last_id: i64) -> i64 {
     if read_this_replay > 0 {
         last_id + 1
@@ -147,20 +147,15 @@ fn reconnect_delay(retry: u32) -> std::time::Duration {
     RECONNECT_BASE_DELAY * 2u32.saturating_pow(retry.saturating_sub(1))
 }
 
-/// How long a replay loop waits for its next message.
+/// How long a replay loop waits for its next message before it gives up.
 ///
-/// An initial sync reads silence as a fatal stall, so its bound sits above the
+/// An indexer answers each subscribe at once: a ledger-event stream with the
+/// event that [`resume_id`] names, and the unshielded stream with a progress
+/// update. So silence is a stall and never the tip. The bound sits above the
 /// client's transport keepalive, which errors out a dead socket on its own
 /// (see `midnight_indexer_client::subscription`). A loop that reaches it has a
-/// live socket and a server that sends nothing. A resume reads silence as "at
-/// the tip", so it waits less.
-fn event_timeout(resuming: bool) -> std::time::Duration {
-    if resuming {
-        std::time::Duration::from_secs(10)
-    } else {
-        std::time::Duration::from_secs(30)
-    }
-}
+/// live socket and a server that sends nothing.
+const EVENT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Whether an incoming event id was already read and must be skipped.
 ///
@@ -398,7 +393,6 @@ pub(crate) async fn replay_ledger_events(
     stream: LedgerStream,
     ledger: Generation,
     start_id: i64,
-    resuming: bool,
     progress: Option<mpsc::Sender<SyncProgress>>,
     mut apply: impl FnMut(&[EncodedEvent]) -> Result<(), WalletError>,
 ) -> Result<LedgerReplay, WalletError> {
@@ -430,7 +424,7 @@ pub(crate) async fn replay_ledger_events(
         let mut conn_high: Option<i64> = None;
 
         loop {
-            let event = tokio::time::timeout(event_timeout(resuming), subscription.next()).await;
+            let event = tokio::time::timeout(EVENT_TIMEOUT, subscription.next()).await;
 
             match event {
                 Ok(Some(Ok(envelope))) => {
@@ -510,10 +504,6 @@ pub(crate) async fn replay_ledger_events(
                 }
                 Ok(Some(Err(e))) => return Err(gave_up(kind, e)),
                 Ok(None) => {
-                    if resuming && count == 0 {
-                        info!(last_id, "{kind} already at tip");
-                        break 'reconnect Stop::Tip;
-                    }
                     // A server `complete` mid-replay: treat as a dropped
                     // connection and resume from the cursor.
                     if retries < RECONNECT_MAX_RETRIES {
@@ -531,10 +521,6 @@ pub(crate) async fn replay_ledger_events(
                     ));
                 }
                 Err(_) => {
-                    if resuming && count == 0 {
-                        info!(last_id, "{kind} already at tip");
-                        break 'reconnect Stop::Tip;
-                    }
                     return Err(gave_up(
                         kind,
                         IndexerError::Transport(format!("timeout waiting for {kind} events")),
@@ -585,7 +571,6 @@ pub(crate) async fn replay_unshielded_events(
     initial_utxos: Vec<TrackedUtxo>,
     start_tx_id: i64,
     start_block_height: i64,
-    resuming: bool,
     progress: Option<mpsc::Sender<SyncProgress>>,
 ) -> Result<UnshieldedReplay, WalletError> {
     use midnight_indexer_client::subscription::queries::UNSHIELDED_TRANSACTIONS_SUBSCRIPTION;
@@ -637,7 +622,7 @@ pub(crate) async fn replay_unshielded_events(
         let mut conn_high: Option<i64> = None;
 
         loop {
-            let event = tokio::time::timeout(event_timeout(resuming), subscription.next()).await;
+            let event = tokio::time::timeout(EVENT_TIMEOUT, subscription.next()).await;
 
             match event {
                 Ok(Some(Ok(ev))) => {
@@ -768,19 +753,6 @@ pub(crate) async fn replay_unshielded_events(
                     ));
                 }
                 Err(_) => {
-                    // A resume rarely gets here: the indexer answers the
-                    // subscribe with a progress frame that carries its highest
-                    // transaction id, and a cursor already at that id ends the
-                    // replay there. Silence is a server that skipped the frame.
-                    if resuming {
-                        info!(last_seen_tx_id, "unshielded already at tip");
-                        return Ok(UnshieldedReplay {
-                            utxos,
-                            last_tx_id: last_seen_tx_id,
-                            last_block_height: last_height,
-                            spent: spent_keys,
-                        });
-                    }
                     return Err(gave_up(
                         "unshielded",
                         IndexerError::Transport("timeout waiting for unshielded sync".into()),
@@ -1128,10 +1100,9 @@ mod tests {
             });
 
             let sub_client = SubscriptionClient::new(&url);
-            let replay =
-                replay_unshielded_events(&sub_client, "addr", Vec::new(), 0, 0, false, None)
-                    .await
-                    .expect("sync must succeed across the reconnect");
+            let replay = replay_unshielded_events(&sub_client, "addr", Vec::new(), 0, 0, None)
+                .await
+                .expect("sync must succeed across the reconnect");
 
             let values: Vec<u128> = replay.utxos.iter().map(|u| u.value).collect();
             assert_eq!(values, vec![100, 200, 300], "a re-delivered tx re-applied?");
@@ -1141,17 +1112,22 @@ mod tests {
             server.await.unwrap();
         }
 
-        /// A resume that meets a close before `complete` must reconnect. A
-        /// replay that reads the close as the end of the events reports
-        /// "already at tip". The wallet then misses the events that the
-        /// indexer holds.
+        /// A stream that ends before the replay reaches the highest event id
+        /// is a dropped connection, with or without a `complete`. A resume
+        /// that reads the end as the tip misses the events that the indexer
+        /// holds.
         #[tokio::test]
-        async fn a_close_before_complete_during_a_resume_reconnects() {
+        async fn a_resume_whose_stream_ends_with_no_event_reconnects() {
             let (listener, url) = bind().await;
             let raw = hex::encode(b"midnight:event[v14]:");
             let server = tokio::spawn(async move {
                 let (mut ws, _sub) = accept_subscriber(&listener).await;
                 ws.close(None).await.unwrap();
+                while next_json(&mut ws).await.is_some() {}
+
+                let (mut ws, sub) = accept_subscriber(&listener).await;
+                let complete = json!({ "id": sub["id"], "type": "complete" });
+                send_json(&mut ws, &complete).await;
                 while next_json(&mut ws).await.is_some() {}
 
                 let (mut ws, sub) = accept_subscriber(&listener).await;
@@ -1166,7 +1142,6 @@ mod tests {
                 LedgerStream::Zswap,
                 Generation::V9,
                 5,
-                true,
                 None,
                 |events| {
                     applied.extend(events.iter().map(|e| e.id));
@@ -1178,10 +1153,58 @@ mod tests {
             assert_eq!(
                 applied,
                 [5],
-                "the resume must apply the event of the second connection"
+                "the resume must apply the event of the last connection"
             );
 
             server.await.unwrap();
+        }
+
+        /// An indexer that accepts a subscribe and sends nothing has stalled.
+        /// A resume that reads the silence as the tip ends with success and
+        /// old coins.
+        #[tokio::test]
+        async fn a_resume_fails_when_the_indexer_sends_nothing() {
+            let (listener, url) = bind().await;
+            let server = tokio::spawn(async move {
+                let (mut first, _) = accept_subscriber(&listener).await;
+                let (mut second, _) = accept_subscriber(&listener).await;
+                // Both replays now wait for a message, so the paused clock
+                // jumps to the next timer.
+                tokio::time::pause();
+                tokio::join!(
+                    async { while next_json(&mut first).await.is_some() {} },
+                    async { while next_json(&mut second).await.is_some() {} },
+                );
+            });
+
+            // The keepalive of the client ends a dead socket before the replay
+            // gives up. This socket is live, and only the events are missing.
+            let hour = std::time::Duration::from_secs(60 * 60);
+            let sub_client = SubscriptionClient::new(&url).with_keepalive(hour, hour);
+            let (ledger, unshielded) = tokio::join!(
+                replay_ledger_events(
+                    &sub_client,
+                    LedgerStream::Dust,
+                    Generation::V9,
+                    5,
+                    None,
+                    |_| Ok(()),
+                ),
+                replay_unshielded_events(&sub_client, "addr", Vec::new(), 5, 50, None),
+            );
+            server.abort();
+            for err in [ledger.err(), unshielded.err()] {
+                assert!(
+                    matches!(
+                        &err,
+                        Some(WalletError::Indexer {
+                            retryable: true,
+                            ..
+                        })
+                    ),
+                    "got: {err:?}"
+                );
+            }
         }
 
         /// A reconnect resumes after the last event read, which can still
@@ -1220,7 +1243,6 @@ mod tests {
                 LedgerStream::Dust,
                 Generation::V9,
                 0,
-                false,
                 None,
                 |events| {
                     calls.push(events.iter().map(|e| (e.id, e.ledger)).collect());
@@ -1264,10 +1286,9 @@ mod tests {
             });
 
             let sub_client = SubscriptionClient::new(&url);
-            let replay =
-                replay_unshielded_events(&sub_client, "addr", Vec::new(), 5, 50, true, None)
-                    .await
-                    .expect("a resume at the tip must succeed");
+            let replay = replay_unshielded_events(&sub_client, "addr", Vec::new(), 5, 50, None)
+                .await
+                .expect("a resume at the tip must succeed");
             assert_eq!(replay.last_tx_id, 4);
             assert_eq!(replay.last_block_height, 50);
 
@@ -1294,7 +1315,7 @@ mod tests {
             let sub_client = SubscriptionClient::new(&url);
             let err = tokio::time::timeout(
                 std::time::Duration::from_secs(30),
-                replay_unshielded_events(&sub_client, "addr", Vec::new(), 0, 0, false, None),
+                replay_unshielded_events(&sub_client, "addr", Vec::new(), 0, 0, None),
             )
             .await
             .expect("the replay gives up")
@@ -1348,7 +1369,7 @@ mod tests {
             });
 
             let sub_client = SubscriptionClient::new(&url);
-            let err = replay_unshielded_events(&sub_client, "addr", Vec::new(), 0, 0, false, None)
+            let err = replay_unshielded_events(&sub_client, "addr", Vec::new(), 0, 0, None)
                 .await
                 .expect_err("duplicate-only re-deliveries must not reset the bound");
             assert!(
@@ -1390,7 +1411,7 @@ mod tests {
             let sub_client = SubscriptionClient::new(&url);
             let err = tokio::time::timeout(
                 std::time::Duration::from_secs(15),
-                replay_unshielded_events(&sub_client, "addr", Vec::new(), 0, 0, false, None),
+                replay_unshielded_events(&sub_client, "addr", Vec::new(), 0, 0, None),
             )
             .await
             .expect("the replay gives up")
@@ -1426,7 +1447,7 @@ mod tests {
             });
 
             let sub_client = SubscriptionClient::new(&url);
-            let err = replay_unshielded_events(&sub_client, "addr", Vec::new(), 0, 0, false, None)
+            let err = replay_unshielded_events(&sub_client, "addr", Vec::new(), 0, 0, None)
                 .await
                 .expect_err("an id regression within one connection must error");
             assert!(
