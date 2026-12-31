@@ -1,7 +1,7 @@
 //! A transaction built with a TTL shorter than the chain's `global_ttl` lands.
 //!
 //! The fill counts the TTL from the time of the node's best block, not from
-//! the Dust anchor that the wallet proves against. Each intent of the
+//! the time of the wallet's last sync, which its Dust spends use. Each intent of the
 //! transaction carries that TTL, and the chain refuses one that has passed at
 //! the block that applies it.
 //!
