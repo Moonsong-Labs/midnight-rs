@@ -16,11 +16,11 @@ The Compact compiler fork [`RomarQ/compact`](https://github.com/RomarQ/compact) 
 compactc --skip-zk --ir-hook tools/ir-hook.ss contract.compact out/
 ```
 
-The format's authority is the compiler itself: `compiler/langs.ss` defines the forms and their field order, and `compiler/midnight-ledger.ss` documents the instruction notation. This crate adds no schema on top; it parses that surface into a typed Rust model.
+The format's authority is the compiler itself: `compiler/langs.ss` defines the forms and their field order, and `compiler/<target>/midnight-ledger.ss` documents the instruction notation. This crate adds no schema on top; it parses that surface into a typed Rust model.
 
 ## What you get
 
-`parse_str(&str) -> Result<AnalyzedIr, Error>`: versions, the export table (exported circuits and exported ledger fields), contract types, and program elements: circuits with `exported`/`pure`/`proof` flags and bodies, natives with their runtime entry, witnesses, the ledger layout, and the constructor. Expression bodies cover the whole analyzed language; each `public-ledger` and `emit` node carries its expanded `Instruction` list.
+`parse_str(&str) -> Result<AnalyzedIr, Error>`: versions, the target ledger, the export table (exported circuits and exported ledger fields), contract types, and program elements: circuits with `exported`/`pure`/`proof` flags and bodies, natives with their runtime entry, witnesses, the ledger layout, and the constructor. Expression bodies cover the whole analyzed language; each `public-ledger` and `emit` node carries its expanded `Instruction` list.
 
 Failure mode is closed: an unrecognized expression, type or operand form is an error naming the form. The instruction set is the one deliberately open surface, mirroring the format: instructions parse generically (`op` plus named operands) and a consumer refuses unknown ops at execution time, because an omitted operation is a different program.
 

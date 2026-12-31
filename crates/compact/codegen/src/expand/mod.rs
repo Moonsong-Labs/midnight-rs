@@ -88,8 +88,8 @@ impl<'a> EmitCtxt<'a> {
                 Aligned, AlignedValue, Alignment, Bytes, ContractMaintenanceAuthority,
                 ContractState, EmbeddedGroupAffine, InMemoryDB, InvalidBuiltinDecode,
                 ListAccessor, MapAccessor, MerkleTree, MerkleTreeAccessor, MerkleTreeDigest,
-                SetAccessor, StateError, StateValue, StorageHashMap, TransientFr, Uint,
-                ValueSlice, Vector,
+                NumberedSetAccessor, SetAccessor, StateError, StateValue, StorageHashMap,
+                TransientFr, Uint, ValueSlice, Vector,
                 cell_as, deserialize_contract_state, get_field_path, hex, serde, serde_json,
             };
             // Apart from the interpreter's `Value`.

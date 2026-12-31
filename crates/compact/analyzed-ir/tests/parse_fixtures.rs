@@ -113,6 +113,9 @@ fn walk(e: &Expr, f: &mut impl FnMut(&Expr)) {
         | CastFromField { expr, .. }
         | SafeCast { expr, .. }
         | DowncastUnsigned { expr, .. }
+        | Serialize { expr, .. }
+        | SerializeRaw { expr, .. }
+        | Deserialize { expr, .. }
         | Assert { expr, .. }
         | Return(expr) => go(expr),
         VectorRef { expr, index, .. }
@@ -235,8 +238,8 @@ fn adt_default_operands_carry_types() {
 /// that names it, not a panic.
 #[test]
 fn an_addition_with_a_missing_operand_is_an_error() {
-    let src = r#"(analyzed-ir (compiler-version "0.37.0") (language-version "0.29.0")
-      (runtime-version "0.22.0") (exports (c . %c.0)) (contract-types)
+    let src = r#"(analyzed-ir (compiler-version "0.38.0") (language-version "0.30.0")
+      (runtime-version "0.23.0") (target "ledger-9") (exports (c . %c.0)) (contract-types)
       (circuit %c.0 (exported #t) (pure #f) (proof #t) () (ttuple)
         (public-ledger %f.1 read (0) read (ttuple)
           (instructions (concat (n (+ (tunsigned 8) (var-ref %a.2)))))

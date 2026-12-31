@@ -1,0 +1,16 @@
+{
+  "fixture": "numbered_sets",
+  "constructor": { "args": [] },
+  "steps": [
+    {"circuit": "arrive_together", "args": [{"bytes": "1111111111111111111111111111111111111111111111111111111111111111"}]},
+    {"circuit": "arrive_together", "args": [{"bytes": "2222222222222222222222222222222222222222222222222222222222222222"}]},
+    {"circuit": "move_counter", "args": [{"uint": "5"}, {"uint": "2"}]},
+    {"circuit": "arrive_together", "args": [{"bytes": "3333333333333333333333333333333333333333333333333333333333333333"}]},
+    {"circuit": "arrive_together", "args": [{"bytes": "1111111111111111111111111111111111111111111111111111111111111111"}]},
+    {"circuit": "number_of", "args": [{"bytes": "1111111111111111111111111111111111111111111111111111111111111111"}]},
+    {"circuit": "number_of", "args": [{"bytes": "3333333333333333333333333333333333333333333333333333333333333333"}]},
+    {"circuit": "bound", "args": [{"uint": "9"}, {"uint": "7"}]},
+    {"circuit": "bound", "args": [{"uint": "2"}, {"uint": "100"}]},
+    {"circuit": "move_counter", "args": [{"uint": "0"}, {"uint": "8"}], "error": "arithmetic overflow"}
+  ]
+}

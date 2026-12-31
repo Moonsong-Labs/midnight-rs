@@ -1,8 +1,7 @@
 // Conformance golden generator: runs each case in ../cases through the
-// compiled contract's generated JS codegen on the canonical
-// @midnight-ntwrk/compact-runtime, and writes the canonical report to
-// ../expected. The Rust side (tests/harness.rs) produces the same report from
-// the IR interpreter and diffs the two.
+// compiled contract's generated JS codegen on the canonical TS runtime, and
+// writes the canonical report to ../expected. The Rust side (tests/harness.rs)
+// produces the same report from the IR interpreter and diffs the two.
 //
 // Canonical JSON forms mirror tests/conformance/src/{state_json,report}.rs:
 // hex strings for byte content, `{tag, ...}` objects rebuilt key-order-stable,
@@ -15,7 +14,7 @@
 import { readdirSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import * as rt from '@midnight-ntwrk/compact-runtime';
+import * as rt from '@midnightntwrk/compact-runtime-v1';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const casesDir = resolve(here, '../cases');

@@ -246,10 +246,10 @@ mod tests {
     /// from `kernel.self()`: zeros in place of the contract's address.
     #[test]
     fn a_constructor_that_reads_kernel_self_is_refused() {
-        let family = compact_codegen::types::SUPPORTED_COMPILER_FAMILY;
+        use compact_codegen::types::{SUPPORTED_COMPILER_FAMILY, SUPPORTED_TARGET};
         let info = compact_codegen::artifact::load_str(&format!(
-            r#"(analyzed-ir (compiler-version "{family}.0") (language-version "0.25.107")
-              (runtime-version "0.18.107") (exports) (contract-types)
+            r#"(analyzed-ir (compiler-version "{SUPPORTED_COMPILER_FAMILY}.0") (language-version "0.25.107")
+              (runtime-version "0.18.107") (target "{SUPPORTED_TARGET}") (exports) (contract-types)
               (kernel-declaration (%kernel.1 () (exported #f) (Kernel)))
               (public-ledger-declaration
                 (public-ledger-array

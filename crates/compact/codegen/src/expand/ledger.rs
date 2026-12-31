@@ -576,6 +576,11 @@ fn emit_field_accessor(
             let accessor = quote! { SetAccessor<'_, #elem_ty> };
             emit_from_state_accessor(&method_name, &doc, &nav, &accessor)
         }
+        StorageKind::NumberedSet => {
+            let elem_ty = storage_arg_tokens(field.element_type.as_ref(), generics);
+            let accessor = quote! { NumberedSetAccessor<'_, #elem_ty> };
+            emit_from_state_accessor(&method_name, &doc, &nav, &accessor)
+        }
         StorageKind::List => {
             let elem_ty = storage_arg_tokens(field.element_type.as_ref(), generics);
             let accessor = quote! { ListAccessor<'_, #elem_ty> };
@@ -658,6 +663,10 @@ fn map_value_tokens(ty: Option<&Type>, generics: &GenericStructs) -> TokenStream
         ("Set", [AdtArg::Type(elem)]) => {
             let elem = type_to_tokens(elem, generics);
             quote! { SetAccessor<'_, #elem> }
+        }
+        ("NumberedSet", [AdtArg::Type(elem)]) => {
+            let elem = type_to_tokens(elem, generics);
+            quote! { NumberedSetAccessor<'_, #elem> }
         }
         ("List", [AdtArg::Type(elem)]) => {
             let elem = type_to_tokens(elem, generics);
@@ -803,6 +812,18 @@ fn emit_initial_state(
                 field_defaults.push(quote! { #field_name: StorageHashMap::new() });
                 quote! { StateValue::Map(self.#field_name) }
             }
+            StorageKind::NumberedSet => {
+                field_defs.push(quote! {
+                    #[doc = #doc]
+                    pub #field_name: StateValue<InMemoryDB>
+                });
+                field_defaults.push(quote! {
+                    #field_name: StateValue::Array(
+                        vec![StateValue::from(0u64), StateValue::Map(StorageHashMap::new())].into(),
+                    )
+                });
+                quote! { self.#field_name }
+            }
             StorageKind::List => {
                 field_defs.push(quote! {
                     #[doc = #doc]
@@ -883,8 +904,8 @@ fn emit_initial_state(
 /// The initial state of a `MerkleTree` or `HistoricMerkleTree` field.
 ///
 /// The compiler's generated `initialState` runs the `resetToDefault` of each
-/// field's ADT (`compiler/midnight-ledger.ss`). For a tree, that writes a blank
-/// tree of the field's depth and a first free index of 0. A
+/// field's ADT (the compiler's `midnight-ledger.ss`). For a tree, that writes a
+/// blank tree of the field's depth and a first free index of 0. A
 /// `HistoricMerkleTree` also records the blank tree's root in its map of past
 /// roots.
 fn merkle_tree_default(field: &LedgerField) -> TokenStream {

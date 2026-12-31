@@ -1,6 +1,7 @@
 //! The typed model of the analyzed IR. Names and field order mirror the
 //! compiler's own language (`compiler/langs.ss` is the grammar) and the
-//! ledger DSL notation (`compiler/midnight-ledger.ss`); nothing is renamed.
+//! ledger DSL notation (`compiler/<target>/midnight-ledger.ss`); nothing is
+//! renamed.
 
 use num_bigint::{BigInt, BigUint};
 
@@ -25,6 +26,8 @@ pub struct AnalyzedIr {
     pub compiler_version: String,
     pub language_version: String,
     pub runtime_version: String,
+    /// The ledger that the program is compiled for, such as `ledger-9`.
+    pub target: String,
     /// Exported name -> internal identifier: exported circuits and exported
     /// ledger fields alike.
     pub exports: Vec<(String, Ident)>,
@@ -277,13 +280,13 @@ impl Type {
     }
 
     /// The state that a ledger ADT starts with: the `initial-value` of its
-    /// declaration in `compiler/midnight-ledger.ss`. The compiler prints
+    /// declaration in the compiler's `midnight-ledger.ss`. The compiler prints
     /// `(null t)` for the default of an ADT `t` and leaves this expansion to
     /// the consumer.
     ///
     /// Covers the ADTs that a ledger `Map` holds as values: `Counter`, `Map`,
-    /// `Set`, `List`, `MerkleTree` and `HistoricMerkleTree`. `None` for any
-    /// other type.
+    /// `Set`, `NumberedSet`, `List`, `MerkleTree` and `HistoricMerkleTree`.
+    /// `None` for any other type.
     pub fn adt_initial_value(&self) -> Option<StateValue> {
         let Type::Adt { name, args } = self else {
             return None;
@@ -305,6 +308,9 @@ impl Type {
             ("Counter", []) => zero(),
             ("Map", [AdtArg::Type(_), AdtArg::Type(_)]) | ("Set", [AdtArg::Type(_)]) => {
                 StateValue::Map(Vec::new())
+            }
+            ("NumberedSet", [AdtArg::Type(_)]) => {
+                StateValue::Array(vec![state(zero()), state(StateValue::Map(Vec::new()))])
             }
             ("List", [AdtArg::Type(_)]) => StateValue::Array(vec![
                 state(StateValue::Null),
@@ -736,6 +742,30 @@ pub enum Expr {
     DowncastUnsigned {
         from_maxval: BigUint,
         to_maxval: BigUint,
+        expr: Box<Expr>,
+    },
+    /// The standard library's `serialize<ty, len>`: the bytes of the format
+    /// version, the raw bytes of the value, and zeros up to `len`.
+    Serialize {
+        /// The major and the minor version.
+        version: [u8; 2],
+        len: u64,
+        ty: Type,
+        expr: Box<Expr>,
+    },
+    /// The raw bytes of a value, `len` of them. An event payload has this form.
+    SerializeRaw {
+        len: u64,
+        ty: Type,
+        expr: Box<Expr>,
+    },
+    /// The standard library's `deserialize<ty, len>`, the inverse of
+    /// [`Expr::Serialize`].
+    Deserialize {
+        /// The major and the minor version.
+        version: [u8; 2],
+        len: u64,
+        ty: Type,
         expr: Box<Expr>,
     },
     ContractCall {

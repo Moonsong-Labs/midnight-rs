@@ -56,6 +56,11 @@ fn nat(s: &Sexp, context: &str) -> R<u64> {
     u64::try_from(&b).map_err(|_| Error::new(format!("{context}: natural out of u64 range")))
 }
 
+fn byte(s: &Sexp, context: &str) -> R<u8> {
+    u8::try_from(nat(s, context)?)
+        .map_err(|_| Error::new(format!("{context}: expected a byte, got {s}")))
+}
+
 fn list<'a>(s: &'a Sexp, context: &str) -> R<&'a [Sexp]> {
     s.as_list()
         .ok_or_else(|| Error::new(format!("{context}: expected a list, got {s}")))
@@ -501,6 +506,32 @@ pub fn expr(s: &Sexp) -> R<Expr> {
             to_maxval: big_nat(&l[2], "downcast-unsigned")?,
             expr: bx(&l[3])?,
         }),
+        "serialize" => {
+            let [_, major, minor, len, t, e] = fixed(s, "serialize")?;
+            Ok(Expr::Serialize {
+                version: [byte(major, "serialize")?, byte(minor, "serialize")?],
+                len: nat(len, "serialize len")?,
+                ty: ty(t)?,
+                expr: bx(e)?,
+            })
+        }
+        "serialize-raw" => {
+            let [_, len, t, e] = fixed(s, "serialize-raw")?;
+            Ok(Expr::SerializeRaw {
+                len: nat(len, "serialize-raw len")?,
+                ty: ty(t)?,
+                expr: bx(e)?,
+            })
+        }
+        "deserialize" => {
+            let [_, major, minor, len, t, e] = fixed(s, "deserialize")?;
+            Ok(Expr::Deserialize {
+                version: [byte(major, "deserialize")?, byte(minor, "deserialize")?],
+                len: nat(len, "deserialize len")?,
+                ty: ty(t)?,
+                expr: bx(e)?,
+            })
+        }
         "contract-call" => {
             let [receiver, contract_type] = fixed(&l[2], "contract-call receiver")?;
             Ok(Expr::ContractCall {
@@ -637,8 +668,13 @@ fn program_element(s: &Sexp) -> R<ProgramElement> {
     }
 }
 
-fn version(s: &Sexp, key: &str) -> R<String> {
-    string(keyed(s, key, key)?, key)
+/// The string under `key` in the header of the artifact `s`.
+fn header(s: &Sexp, key: &str) -> R<String> {
+    tagged(s, "analyzed-ir", "analyzed-ir")?
+        .iter()
+        .find(|e| e.head() == Some(key))
+        .ok_or_else(|| Error::new(format!("missing {key}")))
+        .and_then(|e| string(keyed(e, key, key)?, key))
 }
 
 /// The `compiler-version` in the header of the artifact `s`.
@@ -646,26 +682,25 @@ fn version(s: &Sexp, key: &str) -> R<String> {
 /// It reads no other element, so a caller can check the version before
 /// [`parse`] meets a form that another compiler version writes differently.
 pub fn compiler_version(s: &Sexp) -> R<String> {
-    tagged(s, "analyzed-ir", "analyzed-ir")?
-        .iter()
-        .find(|e| e.head() == Some("compiler-version"))
-        .ok_or_else(|| Error::new("missing compiler-version"))
-        .and_then(|e| version(e, "compiler-version"))
+    header(s, "compiler-version")
+}
+
+/// The `target` in the header of the artifact `s`: the ledger that the program
+/// is compiled for.
+///
+/// Like [`compiler_version`], it reads no other element.
+pub fn target(s: &Sexp) -> R<String> {
+    header(s, "target")
 }
 
 pub fn parse(s: &Sexp) -> R<AnalyzedIr> {
-    let compiler_version = compiler_version(s)?;
     let rest = tagged(s, "analyzed-ir", "analyzed-ir")?;
-    let mut language_version = None;
-    let mut runtime_version = None;
     let mut exports = Vec::new();
     let mut contract_types = Vec::new();
     let mut elements = Vec::new();
     for e in rest {
         match e.head() {
-            Some("compiler-version") => {}
-            Some("language-version") => language_version = Some(version(e, "language-version")?),
-            Some("runtime-version") => runtime_version = Some(version(e, "runtime-version")?),
+            Some("compiler-version" | "language-version" | "runtime-version" | "target") => {}
             Some("exports") => {
                 for x in &list(e, "exports")?[1..] {
                     match x {
@@ -685,9 +720,10 @@ pub fn parse(s: &Sexp) -> R<AnalyzedIr> {
         }
     }
     Ok(AnalyzedIr {
-        compiler_version,
-        language_version: language_version.ok_or_else(|| Error::new("missing language-version"))?,
-        runtime_version: runtime_version.ok_or_else(|| Error::new("missing runtime-version"))?,
+        compiler_version: compiler_version(s)?,
+        language_version: header(s, "language-version")?,
+        runtime_version: header(s, "runtime-version")?,
+        target: target(s)?,
         exports,
         contract_types,
         elements,

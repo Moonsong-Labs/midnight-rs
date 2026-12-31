@@ -3,7 +3,7 @@
 //! its Impact VM instructions.
 //!
 //! The grammar authority is the compiler itself: `compiler/langs.ss` for the
-//! forms and `compiler/midnight-ledger.ss` for the instruction notation. This
+//! forms and `compiler/<target>/midnight-ledger.ss` for the instruction notation. This
 //! crate parses that surface into a typed model and fails closed: an
 //! unrecognized expression, type or operand form is an error naming the
 //! form. The instruction set is the one deliberately open surface; parse it

@@ -1,6 +1,6 @@
 // Conformance corpus contract: one circuit per builtin family the Rust IR
 // interpreter reimplements, so a divergence from the canonical
-// @midnight-ntwrk/compact-runtime pinpoints the op (see issue #98).
+// TS runtime pinpoints the op (see issue #98).
 
 import CompactStandardLibrary;
 

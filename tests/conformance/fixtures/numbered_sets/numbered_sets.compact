@@ -1,0 +1,55 @@
+// Conformance corpus contract: the operations of a NumberedSet, as a ledger
+// field and as the value of a Map, and the two bounds of a Counter.
+
+import CompactStandardLibrary;
+
+export ledger arrivals: NumberedSet<Bytes<32>>;
+export ledger groups: Map<Uint<8>, NumberedSet<Bytes<32>>>;
+export ledger rounds: Counter;
+
+export circuit arrive(who: Bytes<32>): [] {
+  arrivals.insert(disclose(who));
+}
+
+export circuit arrive_together(who: Bytes<32>): [] {
+  arrivals.insertWithoutAdvancing(disclose(who));
+}
+
+export circuit leave(who: Bytes<32>): [] {
+  arrivals.remove(disclose(who));
+}
+
+export circuit number_of(who: Bytes<32>): Uint<64> {
+  return arrivals.lookup(disclose(who));
+}
+
+export circuit measure(who: Bytes<32>): [Boolean, Uint<64>, Uint<64>, Boolean, Boolean] {
+  return [arrivals.member(disclose(who)), arrivals.size(), arrivals.read(), arrivals.isEmpty(), arrivals.lessThan(3)];
+}
+
+export circuit move_counter(up: Uint<16>, down: Uint<16>): [] {
+  arrivals += disclose(up);
+  arrivals -= disclose(down);
+}
+
+// Each operation runs on a counter on both sides of its bound.
+export circuit bound(low: Uint<64>, high: Uint<64>): [] {
+  arrivals.raiseTo(disclose(low));
+  arrivals.lowerTo(disclose(high));
+  rounds.raiseTo(disclose(low));
+  rounds.lowerTo(disclose(high));
+}
+
+export circuit clear(): [] {
+  arrivals.resetToDefault();
+}
+
+export circuit join(group: Uint<8>, who: Bytes<32>): Uint<64> {
+  const g = disclose(group);
+  const w = disclose(who);
+  if (!groups.member(g)) {
+    groups.insertDefault(g);
+  }
+  groups.lookup(g).insert(w);
+  return groups.lookup(g).lookup(w);
+}

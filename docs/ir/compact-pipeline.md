@@ -14,7 +14,7 @@ source ─parser─► Lparser/Lsrc ─frontend─► ... ─analysis─► Llow
    ├─ save-analyzed-ir-passes    (on the analyzed IR, with --analyzed-ir) ─► compiler/analyzed-ir.sexp
    ├─ typescript-passes          (on the analyzed IR) ─► Ltypescript ─► contract/index.{js,d.ts}
    └─ circuit-passes             (on the analyzed IR) ─► Lnovectorref ─► Lcircuit ─► Lflattened
-                                                          ├─ zkir-v3-passes  (on Lflattened) ─► Lzkir ─► zkir/*.zkir
+                                                          ├─ zkir-passes     (on Lflattened) ─► Lzkir ─► zkir/*.zkir
                                                           └─ manifest-passes (on Lflattened) ─► compiler/contract-manifest.json
 ```
 
@@ -29,7 +29,7 @@ The chain has many languages, and most are single-pass refinements. The ones tha
 | `Lparser` / `Lsrc` | Parsed source. |
 | `Ltypes` | First fully type-checked language. The Compact type system is explicit from here on. |
 | `Lnodisclose` | Disclose checks are done. Still fully typed and structured (map/fold, slices, enums, structs all present). |
-| `Lloweredemit` | The analyzed IR, the last language of the analysis passes. `serialize` and `deserialize` are expanded, and each `emit` carries its VM code. This is the branch point: `contract-info.json`, `analyzed-ir.sexp`, the TypeScript backend and the circuit passes all start here. |
+| `Lloweredemit` | The analyzed IR, the last language of the analysis passes. Each `emit` carries its VM code, and its payload is a `serialize`. This is the branch point: `contract-info.json`, `analyzed-ir.sexp`, the TypeScript backend and the circuit passes all start here. |
 | `Lnovectorref` | Lowered: enums resolved to integers, loops unrolled, helper circuits inlined, safe-casts removed, slices removed. Still expression-structured (statements and expressions, typed). |
 | `Lcircuit` / `Lflattened` | Datatypes flattened to the field level. Final IR before ZKIR. |
 | `Lzkir` | Prints to ZKIR. See [zkir.md](zkir.md). |

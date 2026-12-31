@@ -84,6 +84,10 @@ compact_bindgen::contract!(
     Inner,
     "../conformance/fixtures/inner/compiler/analyzed-ir.sexp"
 );
+compact_bindgen::contract!(
+    NumberedSets,
+    "../conformance/fixtures/numbered_sets/compiler/analyzed-ir.sexp"
+);
 compact_bindgen::contract!(Ops, "../conformance/fixtures/ops/compiler/analyzed-ir.sexp");
 compact_bindgen::contract!(
     Peers,
@@ -943,6 +947,40 @@ mod map_of_adts {
     }
 }
 
+/// A `NumberedSet` as a ledger field and as the value of a ledger `Map`, run
+/// through the IR that the bindings embed and read through its accessor.
+#[cfg(test)]
+mod numbered_set_accessor {
+    use std::time::UNIX_EPOCH;
+
+    use compact_bindgen::Bytes;
+
+    use crate::numbered_sets::{NumberedSetsInitialState, Simulator};
+
+    const A: Bytes<32> = Bytes([0x11; 32]);
+    const B: Bytes<32> = Bytes([0x22; 32]);
+
+    #[test]
+    fn the_bindings_build_and_read_numbered_sets() {
+        let mut simulator = Simulator::new(NumberedSetsInitialState::default(), UNIX_EPOCH);
+        simulator.arrive(A).unwrap();
+        simulator.arrive(B).unwrap();
+        simulator.arrive(B).unwrap();
+        simulator.join(1, B).unwrap();
+
+        let ledger = simulator.ledger();
+        let arrivals = ledger.arrivals().unwrap();
+        assert_eq!(arrivals.counter(), 2);
+        assert_eq!(arrivals.elements().size(), 2);
+        assert_eq!(arrivals.elements().get(B).expect("B arrived").unwrap(), 1);
+
+        let group = ledger.groups().unwrap().get(1).expect("group 1").unwrap();
+        assert_eq!(group.counter(), 1);
+        assert_eq!(group.elements().get(B).expect("B joined").unwrap(), 0);
+        assert!(!group.elements().contains_key(A));
+    }
+}
+
 // ===================================================================
 // InitialState: the generated defaults against the compiler's
 // ===================================================================
@@ -996,6 +1034,10 @@ mod initial_state_defaults {
             ("trees", crate::trees::TreesInitialState::default().build()),
             ("kernel", crate::kernel::KernelInitialState.build()),
             ("loops", crate::loops::LoopsInitialState::default().build()),
+            (
+                "numbered_sets",
+                crate::numbered_sets::NumberedSetsInitialState::default().build(),
+            ),
             ("ops", crate::ops::OpsInitialState::default().build()),
             ("peers", crate::peers::PeersInitialState::default().build()),
             (

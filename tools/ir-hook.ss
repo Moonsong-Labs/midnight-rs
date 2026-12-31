@@ -5,8 +5,8 @@
 ;;;
 ;;; This file imports nothing. The analyzed program is a tree of ordinary
 ;;; records, so it is read with record-rtd and record-type-field-names. The
-;;; language's own unparser, the two procedures and the three version strings
-;;; that reflection cannot reach arrive as arguments.
+;;; language's own unparser, the two procedures, the three version strings and
+;;; the target name that reflection cannot reach arrive as arguments.
 ;;;
 ;;; The vocabulary is the compiler's own: forms keep their language names and
 ;;; field order (langs.ss is the grammar), identifiers print as the compiler
@@ -256,6 +256,15 @@
     [(contract-call) `(contract-call ,(field expr 'elt-name)
                                      (,(E (field expr 'expr)) ,(T (field expr 'type)))
                                      ,@(map E (field expr 'expr*)))]
+    ;; The version is #f only for the payload of an emit, which carries no version bytes.
+    [(serialize)
+     (let ([version (field expr 'version)]
+           [rest `(,(field expr 'len) ,(T (field expr 'type)) ,(E (field expr 'expr)))])
+       (if version
+           `(serialize ,@(bytevector->u8-list version) ,@rest)
+           `(serialize-raw ,@rest)))]
+    [(deserialize) `(deserialize ,@(bytevector->u8-list (field expr 'version)) ,(field expr 'len)
+                                 ,(T (field expr 'type)) ,(E (field expr 'expr)))]
     [(emit)
      (let ([version (field expr 'event-version)]
            [tag (field expr 'event-tag)]
@@ -366,6 +375,7 @@
                       (compiler-version ,(cdr (assq 'compiler-version compiler)))
                       (language-version ,(cdr (assq 'language-version compiler)))
                       (runtime-version ,(cdr (assq 'runtime-version compiler)))
+                      (target ,(cdr (assq 'target compiler)))
                       (exports ,@(map (lambda (en n) `(,en . ,(id->sym n))) export-name* name*))
                       (contract-types ,@(map Type (field ir 'contract-type*)))
                       ,@(map (lambda (pelt) (Pelt pelt proof-id*)) (field ir 'pelt*)))])

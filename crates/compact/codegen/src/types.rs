@@ -8,12 +8,19 @@ use std::fmt;
 /// release that supports it.
 ///
 /// The header's `language-version` and `runtime-version` are constants of the
-/// compiler that wrote it, so the compiler version alone decides.
+/// compiler that wrote it, so they decide nothing.
 ///
 /// When `COMPACT_REV` moves to a new `major.minor`, change this value too.
 /// Until then, [`crate::artifact::load_str`] and `contract!` refuse the
 /// regenerated devnet contracts.
-pub const SUPPORTED_COMPILER_FAMILY: &str = "0.37";
+pub const SUPPORTED_COMPILER_FAMILY: &str = "0.38";
+
+/// The compiler target whose `analyzed-ir.sexp` this generator reads: the
+/// ledger that the SDK builds transactions for.
+///
+/// One compactc writes artifacts for more than one ledger, and the versions in
+/// the header do not tell them apart.
+pub const SUPPORTED_TARGET: &str = "ledger-9";
 
 /// A `compiler-version` that [`check_compiler_version`] refuses.
 ///
@@ -146,7 +153,7 @@ pub struct LedgerField {
     /// source. Non-exported fields are still on-chain but are hidden from
     /// the generated SDK surface.
     pub exported: bool,
-    /// Element type for `Cell`, `Set`, `List`, `MerkleTree` and
+    /// Element type for `Cell`, `Set`, `NumberedSet`, `List`, `MerkleTree` and
     /// `HistoricMerkleTree` storage. Absent for `Counter` and `Map`.
     pub element_type: Option<crate::ir::Type>,
     /// Key type for `Map` storage. Absent otherwise.
@@ -164,6 +171,7 @@ pub enum StorageKind {
     Counter,
     Map,
     Set,
+    NumberedSet,
     List,
     MerkleTree,
     HistoricMerkleTree,
@@ -176,6 +184,7 @@ impl std::fmt::Display for StorageKind {
             StorageKind::Counter => "Counter",
             StorageKind::Map => "Map",
             StorageKind::Set => "Set",
+            StorageKind::NumberedSet => "NumberedSet",
             StorageKind::List => "List",
             StorageKind::MerkleTree => "MerkleTree",
             StorageKind::HistoricMerkleTree => "HistoricMerkleTree",
