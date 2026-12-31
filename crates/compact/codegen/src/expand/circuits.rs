@@ -6,7 +6,7 @@ use crate::types::{Circuit, ContractInfo};
 
 use super::circuit_calls::{type_to_value_conversion, typed_params};
 use super::generics::GenericStructs;
-use super::helpers::{make_ident, to_pascal_case};
+use super::helpers::{make_ident, refuse_shared_names, to_pascal_case};
 use super::ledger::{circuit_decode, circuit_setup};
 use super::types::type_to_tokens;
 
@@ -34,6 +34,14 @@ pub(crate) fn emit_circuit_types(
             generics,
         ));
     }
+
+    let circuits = info.circuits.iter().map(|circuit| circuit.name.as_str());
+    let witnesses = info.witnesses.iter().map(|witness| witness.name.name());
+    items.push(refuse_shared_names(
+        "circuits or witnesses",
+        circuits.chain(witnesses),
+        |name| return_type_ident(name).to_string(),
+    ));
 
     if !info.witnesses.is_empty() {
         let ledger_name = format_ident!("{}", contract_name);

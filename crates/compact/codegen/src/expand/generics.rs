@@ -1,4 +1,9 @@
-//! The Compact structs that bind to one generic Rust struct each.
+//! The Rust names of the Compact structs and enums, and the structs that bind
+//! to one generic Rust struct each.
+//!
+//! Two modules of a contract can each declare a type of one name. The analyzed
+//! IR names each use by the name in its module, so a use takes the name of the
+//! exported declaration that gives it, such as `ElGamal_Ciphertext`.
 //!
 //! The analyzed IR gives each use of a struct its field types but no type
 //! arguments. A struct whose uses all give the same Rust fields binds to one
@@ -7,28 +12,55 @@
 //! The declaration that the contract exports gives that struct, and each use
 //! finds its type arguments by matching its field types against it.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use proc_macro2::Ident;
 
-use crate::ir::{AdtArg, Type};
-use crate::types::{ContractInfo, StructDeclaration};
+use crate::ir::{AdtArg, ProgramElement, Type};
+use crate::types::ContractInfo;
 
 use super::data_types::{named_types, rust_fields};
 use super::helpers::make_ident;
 use super::types::{is_merkle_tree_digest, library_struct};
 
-/// The Compact structs whose uses give different Rust fields: each binds to
-/// one generic Rust struct, or the bindings refuse it.
+/// A struct or an enum that the contract exports.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Declaration<'a> {
+    /// The name that the contract exports the type under.
+    name: &'a str,
+    /// The type parameters in declaration order, without the size parameters,
+    /// which the analyzed IR leaves out.
+    type_params: &'a [String],
+    /// The type under the name in its module. A type parameter is a
+    /// [`Type::TypeVar`], and each use of a size parameter is a fixed size.
+    ty: &'a Type,
+}
+
+impl<'a> Declaration<'a> {
+    /// The fields of a struct, and none for an enum.
+    pub(crate) fn fields(&self) -> &'a [(String, Type)] {
+        match self.ty {
+            Type::Struct { fields, .. } => fields,
+            _ => &[],
+        }
+    }
+}
+
+/// The Rust names of the contract's structs and enums, and the structs whose
+/// uses give different Rust fields: each binds to one generic Rust struct, or
+/// the bindings refuse it.
 ///
-/// Any other struct binds to one Rust struct with the fields of its uses.
+/// Any other struct binds to one Rust struct with the fields of its uses. The
+/// Rust name of a type identifies it in each lookup.
 #[derive(Debug, Default)]
 pub(crate) struct GenericStructs<'a> {
+    /// The structs and the enums that the contract exports.
+    declarations: Vec<Declaration<'a>>,
     /// The structs that bind to one generic Rust struct, with the declaration
     /// that gives its fields.
-    bound: HashMap<&'a str, &'a StructDeclaration>,
-    /// The structs that the bindings refuse, with the reason.
-    refused: HashMap<&'a str, String>,
+    bound: HashMap<&'a str, Declaration<'a>>,
+    /// The structs that the bindings refuse.
+    refused: HashSet<&'a str>,
 }
 
 impl<'a> GenericStructs<'a> {
@@ -42,11 +74,27 @@ impl<'a> GenericStructs<'a> {
     /// A struct with no exported declaration, or with a use that does not
     /// match its declaration, is refused.
     pub(crate) fn resolve(info: &'a ContractInfo) -> Self {
+        let declarations = info.ir.elements.iter().filter_map(|element| match element {
+            ProgramElement::ExportTypedef {
+                name,
+                type_vars,
+                ty: ty @ (Type::Struct { .. } | Type::Enum { .. }),
+            } => Some(Declaration {
+                name,
+                type_params: type_vars,
+                ty,
+            }),
+            // An exported alias names no struct or enum.
+            _ => None,
+        });
+        let mut generics = GenericStructs {
+            declarations: declarations.collect(),
+            ..GenericStructs::default()
+        };
         let mut uses = BTreeMap::new();
         for ty in named_types(info) {
-            collect_uses(ty, &mut uses);
+            generics.collect_uses(ty, &mut uses);
         }
-        let mut generics = GenericStructs::default();
         loop {
             let split: Vec<&'a str> = uses
                 .iter()
@@ -58,90 +106,93 @@ impl<'a> GenericStructs<'a> {
                 return generics;
             }
             for name in split {
-                let declaration = info.struct_declarations.get(name);
-                match declaration {
+                let declaration = generics.declarations.iter().find(|d| d.name == name);
+                match declaration.copied() {
                     Some(declaration)
-                        if uses[name].iter().all(|fields| matches(declaration, fields)) =>
+                        if uses[name]
+                            .iter()
+                            .all(|fields| matches(&declaration, fields)) =>
                     {
                         generics.bound.insert(name, declaration);
                     }
-                    Some(_) => {
-                        generics.refused.insert(name, unmatched_declaration(name));
-                    }
-                    None => {
-                        generics.refused.insert(name, no_declaration(name));
+                    _ => {
+                        generics.refused.insert(name);
                     }
                 }
             }
         }
     }
 
-    /// The declaration of `name`, when it binds to one generic Rust struct.
-    pub(crate) fn declaration(&self, name: &str) -> Option<&'a StructDeclaration> {
-        self.bound.get(name).copied()
+    /// The name of the Rust type of `ty`, a struct or an enum that has the name
+    /// `name` in its module: the name that the contract exports it under, or
+    /// `name` when no exported declaration gives `ty`.
+    ///
+    /// Two declarations can give one type. The last one names it, as in the
+    /// compiler's TypeScript.
+    pub(crate) fn rust_name<'t>(&self, name: &'t str, ty: &Type) -> &'t str
+    where
+        'a: 't,
+    {
+        let mut declarations = self.declarations.iter();
+        declarations
+            .rfind(|declaration| unify(declaration.ty, ty, &mut HashMap::new()))
+            .map_or(name, |declaration| declaration.name)
     }
 
-    /// Why the bindings refuse `name`, when they do.
-    pub(crate) fn refusal(&self, name: &str) -> Option<&str> {
-        self.refused.get(name).map(String::as_str)
+    /// The declaration of the struct with the Rust name `rust_name`, when it
+    /// binds to one generic Rust struct.
+    pub(crate) fn declaration(&self, rust_name: &str) -> Option<Declaration<'a>> {
+        self.bound.get(rust_name).copied()
     }
 
-    fn decided(&self, name: &str) -> bool {
-        self.bound.contains_key(name) || self.refused.contains_key(name)
+    fn decided(&self, rust_name: &str) -> bool {
+        self.bound.contains_key(rust_name) || self.refused.contains(rust_name)
     }
-}
 
-fn no_declaration(name: &str) -> String {
-    format!(
-        "the Compact struct `{name}` has two instantiations with different fields, and the \
-         contract does not export it. Export `{name}`, so that the bindings give it one generic \
-         Rust struct"
-    )
-}
-
-fn unmatched_declaration(name: &str) -> String {
-    format!(
-        "the Compact struct `{name}` has an instantiation whose fields do not match its \
-         declaration. The analyzed IR prints each size parameter of a declaration as a fixed \
-         size, so the bindings cannot bind a struct that takes a size parameter at another size"
-    )
-}
-
-/// The fields of each use of a struct in `ty`, by struct name, each set of
-/// fields once. A standard-library struct binds to its own generic type.
-fn collect_uses<'a>(ty: &'a Type, uses: &mut BTreeMap<&'a str, Vec<&'a [(String, Type)]>>) {
-    match ty {
-        Type::Struct { name, fields } if is_merkle_tree_digest(name, fields) => {}
-        Type::Struct { name, fields } => {
-            if library_struct(name, fields).is_none() {
-                let seen = uses.entry(name).or_default();
-                if !seen.contains(&fields.as_slice()) {
-                    seen.push(fields);
+    /// The fields of each use of a struct in `ty`, by Rust name, each set of
+    /// fields once. A standard-library struct binds to its own generic type.
+    fn collect_uses<'t>(
+        &self,
+        ty: &'t Type,
+        uses: &mut BTreeMap<&'t str, Vec<&'t [(String, Type)]>>,
+    ) where
+        'a: 't,
+    {
+        match ty {
+            Type::Struct { name, fields } if is_merkle_tree_digest(name, fields) => {}
+            Type::Struct { name, fields } => {
+                if library_struct(name, fields).is_none() {
+                    let seen = uses.entry(self.rust_name(name, ty)).or_default();
+                    if !seen.contains(&fields.as_slice()) {
+                        seen.push(fields);
+                    }
+                }
+                for (_, field_ty) in fields {
+                    self.collect_uses(field_ty, uses);
                 }
             }
-            for (_, field_ty) in fields {
-                collect_uses(field_ty, uses);
+            Type::Alias { ty: inner, .. } | Type::Vector { ty: inner, .. } => {
+                self.collect_uses(inner, uses);
             }
-        }
-        Type::Alias { ty: inner, .. } | Type::Vector { ty: inner, .. } => collect_uses(inner, uses),
-        Type::Tuple(types) => types.iter().for_each(|t| collect_uses(t, uses)),
-        Type::Adt { args, .. } => {
-            for arg in args {
-                if let AdtArg::Type(t) = arg {
-                    collect_uses(t, uses);
+            Type::Tuple(types) => types.iter().for_each(|t| self.collect_uses(t, uses)),
+            Type::Adt { args, .. } => {
+                for arg in args {
+                    if let AdtArg::Type(t) = arg {
+                        self.collect_uses(t, uses);
+                    }
                 }
             }
+            Type::Boolean
+            | Type::Field(_)
+            | Type::Unsigned(_)
+            | Type::Point(_)
+            | Type::Bytes(_)
+            | Type::Opaque(_)
+            | Type::Enum { .. }
+            | Type::Contract { .. }
+            | Type::TypeVar(_)
+            | Type::Unknown => {}
         }
-        Type::Boolean
-        | Type::Field(_)
-        | Type::Unsigned(_)
-        | Type::Point(_)
-        | Type::Bytes(_)
-        | Type::Opaque(_)
-        | Type::Enum { .. }
-        | Type::Contract { .. }
-        | Type::TypeVar(_)
-        | Type::Unknown => {}
     }
 }
 
@@ -155,23 +206,20 @@ fn differ(fields: &[&[(String, Type)]], generics: &GenericStructs) -> bool {
 /// The type parameters of the generic Rust struct of `declaration`: the
 /// declared parameters that the Rust type of a field names, in declaration
 /// order. Rust refuses a type parameter that no field uses.
-pub(crate) fn type_params(
-    declaration: &StructDeclaration,
-    generics: &GenericStructs,
-) -> Vec<Ident> {
+pub(crate) fn type_params(declaration: &Declaration, generics: &GenericStructs) -> Vec<Ident> {
     used_params(declaration, generics)
         .into_iter()
         .map(make_ident)
         .collect()
 }
 
-fn used_params<'d>(declaration: &'d StructDeclaration, generics: &GenericStructs) -> Vec<&'d str> {
+fn used_params<'a>(declaration: &Declaration<'a>, generics: &GenericStructs) -> Vec<&'a str> {
     declaration
         .type_params
         .iter()
         .map(String::as_str)
         .filter(|param| {
-            let mut types = declaration.fields.iter().map(|(_, ty)| ty);
+            let mut types = declaration.fields().iter().map(|(_, ty)| ty);
             types.any(|ty| mentions(ty, param, generics))
         })
         .collect()
@@ -187,8 +235,9 @@ fn mentions(ty: &Type, param: &str, generics: &GenericStructs) -> bool {
         }
         Type::Tuple(types) => types.iter().any(|t| mentions(t, param, generics)),
         Type::Struct { name, fields } => {
+            let rust_name = generics.rust_name(name, ty);
             let generic =
-                library_struct(name, fields).is_some() || generics.declaration(name).is_some();
+                library_struct(name, fields).is_some() || generics.declaration(rust_name).is_some();
             generic && fields.iter().any(|(_, t)| mentions(t, param, generics))
         }
         _ => false,
@@ -196,19 +245,19 @@ fn mentions(ty: &Type, param: &str, generics: &GenericStructs) -> bool {
 }
 
 /// Whether some type arguments make `declaration` give the fields `fields`.
-fn matches(declaration: &StructDeclaration, fields: &[(String, Type)]) -> bool {
-    unify_fields(&declaration.fields, fields, &mut HashMap::new())
+fn matches(declaration: &Declaration, fields: &[(String, Type)]) -> bool {
+    unify_fields(declaration.fields(), fields, &mut HashMap::new())
 }
 
 /// The type arguments that make `declaration` give the fields `fields`, one
 /// for each of [`type_params`], or `None` when no type arguments do.
 pub(crate) fn type_args<'t>(
-    declaration: &StructDeclaration,
+    declaration: &Declaration,
     fields: &'t [(String, Type)],
     generics: &GenericStructs,
 ) -> Option<Vec<&'t Type>> {
     let mut args = HashMap::new();
-    if !unify_fields(&declaration.fields, fields, &mut args) {
+    if !unify_fields(declaration.fields(), fields, &mut args) {
         return None;
     }
     used_params(declaration, generics)
@@ -282,12 +331,16 @@ mod tests {
             name: "Wrap".to_string(),
             fields: vec![("inner".to_string(), inner)],
         };
-        let declaration = StructDeclaration {
-            type_params: vec!["K".to_string(), "T".to_string()],
-            fields: vec![
-                ("key".to_string(), wrap(Type::TypeVar("K".to_string()))),
-                ("value".to_string(), Type::TypeVar("T".to_string())),
-            ],
+        let declaration = Declaration {
+            name: "Keyed",
+            type_params: &["K".to_string(), "T".to_string()],
+            ty: &Type::Struct {
+                name: "Keyed".to_string(),
+                fields: vec![
+                    ("key".to_string(), wrap(Type::TypeVar("K".to_string()))),
+                    ("value".to_string(), Type::TypeVar("T".to_string())),
+                ],
+            },
         };
         let fields = [
             ("key".to_string(), wrap(Type::Bytes(4))),

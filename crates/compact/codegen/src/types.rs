@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::fmt;
 
 /// The `major.minor` of the compactc at `COMPACT_REV` in the root `Makefile`,
@@ -109,9 +108,6 @@ pub struct ContractInfo {
     /// constructor. `Some(Err(_))` names the construct of the constructor that
     /// the interpreter cannot run.
     pub constructor: Option<Result<crate::ir::Circuit, String>>,
-    /// The declarations of the structs that the contract exports, by struct
-    /// name.
-    pub struct_declarations: HashMap<String, StructDeclaration>,
 }
 
 impl ContractInfo {
@@ -121,31 +117,16 @@ impl ContractInfo {
     }
 }
 
-/// The declaration of a struct that the contract exports: its type
-/// parameters, and its fields in terms of them.
-///
-/// The analyzed IR leaves out a size parameter. A field prints each use of
-/// one as a fixed size.
-#[derive(Debug)]
-pub struct StructDeclaration {
-    /// The type parameters in declaration order.
-    pub type_params: Vec<String>,
-    /// Each field with its type, in which a type parameter is a
-    /// [`crate::ir::Type::TypeVar`].
-    pub fields: Vec<(String, crate::ir::Type)>,
-}
-
 /// One field in a contract's on-chain state, read from a ledger binding of
 /// the analyzed IR (`analyzed-ir.sexp`).
 #[derive(Debug)]
 pub struct LedgerField {
+    /// The name the contract exports this field under. A field that the
+    /// contract does not export has the name that its module declares, with
+    /// its state index when another field has that name too.
     pub name: String,
     pub index: FieldIndex,
     pub storage: StorageKind,
-    /// Whether this field was declared with `export ledger` in the Compact
-    /// source. Non-exported fields are still on-chain but are hidden from
-    /// the generated SDK surface.
-    pub exported: bool,
     /// Element type for `Cell`, `Set`, `List`, `MerkleTree` and
     /// `HistoricMerkleTree` storage. Absent for `Counter` and `Map`.
     pub element_type: Option<crate::ir::Type>,

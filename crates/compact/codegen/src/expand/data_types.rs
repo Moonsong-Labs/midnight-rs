@@ -7,7 +7,7 @@ use crate::ir::{AdtArg, Type};
 use crate::types::{ContractInfo, StorageKind};
 
 use super::generics::{GenericStructs, type_params};
-use super::helpers::{make_ident, to_pascal_case};
+use super::helpers::{make_ident, refuse_shared_names, to_pascal_case};
 use super::types::{
     MAX_TUPLE_LEN, alignment_expr, declared_type, is_merkle_tree_digest, library_struct,
     type_to_tokens,
@@ -103,8 +103,9 @@ fn is_tree(storage: StorageKind) -> bool {
 /// Collect the struct and enum definitions that `node` needs.
 ///
 /// A struct that `generics` binds generically gets one generic Rust struct.
-/// Any other struct name serves one Rust struct. With `refuse_collisions`, a
-/// second instantiation that renders other Rust fields is a compile error.
+/// Any other Rust name serves one Rust type, and `emitted` holds the first
+/// Compact type of each. With `refuse_collisions`, another type of the same
+/// name is a compile error.
 fn collect_types(
     node: &Type,
     generics: &GenericStructs,
@@ -121,68 +122,70 @@ fn collect_types(
                 }
                 return;
             }
-            if let Some(declaration) = generics.declaration(name) {
+            let rust_name = generics.rust_name(name, node);
+            if let Some(declaration) = generics.declaration(rust_name) {
                 // Each instantiation can hold other types.
-                let first = emitted.insert(name.clone(), node.clone()).is_none();
+                let first = emitted
+                    .insert(rust_name.to_string(), node.clone())
+                    .is_none();
                 for (_, field_ty) in fields {
                     collect_types(field_ty, generics, emitted, items, refuse_collisions);
                 }
                 if first {
-                    let params = type_params(declaration, generics);
-                    emit_struct_items(name, &params, &declaration.fields, generics, items);
+                    let params = type_params(&declaration, generics);
+                    emit_struct_items(rust_name, &params, declaration.fields(), generics, items);
                 }
                 return;
             }
-            match emitted.get(name) {
+            match emitted.get(rust_name) {
                 Some(Type::Struct {
                     fields: first_fields,
                     ..
-                }) => {
-                    if rust_fields(first_fields, generics) == rust_fields(fields, generics) {
-                        // The same Rust fields can still hold structs that differ.
-                        for (_, field_ty) in fields {
-                            collect_types(field_ty, generics, emitted, items, refuse_collisions);
-                        }
-                    } else if refuse_collisions {
-                        let msg = generics.refusal(name).map_or_else(
-                            || {
-                                format!(
-                                    "the Compact struct `{name}` has two instantiations with \
-                                     different fields, and the bindings give one Rust struct per \
-                                     name"
-                                )
-                            },
-                            str::to_string,
-                        );
-                        items.impls.push(quote! { compile_error!(#msg); });
-                    }
-                }
-                Some(_) => {}
-                None => {
-                    emitted.insert(name.clone(), node.clone());
+                }) if rust_fields(first_fields, generics) == rust_fields(fields, generics) => {
+                    // The same Rust fields can still hold structs that differ.
                     for (_, field_ty) in fields {
                         collect_types(field_ty, generics, emitted, items, refuse_collisions);
                     }
-                    emit_struct_items(name, &[], fields, generics, items);
+                }
+                Some(_) if refuse_collisions => items.impls.push(refuse_shared_type(rust_name)),
+                Some(_) => {}
+                None => {
+                    emitted.insert(rust_name.to_string(), node.clone());
+                    for (_, field_ty) in fields {
+                        collect_types(field_ty, generics, emitted, items, refuse_collisions);
+                    }
+                    emit_struct_items(rust_name, &[], fields, generics, items);
                     if is_zswap_coin_public_key(name, fields) {
                         items
                             .impls
-                            .push(emit_coin_public_key_from(&declared_type(name)));
+                            .push(emit_coin_public_key_from(&declared_type(rust_name)));
                     }
                 }
             }
         }
         Type::Enum { name, variants } => {
-            if emitted.insert(name.clone(), node.clone()).is_none() {
-                let path = declared_type(name);
-                items
-                    .definitions
-                    .push(emit_enum(&make_ident(name), variants));
-                items.impls.extend([
-                    emit_enum_aligned(&path),
-                    emit_enum_try_from_value_slice(&path, name, variants),
-                    emit_enum_into_value(&path),
-                ]);
+            let rust_name = generics.rust_name(name, node);
+            match emitted.get(rust_name) {
+                Some(first) if first == node => {}
+                Some(_) if refuse_collisions => items.impls.push(refuse_shared_type(rust_name)),
+                Some(_) => {}
+                None => {
+                    emitted.insert(rust_name.to_string(), node.clone());
+                    let path = declared_type(rust_name);
+                    items
+                        .definitions
+                        .push(emit_enum(&make_ident(rust_name), variants));
+                    items.impls.extend([
+                        refuse_shared_names(
+                            &format!("variants of the enum `{rust_name}`"),
+                            variants.iter().map(String::as_str),
+                            |variant| variant_ident(variant).to_string(),
+                        ),
+                        emit_enum_aligned(&path),
+                        emit_enum_try_from_value_slice(&path, rust_name, variants),
+                        emit_enum_into_value(&path),
+                    ]);
+                }
             }
         }
         Type::Alias { ty: inner, .. } | Type::Vector { ty: inner, .. } => {
@@ -220,6 +223,17 @@ fn collect_types(
         // Rejected at load by `artifact::check_type`; unreachable here.
         Type::TypeVar(_) | Type::Unknown => {}
     }
+}
+
+/// The compile error for two Compact types with the Rust name `name`.
+fn refuse_shared_type(name: &str) -> TokenStream {
+    let msg = format!(
+        "the contract uses different types with the name `{name}`, and the bindings cannot tell \
+         them apart. Export each of them, with an import prefix when two modules declare the \
+         name. For a struct with a size parameter an export does not help, because the analyzed \
+         IR declares it at one fixed size"
+    );
+    quote! { compile_error!(#msg); }
 }
 
 /// The fields of the Rust struct that a struct type generates: each name with
@@ -393,9 +407,13 @@ fn enum_variants(elements: &[String]) -> (Vec<Ident>, Vec<Literal>) {
         .map(|(i, v)| {
             #[allow(clippy::cast_possible_truncation)]
             let idx = Literal::u8_unsuffixed(i as u8);
-            (make_ident(&to_pascal_case(v)), idx)
+            (variant_ident(v), idx)
         })
         .unzip()
+}
+
+fn variant_ident(name: &str) -> Ident {
+    make_ident(&to_pascal_case(name))
 }
 
 fn emit_enum(ident: &Ident, elements: &[String]) -> TokenStream {

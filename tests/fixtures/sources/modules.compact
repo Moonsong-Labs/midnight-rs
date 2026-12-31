@@ -1,0 +1,62 @@
+pragma language_version >= 0.23;
+import CompactStandardLibrary;
+
+// Two modules that declare the same names, as two library modules do. The
+// contract exports the names with the prefix of each import, except the ledger
+// fields that start with `_`.
+
+module Door {
+  export struct Key { id: Uint<32> }
+  export struct Pair<T> { first: T, second: T }
+  export enum Status { open, closed }
+
+  export ledger status: Status;
+  export ledger key: Key;
+  export ledger fields: Pair<Field>;
+  export ledger tags: Pair<Bytes<32>>;
+  export ledger opened: Counter;
+  ledger _initialized: Boolean;
+  ledger _seal: Bytes<32>;
+
+  // The checked and the unchecked form of one operation.
+  export circuit open(next: Key): [] {
+    assert(status == Status.closed, "the door is open");
+    _open(next);
+  }
+
+  export circuit _open(next: Key): [] {
+    status = Status.open;
+    key = disclose(next);
+    opened.increment(1);
+    _initialized = true;
+  }
+}
+
+module Order {
+  export struct Key { tag: Bytes<32>, urgent: Boolean }
+  export struct Pair<T, U> { left: T, right: U }
+  export enum Status { draft, live, dead }
+
+  export ledger status: Status;
+  export ledger key: Key;
+  export ledger fields: Pair<Field, Boolean>;
+  export ledger tags: Pair<Bytes<32>, Boolean>;
+  ledger _initialized: Boolean;
+  ledger _seal: Opaque<"string">;
+
+  export circuit move(next: Status, by: Key): Status {
+    const last = status;
+    status = disclose(next);
+    key = disclose(by);
+    _initialized = true;
+    return last;
+  }
+}
+
+import Door prefix Door_;
+import Order prefix Order_;
+
+export { Door_Key, Door_Pair, Door_Status, Door_status, Door_key, Door_fields, Door_tags, Door_opened };
+export { Door_open, Door__open };
+export { Order_Key, Order_Pair, Order_Status, Order_status, Order_key, Order_fields, Order_tags };
+export { Order_move };

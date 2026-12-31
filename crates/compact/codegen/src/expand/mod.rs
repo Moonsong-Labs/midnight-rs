@@ -140,7 +140,7 @@ mod tests {
         prettyplease::unparse(&file)
     }
 
-    use super::helpers::{make_ident, to_pascal_case};
+    use super::helpers::{make_ident, refuse_shared_names, to_pascal_case};
     use super::types::{type_to_tokens, uint_tokens};
     use super::*;
 
@@ -203,6 +203,26 @@ mod tests {
         // Non-keywords pass through unchanged.
         assert_eq!(make_ident("threshold").to_string(), "threshold");
         assert_eq!(make_ident("amount").to_string(), "amount");
+    }
+
+    /// Rust gives such a pair an error that does not name the Compact items. A
+    /// `_` other than one between two words keeps two names apart.
+    #[test]
+    fn two_names_that_give_one_rust_name_are_refused() {
+        let names = [
+            "set_it",
+            "_set_it",
+            "setIt",
+            "Token_set_it",
+            "Token__set_it",
+        ];
+        let refused = refuse_shared_names("circuits", names, to_pascal_case).to_string();
+
+        assert_eq!(refused.matches("compile_error").count(), 1, "{refused}");
+        assert!(
+            refused.contains("the circuits `set_it` and `setIt` both give the Rust name `SetIt`"),
+            "{refused}"
+        );
     }
 
     /// Generated code must never panic on values that depend on

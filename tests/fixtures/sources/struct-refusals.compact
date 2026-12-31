@@ -1,9 +1,9 @@
 pragma language_version >= 0.23;
 import CompactStandardLibrary;
 
-// Struct instantiations that the bindings refuse. The analyzed IR has no
-// declaration of a struct that the contract does not export, and leaves out
-// the size parameters of a declaration.
+// Types that the bindings refuse. The analyzed IR has no declaration of a type
+// that the contract does not export, and leaves out the size parameters of a
+// declaration.
 
 struct Hidden<T> { first: T, second: T }
 export struct Sized<#n> { items: Vector<n, Field> }
@@ -12,3 +12,21 @@ export ledger fields: Hidden<Field>;
 export ledger tags: Hidden<Bytes<32>>;
 export ledger two: Sized<2>;
 export ledger three: Sized<3>;
+
+// Two enums, and an enum beside a struct, that share a name.
+module A {
+  export enum Status { open, closed }
+  export ledger status: Status;
+}
+module B {
+  export enum Status { draft, live, dead }
+  export enum Item { only }
+  export ledger status: Status;
+  export ledger item: Item;
+}
+import A prefix A_;
+import B prefix B_;
+
+export struct Item { id: Field }
+export ledger item: Item;
+export { A_status, B_status, B_item };

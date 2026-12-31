@@ -1,5 +1,7 @@
+use std::collections::HashMap;
+
 use proc_macro2::{Ident, Literal, Span, TokenStream};
-use quote::ToTokens;
+use quote::{ToTokens, quote};
 
 /// Create an unsuffixed integer literal (produces `42` instead of `42usize`).
 pub(crate) struct Lit(pub usize);
@@ -45,20 +47,41 @@ fn sanitize_ident(name: &str) -> String {
         .collect()
 }
 
+/// A compile error for each two of `names` that `rust_name` gives one Rust
+/// name. `what` says what the names are, in the plural.
+pub(super) fn refuse_shared_names<'n>(
+    what: &str,
+    names: impl IntoIterator<Item = &'n str>,
+    rust_name: impl Fn(&str) -> String,
+) -> TokenStream {
+    let mut seen = HashMap::new();
+    names
+        .into_iter()
+        .filter_map(|name| {
+            let rust_name = rust_name(name);
+            let other = seen.insert(rust_name.clone(), name)?;
+            let msg = format!(
+                "the {what} `{other}` and `{name}` both give the Rust name `{rust_name}`. Rename \
+                 one of them"
+            );
+            Some(quote! { compile_error!(#msg); })
+        })
+        .collect()
+}
+
+/// `s` in PascalCase. One `_` between two words goes, and each other `_`
+/// stays, so that `Token_transfer` and `Token__transfer` stay apart: a leading
+/// `_` is the usual mark of an unchecked circuit, also behind an import prefix.
 pub(crate) fn to_pascal_case(s: &str) -> String {
-    let mut result = String::new();
-    let mut cap = true;
-    for c in s.chars() {
-        if c == '_' || c == '-' || c == '$' {
-            cap = true;
-        } else if cap {
-            result.push(c.to_uppercase().next().unwrap_or(c));
-            cap = false;
-        } else {
-            result.push(c);
-        }
-    }
-    result
+    s.split(['_', '-', '$'])
+        .map(|word| {
+            let mut chars = word.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().chain(chars).collect(),
+                None => "_".to_string(),
+            }
+        })
+        .collect()
 }
 
 pub fn to_snake_case(s: &str) -> String {

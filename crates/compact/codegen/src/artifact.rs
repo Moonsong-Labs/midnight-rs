@@ -14,8 +14,7 @@
 use std::path::Path;
 
 use crate::types::{
-    Circuit, ContractInfo, FieldIndex, LedgerField, StorageKind, StructDeclaration,
-    check_compiler_version,
+    Circuit, ContractInfo, FieldIndex, LedgerField, StorageKind, check_compiler_version,
 };
 use compact_analyzed_ir as ir;
 
@@ -95,7 +94,8 @@ fn from_program(text: &str, artifact: ir::AnalyzedIr) -> Result<ContractInfo, Ar
         Some(decl) => decl
             .fields
             .iter()
-            .map(ledger_field)
+            .zip(field_names(&artifact, &decl.fields))
+            .map(|(field, name)| ledger_field(field, name))
             .collect::<Result<Vec<_>, _>>()?,
         None => Vec::new(),
     };
@@ -105,27 +105,6 @@ fn from_program(text: &str, artifact: ir::AnalyzedIr) -> Result<ContractInfo, Ar
         .filter(|c| !is_empty_constructor(c))
         .map(|c| check_circuit(&c).map(|()| c).map_err(|e| e.0));
 
-    // An exported alias prints as `talias`, so only the declaration of a
-    // struct itself matches.
-    let struct_declarations = artifact
-        .elements
-        .iter()
-        .filter_map(|e| match e {
-            ir::ProgramElement::ExportTypedef {
-                type_vars,
-                ty: ir::Type::Struct { name, fields },
-                ..
-            } => Some((
-                name.clone(),
-                StructDeclaration {
-                    type_params: type_vars.clone(),
-                    fields: fields.clone(),
-                },
-            )),
-            _ => None,
-        })
-        .collect();
-
     Ok(ContractInfo {
         text: text.to_string(),
         ir: artifact,
@@ -133,7 +112,6 @@ fn from_program(text: &str, artifact: ir::AnalyzedIr) -> Result<ContractInfo, Ar
         witnesses,
         ledger,
         constructor,
-        struct_declarations,
     })
 }
 
@@ -141,7 +119,38 @@ fn is_empty_constructor(c: &ir::Circuit) -> bool {
     c.arguments.is_empty() && matches!(&c.body, ir::Expr::Tuple(elements) if elements.is_empty())
 }
 
-fn ledger_field(f: &ir::LedgerBinding) -> Result<LedgerField, ArtifactError> {
+/// The name of each of `fields`, the ledger fields of `artifact`. See
+/// [`LedgerField::name`].
+///
+/// Each of two unexported fields with one name gets its state index, so that
+/// neither takes the plain name when the contract changes its imports.
+fn field_names(artifact: &ir::AnalyzedIr, fields: &[ir::LedgerBinding]) -> Vec<String> {
+    let exported = |field: &ir::LedgerBinding| {
+        let mut exports = artifact.exports.iter();
+        exports
+            .find(|(_, id)| *id == field.name)
+            .map(|(name, _)| name.as_str())
+    };
+    let names: Vec<&str> = fields
+        .iter()
+        .map(|field| exported(field).unwrap_or(field.name.name()))
+        .collect();
+    fields
+        .iter()
+        .zip(&names)
+        .map(|(field, name)| {
+            let shared = names.iter().filter(|other| *other == name).count() > 1;
+            if shared && exported(field).is_none() {
+                let index: Vec<String> = field.path.iter().map(u64::to_string).collect();
+                format!("{name}_{}", index.join("_"))
+            } else {
+                (*name).to_string()
+            }
+        })
+        .collect()
+}
+
+fn ledger_field(f: &ir::LedgerBinding, name: String) -> Result<LedgerField, ArtifactError> {
     let index = if f.path.len() == 1 {
         FieldIndex::Single(as_usize(f.path[0], "a ledger index")?)
     } else {
@@ -152,18 +161,15 @@ fn ledger_field(f: &ir::LedgerBinding) -> Result<LedgerField, ArtifactError> {
                 .collect::<Result<Vec<_>, _>>()?,
         )
     };
-    let ir::Type::Adt { name, args } = f.ty.resolved() else {
+    let ir::Type::Adt { name: adt, args } = f.ty.resolved() else {
         return unsupported("a ledger field whose type is not a storage kind");
     };
     // `Type::Unknown` has no value, and the generated accessors and cell
     // defaults read or build a value of each type that a field holds.
     if holds_unknown(&f.ty) {
-        return unsupported(&format!(
-            "ledger field `{}` of an unknown type",
-            f.name.name()
-        ));
+        return unsupported(&format!("ledger field `{name}` of an unknown type"));
     }
-    let kind = name.strip_prefix("__compact_").unwrap_or(name);
+    let kind = adt.strip_prefix("__compact_").unwrap_or(adt);
     let checked_arg = |i: usize, check: fn(&ir::Type) -> Result<(), ArtifactError>| match &args[i] {
         ir::AdtArg::Type(t) => check(t).map(|()| t.clone()),
         ir::AdtArg::Nat(n) => unsupported(&format!("a numeric type argument {n}")),
@@ -176,7 +182,7 @@ fn ledger_field(f: &ir::LedgerBinding) -> Result<LedgerField, ArtifactError> {
         }
     };
     let mut field = LedgerField {
-        name: f.name.name().to_string(),
+        name,
         index,
         storage: match kind {
             "Cell" => StorageKind::Cell,
@@ -188,7 +194,6 @@ fn ledger_field(f: &ir::LedgerBinding) -> Result<LedgerField, ArtifactError> {
             "HistoricMerkleTree" => StorageKind::HistoricMerkleTree,
             other => return unsupported(&format!("ledger storage kind {other}")),
         },
-        exported: f.exported,
         element_type: None,
         key: None,
         value: None,

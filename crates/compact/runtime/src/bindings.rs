@@ -54,24 +54,31 @@ where
     })
 }
 
-/// The value that the ledger cell `field` holds before anything writes it.
+/// The value that the ledger cell at the state index path `path` holds before
+/// anything writes it.
 ///
 /// # Panics
 ///
-/// When the ledger of `ir` declares no cell `field`, and as
+/// When the ledger of `ir` declares no cell at `path`, and as
 /// [`default_aligned`] does.
-pub fn default_cell(ir: &AnalyzedIr, field: &str) -> AlignedValue {
+pub fn default_cell(ir: &AnalyzedIr, path: &[usize]) -> AlignedValue {
     let fields = ir.ledger().map_or(&[][..], |ledger| &ledger.fields);
     let ty = fields
         .iter()
-        .find(|binding| binding.name.name() == field)
+        .find(|binding| {
+            binding
+                .path
+                .iter()
+                .copied()
+                .eq(path.iter().map(|&i| i as u64))
+        })
         .and_then(|binding| match binding.ty.resolved() {
             Type::Adt { name, args } if name == "__compact_Cell" => args.first(),
             _ => None,
         });
     match ty {
         Some(AdtArg::Type(ty)) => default_aligned(ty),
-        _ => panic!("the ledger declares no cell `{field}`"),
+        _ => panic!("the ledger declares no cell at {path:?}"),
     }
 }
 
