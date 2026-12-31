@@ -44,11 +44,15 @@ module Order {
   export ledger tags: Pair<Bytes<32>, Boolean>;
   ledger _initialized: Boolean;
   ledger _seal: Opaque<"string">;
+  export ledger seen: Map<Key, Status>;
+
+  witness stamp(by: Key): Key;
 
   export circuit move(next: Status, by: Key): Status {
     const last = status;
     status = disclose(next);
-    key = disclose(by);
+    key = disclose(stamp(by));
+    seen.insert(disclose(by), disclose(next));
     _initialized = true;
     return last;
   }
@@ -59,7 +63,11 @@ import Order prefix Order_;
 
 export { Door_Key, Door_Pair, Door_Boxed, Door_Status, Door_status, Door_key, Door_fields, Door_tags, Door_opened };
 export { Door_open, Door__open };
-export { Order_Key, Order_Pair, Order_Status, Order_status, Order_key, Order_fields, Order_tags };
+export { Order_Key, Order_Pair, Order_Status, Order_status, Order_key, Order_fields, Order_tags, Order_seen };
 export { Order_move };
 
 export ledger _seal: Boolean;
+
+constructor(by: Order_Key) {
+  Order_key = disclose(by);
+}

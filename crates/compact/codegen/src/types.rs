@@ -197,9 +197,8 @@ pub struct Circuit {
     /// own identifier is the internal one the artifact uses.
     pub name: String,
     /// The circuit as the artifact defines it: arguments, result type, body,
-    /// and the exported/pure/proof flags. The arguments and the result type have
-    /// the names that the contract exports, and the body has the names in the
-    /// modules.
+    /// and the exported/pure/proof flags. The types in the signature have their
+    /// exported names, and the types in the body the names in their modules.
     pub def: crate::ir::Circuit,
 }
 

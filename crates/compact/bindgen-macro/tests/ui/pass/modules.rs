@@ -1,13 +1,27 @@
 //! Two modules that declare the same names. An exported item has the name that
-//! the contract exports, so each module keeps its own types, ledger fields and
-//! circuits.
+//! the contract exports, so each module keeps its own types, ledger fields,
+//! circuits and witnesses.
 
 compact_bindgen::contract!("../../../../tests/fixtures/compiled/modules/compiler/analyzed-ir.sexp");
 
 use compact_bindgen::{Bytes, TransientFr};
 
+struct Stamp;
+
+impl Witnesses for Stamp {
+    type PrivateState = ();
+
+    fn stamp(&self, _: &mut (), by: Order_Key) -> Result<Order_Key, WitnessError> {
+        Ok(by)
+    }
+}
+
 fn main() {
-    let mut simulator = Simulator::new(LedgerInitialState::default(), std::time::UNIX_EPOCH);
+    let mut simulator = Simulator::new(LedgerInitialState::default(), std::time::UNIX_EPOCH)
+        .with_witnesses(&Stamp);
+    let first = Order_Key { tag: Bytes([9; 32]), urgent: false };
+    simulator.run_constructor(first.clone()).unwrap();
+    assert_eq!(simulator.ledger().Order_key().unwrap(), first);
 
     // The contract does not export the `_seal` of a module, so each name
     // carries its state index. Each cell starts at the default of its own type.
@@ -26,6 +40,8 @@ fn main() {
     let ledger = simulator.ledger();
     assert_eq!(ledger.Order_status().unwrap(), Order_Status::Live);
     assert_eq!(ledger.Order_key().unwrap(), by);
+    let seen = ledger.Order_seen().unwrap().get(by).unwrap().unwrap();
+    assert_eq!(seen, Order_Status::Live);
     assert_eq!(ledger.Door_status().unwrap(), Door_Status::Open);
     assert!(ledger._initialized_11().unwrap());
     assert!(!ledger._initialized_5().unwrap());
