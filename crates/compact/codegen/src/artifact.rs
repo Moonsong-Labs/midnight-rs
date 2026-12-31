@@ -121,9 +121,6 @@ fn is_empty_constructor(c: &ir::Circuit) -> bool {
 
 /// The name of each of `fields`, the ledger fields of `artifact`. See
 /// [`LedgerField::name`].
-///
-/// Each of two unexported fields with one name gets its state index, so that
-/// neither takes the plain name when the contract changes its imports.
 fn field_names(artifact: &ir::AnalyzedIr, fields: &[ir::LedgerBinding]) -> Vec<String> {
     let exported = |field: &ir::LedgerBinding| {
         let mut exports = artifact.exports.iter();

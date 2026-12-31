@@ -3,6 +3,7 @@ use quote::quote;
 
 use crate::ir::{Curve, FieldType, Type, uint_byte_width};
 
+use super::data_types::refuse_shared_type;
 use super::generics::{GenericStructs, type_args};
 use super::helpers::{Lit, make_ident};
 
@@ -88,13 +89,7 @@ pub(crate) fn type_to_tokens(ty: &Type, generics: &GenericStructs) -> TokenStrea
                     let args = args.into_iter().map(|t| type_to_tokens(t, generics));
                     quote! { #path<#(#args),*> }
                 }
-                None => {
-                    let msg = format!(
-                        "the Compact struct `{name}` has an instantiation whose fields do not \
-                         match its declaration"
-                    );
-                    quote! { compile_error!(#msg) }
-                }
+                None => refuse_shared_type(rust_name),
             }
         }
         Type::Enum { name, .. } => declared_type(generics.rust_name(name, ty)),

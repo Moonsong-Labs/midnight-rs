@@ -26,9 +26,10 @@ pub(crate) struct EmitCtxt<'a> {
     pub info: &'a ContractInfo,
     pub contract_name: &'a str,
     pub crate_path: &'a TokenStream,
-    /// The struct and enum types emitted so far, by name (deduplication).
+    /// The struct and enum types emitted so far, by Rust name (deduplication).
     pub emitted_types: HashMap<String, crate::ir::Type>,
-    /// The structs that bind to one generic Rust struct.
+    /// The Rust names of the structs and enums, and the structs that bind to one
+    /// generic Rust struct each.
     generics: GenericStructs<'a>,
 }
 

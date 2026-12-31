@@ -12,7 +12,7 @@
 //! The declaration that the contract exports gives that struct, and each use
 //! finds its type arguments by matching its field types against it.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use proc_macro2::Ident;
 
@@ -59,8 +59,6 @@ pub(crate) struct GenericStructs<'a> {
     /// The structs that bind to one generic Rust struct, with the declaration
     /// that gives its fields.
     bound: HashMap<&'a str, Declaration<'a>>,
-    /// The structs that the bindings refuse.
-    refused: HashSet<&'a str>,
 }
 
 impl<'a> GenericStructs<'a> {
@@ -72,7 +70,8 @@ impl<'a> GenericStructs<'a> {
     /// decision repeats until it adds no struct.
     ///
     /// A struct with no exported declaration, or with a use that does not
-    /// match its declaration, is refused.
+    /// match its declaration, does not bind generically. The bindings then
+    /// refuse a use whose Rust fields differ from those of the first use.
     pub(crate) fn resolve(info: &'a ContractInfo) -> Self {
         let declarations = info.ir.elements.iter().filter_map(|element| match element {
             ProgramElement::ExportTypedef {
@@ -96,30 +95,22 @@ impl<'a> GenericStructs<'a> {
             generics.collect_uses(ty, &mut uses);
         }
         loop {
-            let split: Vec<&'a str> = uses
+            let split: Vec<_> = uses
                 .iter()
-                .filter(|(name, _)| !generics.decided(name))
+                .filter(|(name, _)| !generics.bound.contains_key(*name))
                 .filter(|(_, fields)| differ(fields, &generics))
-                .map(|(name, _)| *name)
+                .filter_map(|(name, fields)| {
+                    let declaration = generics.declarations.iter().find(|d| d.name == *name)?;
+                    let bound = fields
+                        .iter()
+                        .all(|fields| generics.matches(declaration, fields));
+                    bound.then_some((*name, *declaration))
+                })
                 .collect();
             if split.is_empty() {
                 return generics;
             }
-            for name in split {
-                let declaration = generics.declarations.iter().find(|d| d.name == name);
-                match declaration.copied() {
-                    Some(declaration)
-                        if uses[name]
-                            .iter()
-                            .all(|fields| matches(&declaration, fields)) =>
-                    {
-                        generics.bound.insert(name, declaration);
-                    }
-                    _ => {
-                        generics.refused.insert(name);
-                    }
-                }
-            }
+            generics.bound.extend(split);
         }
     }
 
@@ -127,15 +118,23 @@ impl<'a> GenericStructs<'a> {
     /// `name` in its module: the name that the contract exports it under, or
     /// `name` when no exported declaration gives `ty`.
     ///
-    /// Two declarations can give one type. The last one names it, as in the
-    /// compiler's TypeScript.
+    /// Several declarations can give one type. The one with the most type
+    /// parameters names it, so that a use and the declaration of a generic
+    /// struct around it agree. Of several such declarations the last one names
+    /// it, as in the compiler's TypeScript.
     pub(crate) fn rust_name<'t>(&self, name: &'t str, ty: &Type) -> &'t str
     where
         'a: 't,
     {
-        let mut declarations = self.declarations.iter();
+        let gives = |declaration: &&Declaration| match (declaration.ty, ty) {
+            (Type::Struct { name: declared, .. }, Type::Struct { fields, .. }) => {
+                declared == name && self.matches(declaration, fields)
+            }
+            (declared, _) => declared == ty,
+        };
+        let declarations = self.declarations.iter().filter(gives);
         declarations
-            .rfind(|declaration| unify(declaration.ty, ty, &mut HashMap::new()))
+            .max_by_key(|declaration| declaration.type_params.len())
             .map_or(name, |declaration| declaration.name)
     }
 
@@ -143,10 +142,6 @@ impl<'a> GenericStructs<'a> {
     /// binds to one generic Rust struct.
     pub(crate) fn declaration(&self, rust_name: &str) -> Option<Declaration<'a>> {
         self.bound.get(rust_name).copied()
-    }
-
-    fn decided(&self, rust_name: &str) -> bool {
-        self.bound.contains_key(rust_name) || self.refused.contains(rust_name)
     }
 
     /// The fields of each use of a struct in `ty`, by Rust name, each set of
@@ -192,6 +187,80 @@ impl<'a> GenericStructs<'a> {
             | Type::Contract { .. }
             | Type::TypeVar(_)
             | Type::Unknown => {}
+        }
+    }
+
+    /// Whether some type arguments make `declaration` give the fields `fields`.
+    fn matches(&self, declaration: &Declaration, fields: &[(String, Type)]) -> bool {
+        self.unify_fields(declaration.fields(), fields, &mut HashMap::new())
+    }
+
+    fn unify_fields<'d, 't>(
+        &self,
+        declared: &'d [(String, Type)],
+        fields: &'t [(String, Type)],
+        args: &mut HashMap<&'d str, &'t Type>,
+    ) -> bool {
+        declared.len() == fields.len()
+            && declared
+                .iter()
+                .zip(fields)
+                .all(|((name, pattern), (field, ty))| {
+                    name == field && self.unify(pattern, ty, args)
+                })
+    }
+
+    /// Whether `ty` is `pattern` with each type variable of `pattern` replaced
+    /// by one type, which `args` collects.
+    ///
+    /// A struct inside `ty` must have the Rust name of the struct at its place
+    /// in `pattern`, because the Rust struct of a declaration holds the latter.
+    fn unify<'d, 't>(
+        &self,
+        pattern: &'d Type,
+        ty: &'t Type,
+        args: &mut HashMap<&'d str, &'t Type>,
+    ) -> bool {
+        match (pattern, ty) {
+            (Type::TypeVar(param), _) => *args.entry(param.as_str()).or_insert(ty) == ty,
+            (
+                Type::Vector { len, ty: pattern },
+                Type::Vector {
+                    len: other_len,
+                    ty: other,
+                },
+            ) => len == other_len && self.unify(pattern, other, args),
+            (Type::Tuple(patterns), Type::Tuple(types)) => {
+                patterns.len() == types.len()
+                    && patterns
+                        .iter()
+                        .zip(types)
+                        .all(|(p, t)| self.unify(p, t, args))
+            }
+            (
+                Type::Struct { name, fields },
+                Type::Struct {
+                    name: other_name,
+                    fields: other_fields,
+                },
+            ) => {
+                name == other_name
+                    && self.unify_fields(fields, other_fields, args)
+                    && self.rust_name(name, pattern) == self.rust_name(other_name, ty)
+            }
+            (
+                Type::Alias {
+                    nominal,
+                    name,
+                    ty: pattern,
+                },
+                Type::Alias {
+                    nominal: other_nominal,
+                    name: other_name,
+                    ty: other,
+                },
+            ) => nominal == other_nominal && name == other_name && self.unify(pattern, other, args),
+            _ => pattern == ty,
         }
     }
 }
@@ -244,11 +313,6 @@ fn mentions(ty: &Type, param: &str, generics: &GenericStructs) -> bool {
     }
 }
 
-/// Whether some type arguments make `declaration` give the fields `fields`.
-fn matches(declaration: &Declaration, fields: &[(String, Type)]) -> bool {
-    unify_fields(declaration.fields(), fields, &mut HashMap::new())
-}
-
 /// The type arguments that make `declaration` give the fields `fields`, one
 /// for each of [`type_params`], or `None` when no type arguments do.
 pub(crate) fn type_args<'t>(
@@ -257,7 +321,7 @@ pub(crate) fn type_args<'t>(
     generics: &GenericStructs,
 ) -> Option<Vec<&'t Type>> {
     let mut args = HashMap::new();
-    if !unify_fields(declaration.fields(), fields, &mut args) {
+    if !generics.unify_fields(declaration.fields(), fields, &mut args) {
         return None;
     }
     used_params(declaration, generics)
@@ -266,60 +330,57 @@ pub(crate) fn type_args<'t>(
         .collect()
 }
 
-fn unify_fields<'d, 't>(
-    declared: &'d [(String, Type)],
-    fields: &'t [(String, Type)],
-    args: &mut HashMap<&'d str, &'t Type>,
-) -> bool {
-    declared.len() == fields.len()
-        && declared
-            .iter()
-            .zip(fields)
-            .all(|((name, pattern), (field, ty))| name == field && unify(pattern, ty, args))
-}
-
-/// Whether `ty` is `pattern` with each type variable of `pattern` replaced by
-/// one type, which `args` collects.
-fn unify<'d, 't>(pattern: &'d Type, ty: &'t Type, args: &mut HashMap<&'d str, &'t Type>) -> bool {
-    match (pattern, ty) {
-        (Type::TypeVar(param), _) => *args.entry(param.as_str()).or_insert(ty) == ty,
-        (
-            Type::Vector { len, ty: pattern },
-            Type::Vector {
-                len: other_len,
-                ty: other,
-            },
-        ) => len == other_len && unify(pattern, other, args),
-        (Type::Tuple(patterns), Type::Tuple(types)) => {
-            patterns.len() == types.len()
-                && patterns.iter().zip(types).all(|(p, t)| unify(p, t, args))
-        }
-        (
-            Type::Struct { name, fields },
-            Type::Struct {
-                name: other_name,
-                fields: other_fields,
-            },
-        ) => name == other_name && unify_fields(fields, other_fields, args),
-        (
-            Type::Alias {
-                nominal,
-                name,
-                ty: pattern,
-            },
-            Type::Alias {
-                nominal: other_nominal,
-                name: other_name,
-                ty: other,
-            },
-        ) => nominal == other_nominal && name == other_name && unify(pattern, other, args),
-        _ => pattern == ty,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn struct_type(name: &str, fields: &[(&str, Type)]) -> Type {
+        let fields = fields.iter().cloned();
+        Type::Struct {
+            name: name.to_string(),
+            fields: fields.map(|(name, ty)| (name.to_string(), ty)).collect(),
+        }
+    }
+
+    /// Two modules can declare structs of one name and with the same fields.
+    /// The Rust struct of `Outer<T> { inner: Inner<T> }` holds the `Inner` that
+    /// its declaration names, so each `Outer` that takes its name holds that
+    /// one too.
+    #[test]
+    fn a_use_and_its_declaration_name_the_struct_inside_alike() {
+        let param = || Type::TypeVar("T".to_string());
+        let inner = |a, b| struct_type("Inner", &[("a", a), ("b", b)]);
+        let outer = |inner| struct_type("Outer", &[("inner", inner)]);
+        let declaration = |name, type_params, ty| Declaration {
+            name,
+            type_params,
+            ty,
+        };
+        let t = ["T".to_string()];
+        let first = inner(param(), Type::Boolean);
+        let second = inner(Type::Boolean, param());
+        let plain = inner(Type::Boolean, Type::Boolean);
+        let holder = outer(first.clone());
+        let holder_use = outer(plain.clone());
+
+        let mut generics = GenericStructs {
+            declarations: vec![
+                declaration("M_Inner", &t, &first),
+                declaration("M_Outer", &t, &holder),
+                declaration("N_Inner", &[], &plain),
+            ],
+            ..GenericStructs::default()
+        };
+        assert_eq!(generics.rust_name("Inner", &plain), "M_Inner");
+        assert_eq!(generics.rust_name("Outer", &holder_use), "M_Outer");
+
+        // Neither declaration is more general, so the last one names the use.
+        generics
+            .declarations
+            .push(declaration("N_Inner", &t, &second));
+        assert_eq!(generics.rust_name("Inner", &plain), "N_Inner");
+        assert_eq!(generics.rust_name("Outer", &holder_use), "Outer");
+    }
 
     /// Rust refuses a type parameter that no field uses. `Wrap` binds to one
     /// plain struct here, so the Rust struct of

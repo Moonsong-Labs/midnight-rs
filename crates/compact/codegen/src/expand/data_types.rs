@@ -225,15 +225,16 @@ fn collect_types(
     }
 }
 
-/// The compile error for two Compact types with the Rust name `name`.
-fn refuse_shared_type(name: &str) -> TokenStream {
+/// The compile error for two Compact types with the Rust name `name`, as an item
+/// or as a type.
+pub(super) fn refuse_shared_type(name: &str) -> TokenStream {
     let msg = format!(
         "the contract uses different types with the name `{name}`, and the bindings cannot tell \
          them apart. Export each of them, with an import prefix when two modules declare the \
          name. For a struct with a size parameter an export does not help, because the analyzed \
          IR declares it at one fixed size"
     );
-    quote! { compile_error!(#msg); }
+    quote! { compile_error! { #msg } }
 }
 
 /// The fields of the Rust struct that a struct type generates: each name with

@@ -9,11 +9,12 @@ use compact_bindgen::{Bytes, TransientFr};
 fn main() {
     let mut simulator = Simulator::new(LedgerInitialState::default(), std::time::UNIX_EPOCH);
 
-    // The contract exports neither `_seal`, so each name carries its state
-    // index, and each cell starts at the default of its own type.
+    // The contract does not export the `_seal` of a module, so each name
+    // carries its state index. Each cell starts at the default of its own type.
     let ledger = simulator.ledger();
     assert_eq!(ledger._seal_6().unwrap(), Bytes([0; 32]));
     assert_eq!(ledger._seal_12().unwrap(), Vec::<u8>::new());
+    assert!(!ledger._seal().unwrap());
 
     // `Door_Status` has no third variant.
     let by = Order_Key { tag: Bytes([7; 32]), urgent: true };
@@ -36,8 +37,8 @@ fn main() {
 
     // Each module's `Pair` is generic in its own way.
     let zero = TransientFr::from(0u64);
-    let fields: Door_Pair<TransientFr> = ledger.Door_fields().unwrap();
-    assert_eq!(fields, Door_Pair { first: zero, second: zero });
+    let fields: Door_Boxed<TransientFr> = ledger.Door_fields().unwrap();
+    assert_eq!(fields, Door_Boxed { pair: Door_Pair { first: zero, second: zero } });
     let fields: Order_Pair<TransientFr, bool> = ledger.Order_fields().unwrap();
     assert_eq!(fields, Order_Pair { left: zero, right: false });
 }

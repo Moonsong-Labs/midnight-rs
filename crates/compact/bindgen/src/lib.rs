@@ -46,13 +46,18 @@
 //! A circuit, a ledger field, a struct or an enum has the name that the
 //! contract exports it under, with the prefix of the import. For a contract
 //! with `import "./Ownable" prefix Ownable_;` and `export { Ownable__owner };`,
-//! the ledger field is `Ownable__owner`. An item that the contract does not
-//! export has the name that its module declares.
+//! the ledger field is `Ownable__owner`. A type or a ledger field that the
+//! contract exports under two names has one of them.
+//!
+//! An item that the contract does not export has the name that its module
+//! declares. So does a struct with a size parameter at each size other than 1,
+//! because the analyzed IR declares it at size 1.
 //!
 //! Two modules can declare one name:
 //!
-//! - Two ledger fields that share a name and are not exported each get their
-//!   state index, such as `_isInitialized_0` and `_isInitialized_7`.
+//! - A ledger field that the contract does not export gets its state index when
+//!   another field has its name, such as `_isInitialized_0` and
+//!   `_isInitialized_7`.
 //! - `contract!` refuses two different types that still share a name. Export
 //!   each of them under a name of its own.
 
