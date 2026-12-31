@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fmt;
 
 /// The `major.minor` of the compactc at `COMPACT_REV` in the root `Makefile`,
@@ -95,8 +96,9 @@ fn version_family(version: &str) -> Option<String> {
 pub struct ContractInfo {
     /// The text of the artifact, which the bindings embed.
     pub text: String,
-    /// The artifact that `text` holds. The fields below hold the parts of it
-    /// that the generator reads.
+    /// The artifact that `text` holds, with the names that the types have in
+    /// their modules. The fields below hold the parts of it that the generator
+    /// reads, with the names that the contract exports.
     pub ir: crate::ir::AnalyzedIr,
     pub circuits: Vec<Circuit>,
     pub witnesses: Vec<crate::ir::Witness>,
@@ -108,6 +110,9 @@ pub struct ContractInfo {
     /// constructor. `Some(Err(_))` names the construct of the constructor that
     /// the interpreter cannot run.
     pub constructor: Option<Result<crate::ir::Circuit, String>>,
+    /// The declarations of the structs that the contract exports, by exported
+    /// name.
+    pub struct_declarations: HashMap<String, StructDeclaration>,
 }
 
 impl ContractInfo {
@@ -115,6 +120,20 @@ impl ContractInfo {
     pub(crate) fn runnable_constructor(&self) -> Option<&crate::ir::Circuit> {
         self.constructor.as_ref()?.as_ref().ok()
     }
+}
+
+/// The declaration of a struct that the contract exports: its type
+/// parameters, and its fields in terms of them.
+///
+/// The analyzed IR leaves out a size parameter. A field prints each use of
+/// one as a fixed size.
+#[derive(Debug)]
+pub struct StructDeclaration {
+    /// The type parameters in declaration order.
+    pub type_params: Vec<String>,
+    /// Each field with its type, in which a type parameter is a
+    /// [`crate::ir::Type::TypeVar`].
+    pub fields: Vec<(String, crate::ir::Type)>,
 }
 
 /// One field in a contract's on-chain state, read from a ledger binding of
@@ -178,7 +197,9 @@ pub struct Circuit {
     /// own identifier is the internal one the artifact uses.
     pub name: String,
     /// The circuit as the artifact defines it: arguments, result type, body,
-    /// and the exported/pure/proof flags.
+    /// and the exported/pure/proof flags. The arguments and the result type have
+    /// the names that the contract exports, and the body has the names in the
+    /// modules.
     pub def: crate::ir::Circuit,
 }
 

@@ -51,7 +51,8 @@
 //!
 //! An item that the contract does not export has the name that its module
 //! declares. So does a struct with a size parameter at each size other than 1,
-//! because the analyzed IR declares it at size 1.
+//! because the analyzed IR declares it at size 1. `ContractAddress` and
+//! `ZswapCoinPublicKey` of the standard library always keep their names.
 //!
 //! Two modules can declare one name:
 //!

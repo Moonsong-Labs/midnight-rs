@@ -79,20 +79,19 @@ pub(crate) fn type_to_tokens(ty: &Type, generics: &GenericStructs) -> TokenStrea
             if let Some(library) = library_struct(name, fields) {
                 return library_struct_tokens(library, generics);
             }
-            let rust_name = generics.rust_name(name, ty);
-            let path = declared_type(rust_name);
-            let Some(declaration) = generics.declaration(rust_name) else {
+            let path = declared_type(name);
+            let Some(declaration) = generics.declaration(name) else {
                 return path;
             };
-            match type_args(&declaration, fields, generics) {
+            match type_args(declaration, fields, generics) {
                 Some(args) => {
                     let args = args.into_iter().map(|t| type_to_tokens(t, generics));
                     quote! { #path<#(#args),*> }
                 }
-                None => refuse_shared_type(rust_name),
+                None => refuse_shared_type(name),
             }
         }
-        Type::Enum { name, .. } => declared_type(generics.rust_name(name, ty)),
+        Type::Enum { name, .. } => declared_type(name),
         Type::Alias { ty: inner, .. } => type_to_tokens(inner, generics),
         // The runtime's EC values carry the wire spelling the generated
         // bindings already used for a Jubjub point.
@@ -116,7 +115,7 @@ pub(crate) fn type_to_tokens(ty: &Type, generics: &GenericStructs) -> TokenStrea
 }
 
 /// The path of the Rust type that the bindings declare for the Compact struct
-/// or enum with the Rust name `name` (see [`GenericStructs::rust_name`]).
+/// or enum `name`.
 ///
 /// `compact_types` holds the contract's types and nothing else, so a Compact
 /// name such as `Contract` or `P` cannot clash with a generated item or a

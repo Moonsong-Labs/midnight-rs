@@ -9,12 +9,15 @@
 //!
 //! Naming: the artifact prints identifiers as `%sym.uniq`. The model carries
 //! them whole; a consumer that wants the source-level name calls
-//! [`ir::Ident::name`].
+//! [`ir::Ident::name`]. The generator's parts name an item that the contract
+//! exports by its exported name.
 
 use std::path::Path;
 
+use crate::expand::names::ExportedTypes;
 use crate::types::{
-    Circuit, ContractInfo, FieldIndex, LedgerField, StorageKind, check_compiler_version,
+    Circuit, ContractInfo, FieldIndex, LedgerField, StorageKind, StructDeclaration,
+    check_compiler_version,
 };
 use compact_analyzed_ir as ir;
 
@@ -90,7 +93,7 @@ fn from_program(text: &str, artifact: ir::AnalyzedIr) -> Result<ContractInfo, Ar
         witnesses.push(w.clone());
     }
 
-    let ledger = match artifact.ledger() {
+    let mut ledger = match artifact.ledger() {
         Some(decl) => decl
             .fields
             .iter()
@@ -101,9 +104,47 @@ fn from_program(text: &str, artifact: ir::AnalyzedIr) -> Result<ContractInfo, Ar
     };
     // A constructor that the interpreter cannot run still loads: a deploy then
     // sets the contract's state with `with_initial_state`.
-    let constructor = Some(artifact.constructor())
+    let mut constructor = Some(artifact.constructor())
         .filter(|c| !is_empty_constructor(c))
         .map(|c| check_circuit(&c).map(|()| c).map_err(|e| e.0));
+
+    let exported = ExportedTypes::new(&artifact);
+    let defs = circuits.iter_mut().map(|circuit| &mut circuit.def);
+    for circuit in defs.chain(constructor.iter_mut().flatten()) {
+        rename_signature(&mut circuit.arguments, &mut circuit.result_type, &exported);
+    }
+    for witness in &mut witnesses {
+        rename_signature(&mut witness.arguments, &mut witness.result_type, &exported);
+    }
+    for field in &mut ledger {
+        let types = [&mut field.element_type, &mut field.key, &mut field.value];
+        for ty in types.into_iter().flatten() {
+            *ty = exported.rename(ty);
+        }
+    }
+    // An exported alias prints as `talias`, so only the declaration of a
+    // struct itself matches.
+    let struct_declarations = artifact
+        .elements
+        .iter()
+        .filter_map(|e| match e {
+            ir::ProgramElement::ExportTypedef {
+                name,
+                type_vars,
+                ty: ir::Type::Struct { fields, .. },
+            } => Some((
+                name.clone(),
+                StructDeclaration {
+                    type_params: type_vars.clone(),
+                    fields: fields
+                        .iter()
+                        .map(|(field, ty)| (field.clone(), exported.rename(ty)))
+                        .collect(),
+                },
+            )),
+            _ => None,
+        })
+        .collect();
 
     Ok(ContractInfo {
         text: text.to_string(),
@@ -112,7 +153,20 @@ fn from_program(text: &str, artifact: ir::AnalyzedIr) -> Result<ContractInfo, Ar
         witnesses,
         ledger,
         constructor,
+        struct_declarations,
     })
+}
+
+/// Give each struct and enum of a signature its exported name.
+fn rename_signature(
+    arguments: &mut [ir::Argument],
+    result_type: &mut ir::Type,
+    exported: &ExportedTypes,
+) {
+    let arguments = arguments.iter_mut().map(|argument| &mut argument.ty);
+    for ty in arguments.chain([result_type]) {
+        *ty = exported.rename(ty);
+    }
 }
 
 fn is_empty_constructor(c: &ir::Circuit) -> bool {

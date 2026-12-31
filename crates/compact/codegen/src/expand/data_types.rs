@@ -103,9 +103,9 @@ fn is_tree(storage: StorageKind) -> bool {
 /// Collect the struct and enum definitions that `node` needs.
 ///
 /// A struct that `generics` binds generically gets one generic Rust struct.
-/// Any other Rust name serves one Rust type, and `emitted` holds the first
-/// Compact type of each. With `refuse_collisions`, another type of the same
-/// name is a compile error.
+/// Any other name serves one Rust type, and `emitted` holds the first Compact
+/// type of each. With `refuse_collisions`, another type of the same name is a
+/// compile error.
 fn collect_types(
     node: &Type,
     generics: &GenericStructs,
@@ -122,22 +122,19 @@ fn collect_types(
                 }
                 return;
             }
-            let rust_name = generics.rust_name(name, node);
-            if let Some(declaration) = generics.declaration(rust_name) {
+            if let Some(declaration) = generics.declaration(name) {
                 // Each instantiation can hold other types.
-                let first = emitted
-                    .insert(rust_name.to_string(), node.clone())
-                    .is_none();
+                let first = emitted.insert(name.clone(), node.clone()).is_none();
                 for (_, field_ty) in fields {
                     collect_types(field_ty, generics, emitted, items, refuse_collisions);
                 }
                 if first {
-                    let params = type_params(&declaration, generics);
-                    emit_struct_items(rust_name, &params, declaration.fields(), generics, items);
+                    let params = type_params(declaration, generics);
+                    emit_struct_items(name, &params, &declaration.fields, generics, items);
                 }
                 return;
             }
-            match emitted.get(rust_name) {
+            match emitted.get(name) {
                 Some(Type::Struct {
                     fields: first_fields,
                     ..
@@ -147,47 +144,44 @@ fn collect_types(
                         collect_types(field_ty, generics, emitted, items, refuse_collisions);
                     }
                 }
-                Some(_) if refuse_collisions => items.impls.push(refuse_shared_type(rust_name)),
+                Some(_) if refuse_collisions => items.impls.push(refuse_shared_type(name)),
                 Some(_) => {}
                 None => {
-                    emitted.insert(rust_name.to_string(), node.clone());
+                    emitted.insert(name.clone(), node.clone());
                     for (_, field_ty) in fields {
                         collect_types(field_ty, generics, emitted, items, refuse_collisions);
                     }
-                    emit_struct_items(rust_name, &[], fields, generics, items);
+                    emit_struct_items(name, &[], fields, generics, items);
                     if is_zswap_coin_public_key(name, fields) {
                         items
                             .impls
-                            .push(emit_coin_public_key_from(&declared_type(rust_name)));
+                            .push(emit_coin_public_key_from(&declared_type(name)));
                     }
                 }
             }
         }
-        Type::Enum { name, variants } => {
-            let rust_name = generics.rust_name(name, node);
-            match emitted.get(rust_name) {
-                Some(first) if first == node => {}
-                Some(_) if refuse_collisions => items.impls.push(refuse_shared_type(rust_name)),
-                Some(_) => {}
-                None => {
-                    emitted.insert(rust_name.to_string(), node.clone());
-                    let path = declared_type(rust_name);
-                    items
-                        .definitions
-                        .push(emit_enum(&make_ident(rust_name), variants));
-                    items.impls.extend([
-                        refuse_shared_names(
-                            &format!("variants of the enum `{rust_name}`"),
-                            variants.iter().map(String::as_str),
-                            |variant| variant_ident(variant).to_string(),
-                        ),
-                        emit_enum_aligned(&path),
-                        emit_enum_try_from_value_slice(&path, rust_name, variants),
-                        emit_enum_into_value(&path),
-                    ]);
-                }
+        Type::Enum { name, variants } => match emitted.get(name) {
+            Some(first) if first == node => {}
+            Some(_) if refuse_collisions => items.impls.push(refuse_shared_type(name)),
+            Some(_) => {}
+            None => {
+                emitted.insert(name.clone(), node.clone());
+                let path = declared_type(name);
+                items
+                    .definitions
+                    .push(emit_enum(&make_ident(name), variants));
+                items.impls.extend([
+                    refuse_shared_names(
+                        &format!("variants of the enum `{name}`"),
+                        variants.iter().map(String::as_str),
+                        |variant| variant_ident(variant).to_string(),
+                    ),
+                    emit_enum_aligned(&path),
+                    emit_enum_try_from_value_slice(&path, name, variants),
+                    emit_enum_into_value(&path),
+                ]);
             }
-        }
+        },
         Type::Alias { ty: inner, .. } | Type::Vector { ty: inner, .. } => {
             collect_types(inner, generics, emitted, items, refuse_collisions);
         }
@@ -225,8 +219,8 @@ fn collect_types(
     }
 }
 
-/// The compile error for two Compact types with the Rust name `name`, as an item
-/// or as a type.
+/// The compile error for two types with the name `name`, as an item or as a
+/// type.
 pub(super) fn refuse_shared_type(name: &str) -> TokenStream {
     let msg = format!(
         "the contract uses different types with the name `{name}`, and the bindings cannot tell \
@@ -271,7 +265,7 @@ fn emit_struct_items(
 
 /// Returns true if this struct is the standard library's `ZswapCoinPublicKey`:
 /// a single field `bytes: Bytes<32>`.
-fn is_zswap_coin_public_key(name: &str, fields: &[(String, Type)]) -> bool {
+pub(super) fn is_zswap_coin_public_key(name: &str, fields: &[(String, Type)]) -> bool {
     name == "ZswapCoinPublicKey" && matches!(fields, [(field, Type::Bytes(32))] if field == "bytes")
 }
 

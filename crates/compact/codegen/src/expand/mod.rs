@@ -10,6 +10,7 @@ mod data_types;
 mod generics;
 pub(crate) mod helpers;
 mod ledger;
+pub(crate) mod names;
 pub(crate) mod types;
 
 use std::collections::HashMap;
@@ -26,10 +27,9 @@ pub(crate) struct EmitCtxt<'a> {
     pub info: &'a ContractInfo,
     pub contract_name: &'a str,
     pub crate_path: &'a TokenStream,
-    /// The struct and enum types emitted so far, by Rust name (deduplication).
+    /// The struct and enum types emitted so far, by name (deduplication).
     pub emitted_types: HashMap<String, crate::ir::Type>,
-    /// The Rust names of the structs and enums, and the structs that bind to one
-    /// generic Rust struct each.
+    /// The structs that bind to one generic Rust struct.
     generics: GenericStructs<'a>,
 }
 
