@@ -8,10 +8,7 @@ use crate::types::ContractInfo;
 
 use super::generics::{GenericStructs, type_params};
 use super::helpers::{make_ident, refuse_shared_names, to_pascal_case};
-use super::types::{
-    MAX_TUPLE_LEN, alignment_expr, declared_type, is_merkle_tree_digest, library_struct,
-    type_to_tokens,
-};
+use super::types::{MAX_TUPLE_LEN, alignment_expr, declared_type, library_struct, type_to_tokens};
 
 /// The items that the bindings declare for the contract's structs and enums.
 #[derive(Default)]
@@ -100,7 +97,6 @@ fn collect_types(
     items: &mut Items,
 ) {
     match node {
-        Type::Struct { name, fields } if is_merkle_tree_digest(name, fields) => {}
         Type::Struct { name, fields } => {
             if library_struct(name, fields).is_some() {
                 for (_, field_ty) in fields {

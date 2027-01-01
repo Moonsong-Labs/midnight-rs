@@ -27,6 +27,16 @@ module B {
 import A prefix A_;
 import B prefix B_;
 
+// A struct that takes the fields of the library's Maybe at one type argument.
+module C {
+  struct Maybe<F> { is_some: F, value: Field }
+  export struct Graded<F> { score: Maybe<F> }
+  export ledger passed: Graded<Boolean>;
+  export ledger grade: Graded<Uint<8>>;
+}
+import C;
+export { Graded, passed, grade };
+
 export struct Item { id: Field }
 export ledger item: Item;
 export { A_status, B_status, B_item };

@@ -16,7 +16,7 @@ use crate::types::{ContractInfo, StructDeclaration};
 
 use super::data_types::{bound_types, rust_fields};
 use super::helpers::make_ident;
-use super::types::{is_merkle_tree_digest, library_struct};
+use super::types::library_struct;
 
 /// The Compact structs whose uses give different Rust fields: each binds to
 /// one generic Rust struct, or the bindings refuse it.
@@ -74,7 +74,6 @@ impl<'a> GenericStructs<'a> {
 /// fields once. A standard-library struct binds to its own generic type.
 fn collect_uses<'a>(ty: &'a Type, uses: &mut BTreeMap<&'a str, Vec<&'a [(String, Type)]>>) {
     match ty {
-        Type::Struct { name, fields } if is_merkle_tree_digest(name, fields) => {}
         Type::Struct { name, fields } => {
             if library_struct(name, fields).is_none() {
                 let seen = uses.entry(name).or_default();

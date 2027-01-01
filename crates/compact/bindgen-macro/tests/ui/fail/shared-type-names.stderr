@@ -22,6 +22,14 @@ error: the contract uses different types with the name `Status`, and the binding
   |
   = note: this error originates in the macro `compact_bindgen::contract` (in Nightly builds, run with -Z macro-backtrace for more info)
 
+error: the contract uses different types with the name `Maybe`, and the bindings cannot tell them apart. Export each of them, with an import prefix when two modules declare the name. For a struct with a size parameter an export does not help, because the analyzed IR declares it at one fixed size
+ --> tests/ui/fail/shared-type-names.rs:7:1
+  |
+7 | compact_bindgen::contract!("../../../../tests/fixtures/compiled/struct-refusals/compiler/analyzed-ir.sexp");
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: this error originates in the macro `compact_bindgen::contract` (in Nightly builds, run with -Z macro-backtrace for more info)
+
 error: the contract uses different types with the name `Item`, and the bindings cannot tell them apart. Export each of them, with an import prefix when two modules declare the name. For a struct with a size parameter an export does not help, because the analyzed IR declares it at one fixed size
  --> tests/ui/fail/shared-type-names.rs:7:1
   |

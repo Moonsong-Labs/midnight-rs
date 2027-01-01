@@ -98,7 +98,9 @@ pub struct ContractInfo {
     pub text: String,
     /// The artifact that `text` holds, with the names that the types have in
     /// their modules. The fields below hold the parts of it that the generator
-    /// reads, with the names that the contract exports.
+    /// reads, with the names that the contract exports. There, a struct of the
+    /// standard library that binds to a runtime type has
+    /// `CompactStandardLibrary.` before its name.
     pub ir: crate::ir::AnalyzedIr,
     pub circuits: Vec<Circuit>,
     pub witnesses: Vec<crate::ir::Witness>,

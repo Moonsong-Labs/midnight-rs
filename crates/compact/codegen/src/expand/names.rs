@@ -11,7 +11,7 @@ use crate::ir::{AdtArg, AnalyzedIr, ProgramElement, Type};
 
 use super::data_types::is_zswap_coin_public_key;
 use super::generics::unify;
-use super::types::{is_merkle_tree_digest, library_struct};
+use super::types::{LIBRARY, library_shape};
 
 /// The structs and the enums that a contract exports, in the order of the
 /// artifact: the exported name of each, and its type under the name in its
@@ -42,9 +42,12 @@ impl<'a> ExportedTypes<'a> {
     /// with its own names inside, so all the instances of a generic struct
     /// agree on the names inside it. When several declarations give one type,
     /// the last one names it, as in compactc's TypeScript.
+    ///
+    /// The declaration decides whether a struct inside a generic struct is the
+    /// standard library's, so the type arguments cannot change that.
     pub(crate) fn rename(&self, ty: &Type) -> Type {
-        if is_library_type(ty) {
-            return self.rename_inside(ty);
+        if let Some(name) = library_name(ty) {
+            return with_name(&name, self.rename_inside(ty));
         }
         let declaration = self.0.iter().rev().find_map(|(name, declared)| {
             let mut args = HashMap::new();
@@ -64,16 +67,17 @@ impl<'a> ExportedTypes<'a> {
     }
 }
 
-/// Whether `ty` is a struct of the standard library that the bindings know by
-/// its name.
-fn is_library_type(ty: &Type) -> bool {
+/// The name of `ty` in the bindings when it is a struct of the standard library
+/// that they know by its name and its shape.
+fn library_name(ty: &Type) -> Option<String> {
     let Type::Struct { name, fields } = ty else {
-        return false;
+        return None;
     };
-    library_struct(name, fields).is_some()
-        || is_merkle_tree_digest(name, fields)
-        || is_zswap_coin_public_key(name, fields)
-        || *ty == Type::contract_address()
+    if library_shape(name, fields).is_some() {
+        return Some(format!("{LIBRARY}{name}"));
+    }
+    let declared = is_zswap_coin_public_key(name, fields) || *ty == Type::contract_address();
+    declared.then(|| name.clone())
 }
 
 /// The struct or the enum `ty` with the name `name`.

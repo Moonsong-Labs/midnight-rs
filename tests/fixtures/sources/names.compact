@@ -1,5 +1,5 @@
 pragma language_version >= 0.23;
-import CompactStandardLibrary;
+import { Map, Maybe as Std_Maybe } from CompactStandardLibrary;
 
 // Compact names that Rust or the generated code uses for something else.
 
@@ -23,12 +23,20 @@ export struct Into { value: Uint<8> }
 export struct Send { value: Uint<8> }
 export struct Sync { value: Uint<8> }
 
+// The name of a standard-library struct. `Maybe<Boolean, Uint<32>>` has the
+// fields of the library's `Maybe<Uint<32>>` too.
+export struct Maybe<F, T> { is_some: F, value: T }
+export struct Graded<F> { score: Maybe<F, Uint<32>> }
+
 export ledger contracts: Map<Uint<8>, Circuits>;
 export ledger mode: Simulator;
 export ledger boxed: Box;
 export ledger name: String;
 export ledger to$tal: Uint<64>;
 export ledger scores: Map<[Result, P], Uint<64>>;
+export ledger passed: Graded<Boolean>;
+export ledger grade: Graded<Uint<8>>;
+export ledger best: Std_Maybe<Uint<64>>;
 
 witness secret(ps: Uint<64>): Uint<64>;
 
