@@ -13,15 +13,21 @@ export ledger tags: Hidden<Bytes<32>>;
 export ledger two: Sized<2>;
 export ledger three: Sized<3>;
 
-// Two enums, and an enum beside a struct, that share a name.
+// Two enums, an enum beside a struct, and a struct beside one that only the
+// leaf of a tree holds, that share a name.
 module A {
   export enum Status { open, closed }
+  export struct Key { id: Field }
   export ledger status: Status;
+  export ledger key: Key;
 }
 module B {
   export enum Status { draft, live, dead }
   export enum Item { only }
+  export struct Key { tag: Bytes<32> }
+  export struct Leaf { key: Key }
   export ledger status: Status;
+  export ledger leaves: MerkleTree<4, Leaf>;
   export ledger item: Item;
 }
 import A prefix A_;
@@ -39,4 +45,4 @@ export { Graded, passed, grade };
 
 export struct Item { id: Field }
 export ledger item: Item;
-export { A_status, B_status, B_item };
+export { A_status, A_key, B_status, B_leaves, B_item };
