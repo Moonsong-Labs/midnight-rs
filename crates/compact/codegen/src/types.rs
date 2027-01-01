@@ -96,8 +96,11 @@ fn version_family(version: &str) -> Option<String> {
 pub struct ContractInfo {
     /// The text of the artifact, which the bindings embed.
     pub text: String,
-    /// The artifact that `text` holds. The fields below hold the parts of it
-    /// that the generator reads.
+    /// The artifact that `text` holds, with the names that the types have in
+    /// their modules. The fields below hold the parts of it that the generator
+    /// reads, with the names that the contract exports. There, a struct of the
+    /// standard library that binds to a runtime type has
+    /// `CompactStandardLibrary.` before its name.
     pub ir: crate::ir::AnalyzedIr,
     pub circuits: Vec<Circuit>,
     pub witnesses: Vec<crate::ir::Witness>,
@@ -109,7 +112,7 @@ pub struct ContractInfo {
     /// constructor. `Some(Err(_))` names the construct of the constructor that
     /// the interpreter cannot run.
     pub constructor: Option<Result<crate::ir::Circuit, String>>,
-    /// The declarations of the structs that the contract exports, by struct
+    /// The declarations of the structs that the contract exports, by exported
     /// name.
     pub struct_declarations: HashMap<String, StructDeclaration>,
 }
@@ -139,13 +142,12 @@ pub struct StructDeclaration {
 /// the analyzed IR (`analyzed-ir.sexp`).
 #[derive(Debug)]
 pub struct LedgerField {
+    /// The name the contract exports this field under. A field that the
+    /// contract does not export has the name that its module declares, with
+    /// its state index when another field has that name too.
     pub name: String,
     pub index: FieldIndex,
     pub storage: StorageKind,
-    /// Whether this field was declared with `export ledger` in the Compact
-    /// source. Non-exported fields are still on-chain but are hidden from
-    /// the generated SDK surface.
-    pub exported: bool,
     /// Element type for `Cell`, `Set`, `List`, `MerkleTree` and
     /// `HistoricMerkleTree` storage. Absent for `Counter` and `Map`.
     pub element_type: Option<crate::ir::Type>,
@@ -197,7 +199,8 @@ pub struct Circuit {
     /// own identifier is the internal one the artifact uses.
     pub name: String,
     /// The circuit as the artifact defines it: arguments, result type, body,
-    /// and the exported/pure/proof flags.
+    /// and the exported/pure/proof flags. The types in the signature have their
+    /// exported names, and the types in the body the names in their modules.
     pub def: crate::ir::Circuit,
 }
 

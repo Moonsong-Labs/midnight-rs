@@ -218,10 +218,10 @@ fn mint_probe_info() -> compact_codegen::types::ContractInfo {
 #[test]
 fn the_recipient_argument_type_carries_its_nested_layout() {
     let info = mint_probe_info();
-    let mint = common::exported_circuit(&info, "mint");
+    let mint = info.ir.circuit("mint").expect("the probe exports mint");
 
     let recipient = &mint
-        .arguments()
+        .arguments
         .iter()
         .find(|a| a.name.name() == "recipient")
         .expect("mint takes a recipient argument")

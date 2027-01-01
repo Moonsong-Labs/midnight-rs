@@ -14,9 +14,9 @@ use proc_macro2::Ident;
 use crate::ir::{AdtArg, Type};
 use crate::types::{ContractInfo, StructDeclaration};
 
-use super::data_types::{named_types, rust_fields};
+use super::data_types::{bound_types, rust_fields};
 use super::helpers::make_ident;
-use super::types::{is_merkle_tree_digest, library_struct};
+use super::types::library_struct;
 
 /// The Compact structs whose uses give different Rust fields: each binds to
 /// one generic Rust struct, or the bindings refuse it.
@@ -27,12 +27,10 @@ pub(crate) struct GenericStructs<'a> {
     /// The structs that bind to one generic Rust struct, with the declaration
     /// that gives its fields.
     bound: HashMap<&'a str, &'a StructDeclaration>,
-    /// The structs that the bindings refuse, with the reason.
-    refused: HashMap<&'a str, String>,
 }
 
 impl<'a> GenericStructs<'a> {
-    /// Decide how each struct that the generated code names binds.
+    /// Decide how each struct that the contract uses binds.
     ///
     /// A struct binds generically only when its uses give different Rust
     /// fields. A use names a generic struct with its type arguments, so a
@@ -40,39 +38,29 @@ impl<'a> GenericStructs<'a> {
     /// decision repeats until it adds no struct.
     ///
     /// A struct with no exported declaration, or with a use that does not
-    /// match its declaration, is refused.
+    /// match its declaration, does not bind generically. The bindings then
+    /// refuse a use whose Rust fields differ from those of the first use.
     pub(crate) fn resolve(info: &'a ContractInfo) -> Self {
         let mut uses = BTreeMap::new();
-        for ty in named_types(info) {
+        for ty in bound_types(info) {
             collect_uses(ty, &mut uses);
         }
         let mut generics = GenericStructs::default();
         loop {
-            let split: Vec<&'a str> = uses
+            let split: Vec<_> = uses
                 .iter()
-                .filter(|(name, _)| !generics.decided(name))
+                .filter(|(name, _)| !generics.bound.contains_key(*name))
                 .filter(|(_, fields)| differ(fields, &generics))
-                .map(|(name, _)| *name)
+                .filter_map(|(name, fields)| {
+                    let declaration = info.struct_declarations.get(*name)?;
+                    let bound = fields.iter().all(|fields| matches(declaration, fields));
+                    bound.then_some((*name, declaration))
+                })
                 .collect();
             if split.is_empty() {
                 return generics;
             }
-            for name in split {
-                let declaration = info.struct_declarations.get(name);
-                match declaration {
-                    Some(declaration)
-                        if uses[name].iter().all(|fields| matches(declaration, fields)) =>
-                    {
-                        generics.bound.insert(name, declaration);
-                    }
-                    Some(_) => {
-                        generics.refused.insert(name, unmatched_declaration(name));
-                    }
-                    None => {
-                        generics.refused.insert(name, no_declaration(name));
-                    }
-                }
-            }
+            generics.bound.extend(split);
         }
     }
 
@@ -80,38 +68,12 @@ impl<'a> GenericStructs<'a> {
     pub(crate) fn declaration(&self, name: &str) -> Option<&'a StructDeclaration> {
         self.bound.get(name).copied()
     }
-
-    /// Why the bindings refuse `name`, when they do.
-    pub(crate) fn refusal(&self, name: &str) -> Option<&str> {
-        self.refused.get(name).map(String::as_str)
-    }
-
-    fn decided(&self, name: &str) -> bool {
-        self.bound.contains_key(name) || self.refused.contains_key(name)
-    }
-}
-
-fn no_declaration(name: &str) -> String {
-    format!(
-        "the Compact struct `{name}` has two instantiations with different fields, and the \
-         contract does not export it. Export `{name}`, so that the bindings give it one generic \
-         Rust struct"
-    )
-}
-
-fn unmatched_declaration(name: &str) -> String {
-    format!(
-        "the Compact struct `{name}` has an instantiation whose fields do not match its \
-         declaration. The analyzed IR prints each size parameter of a declaration as a fixed \
-         size, so the bindings cannot bind a struct that takes a size parameter at another size"
-    )
 }
 
 /// The fields of each use of a struct in `ty`, by struct name, each set of
 /// fields once. A standard-library struct binds to its own generic type.
 fn collect_uses<'a>(ty: &'a Type, uses: &mut BTreeMap<&'a str, Vec<&'a [(String, Type)]>>) {
     match ty {
-        Type::Struct { name, fields } if is_merkle_tree_digest(name, fields) => {}
         Type::Struct { name, fields } => {
             if library_struct(name, fields).is_none() {
                 let seen = uses.entry(name).or_default();
@@ -231,7 +193,11 @@ fn unify_fields<'d, 't>(
 
 /// Whether `ty` is `pattern` with each type variable of `pattern` replaced by
 /// one type, which `args` collects.
-fn unify<'d, 't>(pattern: &'d Type, ty: &'t Type, args: &mut HashMap<&'d str, &'t Type>) -> bool {
+pub(crate) fn unify<'d, 't>(
+    pattern: &'d Type,
+    ty: &'t Type,
+    args: &mut HashMap<&'d str, &'t Type>,
+) -> bool {
     match (pattern, ty) {
         (Type::TypeVar(param), _) => *args.entry(param.as_str()).or_insert(ty) == ty,
         (

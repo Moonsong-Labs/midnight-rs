@@ -776,11 +776,11 @@ fn emit_initial_state(
                 }
                 Some(_) => {
                     field_defs.push(quote! { #[doc = #doc] pub #field_name: AlignedValue });
-                    let source_name = &field.name;
+                    let indices = field_indices_expr(&field_const_ident(&field.name), &field.index);
                     field_defaults.push(quote! {
                         #field_name: midnight_contract::runtime::default_cell(
                             #ledger_name::__ir(),
-                            #source_name,
+                            #indices,
                         )
                     });
                     quote! { StateValue::from(self.#field_name.clone()) }

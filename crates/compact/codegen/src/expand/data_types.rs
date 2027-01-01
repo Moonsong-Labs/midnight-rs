@@ -4,14 +4,11 @@ use proc_macro2::{Ident, Literal, TokenStream};
 use quote::quote;
 
 use crate::ir::{AdtArg, Type};
-use crate::types::{ContractInfo, StorageKind};
+use crate::types::ContractInfo;
 
 use super::generics::{GenericStructs, type_params};
-use super::helpers::{make_ident, to_pascal_case};
-use super::types::{
-    MAX_TUPLE_LEN, alignment_expr, declared_type, is_merkle_tree_digest, library_struct,
-    type_to_tokens,
-};
+use super::helpers::{make_ident, refuse_shared_names, to_pascal_case};
+use super::types::{MAX_TUPLE_LEN, alignment_expr, declared_type, library_struct, type_to_tokens};
 
 /// The items that the bindings declare for the contract's structs and enums.
 #[derive(Default)]
@@ -29,15 +26,8 @@ pub(crate) fn emit_data_types(
     emitted: &mut HashMap<String, Type>,
 ) -> TokenStream {
     let mut items = Items::default();
-    for type_node in named_types(info) {
-        collect_types(type_node, generics, emitted, &mut items, true);
-    }
-
-    // Generated code never names a tree's element type, so it comes last and
-    // only adds a struct that no other position declared.
-    let tree_elements = info.ledger.iter().filter(|field| is_tree(field.storage));
-    for type_node in tree_elements.filter_map(|field| field.element_type.as_ref()) {
-        collect_types(type_node, generics, emitted, &mut items, false);
+    for type_node in bound_types(info) {
+        collect_types(type_node, generics, emitted, &mut items);
     }
 
     let Items { definitions, impls } = items;
@@ -61,15 +51,17 @@ pub(crate) fn emit_data_types(
     }
 }
 
-/// The types that generated code names, in the order that the bindings
-/// declare them: the types of the ledger fields other than trees, the
-/// arguments and the result of each circuit, the arguments of the
-/// constructor, and the arguments and the result of each witness.
-pub(super) fn named_types(info: &ContractInfo) -> Vec<&Type> {
+/// The types that the contract uses, in the order that the bindings declare
+/// them: the types of the ledger fields, the arguments and the result of each
+/// circuit, the arguments of the constructor, and the arguments and the result
+/// of each witness.
+///
+/// No accessor names the type of a Merkle tree's leaf, but a caller builds a
+/// leaf to find its path.
+pub(super) fn bound_types(info: &ContractInfo) -> Vec<&Type> {
     let ledger = info
         .ledger
         .iter()
-        .filter(|field| !is_tree(field.storage))
         .flat_map(|field| [&field.element_type, &field.key, &field.value])
         .flatten();
     let circuits = info.circuits.iter().flat_map(|circuit| {
@@ -93,31 +85,22 @@ pub(super) fn named_types(info: &ContractInfo) -> Vec<&Type> {
         .collect()
 }
 
-fn is_tree(storage: StorageKind) -> bool {
-    matches!(
-        storage,
-        StorageKind::MerkleTree | StorageKind::HistoricMerkleTree
-    )
-}
-
 /// Collect the struct and enum definitions that `node` needs.
 ///
 /// A struct that `generics` binds generically gets one generic Rust struct.
-/// Any other struct name serves one Rust struct. With `refuse_collisions`, a
-/// second instantiation that renders other Rust fields is a compile error.
+/// Any other name serves one Rust type, and `emitted` holds the first Compact
+/// type of each. Another type of the same name is a compile error.
 fn collect_types(
     node: &Type,
     generics: &GenericStructs,
     emitted: &mut HashMap<String, Type>,
     items: &mut Items,
-    refuse_collisions: bool,
 ) {
     match node {
-        Type::Struct { name, fields } if is_merkle_tree_digest(name, fields) => {}
         Type::Struct { name, fields } => {
             if library_struct(name, fields).is_some() {
                 for (_, field_ty) in fields {
-                    collect_types(field_ty, generics, emitted, items, refuse_collisions);
+                    collect_types(field_ty, generics, emitted, items);
                 }
                 return;
             }
@@ -125,7 +108,7 @@ fn collect_types(
                 // Each instantiation can hold other types.
                 let first = emitted.insert(name.clone(), node.clone()).is_none();
                 for (_, field_ty) in fields {
-                    collect_types(field_ty, generics, emitted, items, refuse_collisions);
+                    collect_types(field_ty, generics, emitted, items);
                 }
                 if first {
                     let params = type_params(declaration, generics);
@@ -137,31 +120,17 @@ fn collect_types(
                 Some(Type::Struct {
                     fields: first_fields,
                     ..
-                }) => {
-                    if rust_fields(first_fields, generics) == rust_fields(fields, generics) {
-                        // The same Rust fields can still hold structs that differ.
-                        for (_, field_ty) in fields {
-                            collect_types(field_ty, generics, emitted, items, refuse_collisions);
-                        }
-                    } else if refuse_collisions {
-                        let msg = generics.refusal(name).map_or_else(
-                            || {
-                                format!(
-                                    "the Compact struct `{name}` has two instantiations with \
-                                     different fields, and the bindings give one Rust struct per \
-                                     name"
-                                )
-                            },
-                            str::to_string,
-                        );
-                        items.impls.push(quote! { compile_error!(#msg); });
+                }) if rust_fields(first_fields, generics) == rust_fields(fields, generics) => {
+                    // The same Rust fields can still hold structs that differ.
+                    for (_, field_ty) in fields {
+                        collect_types(field_ty, generics, emitted, items);
                     }
                 }
-                Some(_) => {}
+                Some(_) => items.impls.push(refuse_shared_type(name)),
                 None => {
                     emitted.insert(name.clone(), node.clone());
                     for (_, field_ty) in fields {
-                        collect_types(field_ty, generics, emitted, items, refuse_collisions);
+                        collect_types(field_ty, generics, emitted, items);
                     }
                     emit_struct_items(name, &[], fields, generics, items);
                     if is_zswap_coin_public_key(name, fields) {
@@ -172,34 +141,36 @@ fn collect_types(
                 }
             }
         }
-        Type::Enum { name, variants } => {
-            if emitted.insert(name.clone(), node.clone()).is_none() {
+        Type::Enum { name, variants } => match emitted.get(name) {
+            Some(first) if first == node => {}
+            Some(_) => items.impls.push(refuse_shared_type(name)),
+            None => {
+                emitted.insert(name.clone(), node.clone());
                 let path = declared_type(name);
                 items
                     .definitions
                     .push(emit_enum(&make_ident(name), variants));
                 items.impls.extend([
+                    refuse_shared_names(
+                        &format!("variants of the enum `{name}`"),
+                        variants.iter().map(String::as_str),
+                        |variant| variant_ident(variant).to_string(),
+                    ),
                     emit_enum_aligned(&path),
                     emit_enum_try_from_value_slice(&path, name, variants),
                     emit_enum_into_value(&path),
                 ]);
             }
-        }
+        },
         Type::Alias { ty: inner, .. } | Type::Vector { ty: inner, .. } => {
-            collect_types(inner, generics, emitted, items, refuse_collisions);
+            collect_types(inner, generics, emitted, items);
         }
         Type::Tuple(types) => {
             for t in types {
-                collect_types(t, generics, emitted, items, refuse_collisions);
+                collect_types(t, generics, emitted, items);
             }
         }
-        Type::Contract { .. } => collect_types(
-            &Type::contract_address(),
-            generics,
-            emitted,
-            items,
-            refuse_collisions,
-        ),
+        Type::Contract { .. } => collect_types(&Type::contract_address(), generics, emitted, items),
         // Leaf types that map directly to built-in or runtime Rust types --
         // no user-defined type definitions need to be emitted for these.
         Type::Boolean
@@ -213,13 +184,25 @@ fn collect_types(
         Type::Adt { args, .. } => {
             for arg in args {
                 if let AdtArg::Type(t) = arg {
-                    collect_types(t, generics, emitted, items, refuse_collisions);
+                    collect_types(t, generics, emitted, items);
                 }
             }
         }
         // Rejected at load by `artifact::check_type`; unreachable here.
         Type::TypeVar(_) | Type::Unknown => {}
     }
+}
+
+/// The compile error for two types with the name `name`, as an item or as a
+/// type.
+pub(super) fn refuse_shared_type(name: &str) -> TokenStream {
+    let msg = format!(
+        "the contract uses different types with the name `{name}`, and the bindings cannot tell \
+         them apart. Export each of them, with an import prefix when two modules declare the \
+         name. For a struct with a size parameter an export does not help, because the analyzed \
+         IR declares it at one fixed size"
+    );
+    quote! { compile_error! { #msg } }
 }
 
 /// The fields of the Rust struct that a struct type generates: each name with
@@ -256,7 +239,7 @@ fn emit_struct_items(
 
 /// Returns true if this struct is the standard library's `ZswapCoinPublicKey`:
 /// a single field `bytes: Bytes<32>`.
-fn is_zswap_coin_public_key(name: &str, fields: &[(String, Type)]) -> bool {
+pub(super) fn is_zswap_coin_public_key(name: &str, fields: &[(String, Type)]) -> bool {
     name == "ZswapCoinPublicKey" && matches!(fields, [(field, Type::Bytes(32))] if field == "bytes")
 }
 
@@ -393,9 +376,13 @@ fn enum_variants(elements: &[String]) -> (Vec<Ident>, Vec<Literal>) {
         .map(|(i, v)| {
             #[allow(clippy::cast_possible_truncation)]
             let idx = Literal::u8_unsuffixed(i as u8);
-            (make_ident(&to_pascal_case(v)), idx)
+            (variant_ident(v), idx)
         })
         .unzip()
+}
+
+fn variant_ident(name: &str) -> Ident {
+    make_ident(&to_pascal_case(name))
 }
 
 fn emit_enum(ident: &Ident, elements: &[String]) -> TokenStream {

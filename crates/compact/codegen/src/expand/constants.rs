@@ -3,7 +3,7 @@ use quote::quote;
 
 use crate::types::{FieldIndex, LedgerField};
 
-use super::helpers::{Lit, make_ident};
+use super::helpers::{Lit, make_ident, refuse_shared_names};
 
 /// The name of the constant that holds the state index of the ledger field
 /// `field_name`.
@@ -29,5 +29,11 @@ pub(crate) fn emit_field_constants(fields: &[LedgerField]) -> TokenStream {
         })
         .collect();
 
-    quote! { #(#items)* }
+    let shared = refuse_shared_names(
+        "ledger fields",
+        fields.iter().map(|field| field.name.as_str()),
+        |name| field_const_ident(name).to_string(),
+    );
+
+    quote! { #(#items)* #shared }
 }

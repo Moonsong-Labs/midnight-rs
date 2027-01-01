@@ -3,6 +3,7 @@ use quote::quote;
 
 use crate::ir::{Curve, FieldType, Type, uint_byte_width};
 
+use super::data_types::refuse_shared_type;
 use super::generics::{GenericStructs, type_args};
 use super::helpers::{Lit, make_ident};
 
@@ -71,9 +72,6 @@ pub(crate) fn type_to_tokens(ty: &Type, generics: &GenericStructs) -> TokenStrea
             let inner: Vec<_> = types.iter().map(|t| type_to_tokens(t, generics)).collect();
             quote! { (#(#inner),*) }
         }
-        Type::Struct { name, fields } if is_merkle_tree_digest(name, fields) => {
-            quote! { MerkleTreeDigest }
-        }
         Type::Struct { name, fields } => {
             if let Some(library) = library_struct(name, fields) {
                 return library_struct_tokens(library, generics);
@@ -87,13 +85,7 @@ pub(crate) fn type_to_tokens(ty: &Type, generics: &GenericStructs) -> TokenStrea
                     let args = args.into_iter().map(|t| type_to_tokens(t, generics));
                     quote! { #path<#(#args),*> }
                 }
-                None => {
-                    let msg = format!(
-                        "the Compact struct `{name}` has an instantiation whose fields do not \
-                         match its declaration"
-                    );
-                    quote! { compile_error!(#msg) }
-                }
+                None => refuse_shared_type(name),
             }
         }
         Type::Enum { name, .. } => declared_type(name),
@@ -148,21 +140,43 @@ pub(crate) fn uint_tokens(maxval: &num_bigint::BigUint) -> TokenStream {
     }
 }
 
-/// A standard-library struct that binds to a generic `compact_runtime` type,
-/// with the types of its parameters.
+/// Goes before the name of each standard-library struct that binds to a
+/// runtime type. No Compact name holds a `.`.
+pub(crate) const LIBRARY: &str = "CompactStandardLibrary.";
+
+/// A standard-library struct that binds to a runtime type, with the types of
+/// its parameters.
 pub(crate) enum LibraryStruct<'t> {
     Maybe(&'t Type),
     Either(&'t Type, &'t Type),
+    /// Binds to the ledger's `MerkleTreeDigest`.
+    MerkleTreeDigest,
     MerkleTreePathEntry,
-    MerkleTreePath { depth: u64, leaf: &'t Type },
+    MerkleTreePath {
+        depth: u64,
+        leaf: &'t Type,
+    },
 }
 
-/// The standard-library struct that a struct is, or `None` for any other
-/// struct.
+/// The standard-library struct that a struct of the loaded contract is, or
+/// `None` for a struct of the contract.
+///
+/// Only the name decides. A struct of the contract can take the shape of a
+/// library struct from its type arguments, such as `Maybe<Boolean, Field>` of
+/// `struct Maybe<A, B> { is_some: A, value: B }`.
+pub(crate) fn library_struct<'t>(
+    name: &str,
+    fields: &'t [(String, Type)],
+) -> Option<LibraryStruct<'t>> {
+    library_shape(name.strip_prefix(LIBRARY)?, fields)
+}
+
+/// The standard-library struct that has the name `name` and the shape of
+/// `fields`.
 ///
 /// The shape decides, because the analyzed IR names a struct but gives no
 /// type arguments for it.
-pub(crate) fn library_struct<'t>(
+pub(crate) fn library_shape<'t>(
     name: &str,
     fields: &'t [(String, Type)],
 ) -> Option<LibraryStruct<'t>> {
@@ -177,26 +191,20 @@ pub(crate) fn library_struct<'t>(
         {
             Some(LibraryStruct::Either(a, b))
         }
-        (
-            "MerkleTreePathEntry",
-            [
-                (sibling, Type::Struct { name, fields }),
-                (goes_left, Type::Boolean),
-            ],
-        ) if sibling == "sibling"
-            && goes_left == "goes_left"
-            && is_merkle_tree_digest(name, fields) =>
+        ("MerkleTreeDigest", [(field, Type::Field(FieldType::Native))]) if field == "field" => {
+            Some(LibraryStruct::MerkleTreeDigest)
+        }
+        ("MerkleTreePathEntry", [(sibling, digest), (goes_left, Type::Boolean)])
+            if sibling == "sibling"
+                && goes_left == "goes_left"
+                && matches!(shape_of(digest), Some(LibraryStruct::MerkleTreeDigest)) =>
         {
             Some(LibraryStruct::MerkleTreePathEntry)
         }
         ("MerkleTreePath", [(leaf, t), (path, Type::Vector { len, ty: entry })])
             if leaf == "leaf"
                 && path == "path"
-                && matches!(
-                    entry.as_ref(),
-                    Type::Struct { name, fields }
-                        if name == "MerkleTreePathEntry" && library_struct(name, fields).is_some()
-                ) =>
+                && matches!(shape_of(entry), Some(LibraryStruct::MerkleTreePathEntry)) =>
         {
             Some(LibraryStruct::MerkleTreePath {
                 depth: *len,
@@ -207,7 +215,16 @@ pub(crate) fn library_struct<'t>(
     }
 }
 
-/// The `compact_runtime` type that `library` binds to.
+/// The [`library_shape`] of a type inside a library struct, before and after
+/// the load puts [`LIBRARY`] before its name.
+fn shape_of(ty: &Type) -> Option<LibraryStruct<'_>> {
+    let Type::Struct { name, fields } = ty else {
+        return None;
+    };
+    library_shape(name.strip_prefix(LIBRARY).unwrap_or(name), fields)
+}
+
+/// The runtime type that `library` binds to.
 fn library_struct_tokens(library: LibraryStruct, generics: &GenericStructs) -> TokenStream {
     match library {
         LibraryStruct::Maybe(t) => {
@@ -218,6 +235,7 @@ fn library_struct_tokens(library: LibraryStruct, generics: &GenericStructs) -> T
             let (a, b) = (type_to_tokens(a, generics), type_to_tokens(b, generics));
             quote! { midnight_contract::runtime::Either<#a, #b> }
         }
+        LibraryStruct::MerkleTreeDigest => quote! { MerkleTreeDigest },
         LibraryStruct::MerkleTreePathEntry => {
             quote! { midnight_contract::runtime::MerkleTreePathEntry }
         }
@@ -227,13 +245,6 @@ fn library_struct_tokens(library: LibraryStruct, generics: &GenericStructs) -> T
             quote! { midnight_contract::runtime::MerkleTreePath<#depth, #t> }
         }
     }
-}
-
-/// Whether a struct is the standard library's `MerkleTreeDigest`, which binds
-/// to the ledger's `MerkleTreeDigest`.
-pub(crate) fn is_merkle_tree_digest(name: &str, fields: &[(String, Type)]) -> bool {
-    name == "MerkleTreeDigest"
-        && matches!(fields, [(field, Type::Field(FieldType::Native))] if field == "field")
 }
 
 // --- Opaque type mapping ---
