@@ -14,7 +14,7 @@ use proc_macro2::Ident;
 use crate::ir::{AdtArg, Type};
 use crate::types::{ContractInfo, StructDeclaration};
 
-use super::data_types::{named_types, rust_fields};
+use super::data_types::{bound_types, rust_fields};
 use super::helpers::make_ident;
 use super::types::{is_merkle_tree_digest, library_struct};
 
@@ -30,7 +30,7 @@ pub(crate) struct GenericStructs<'a> {
 }
 
 impl<'a> GenericStructs<'a> {
-    /// Decide how each struct that the generated code names binds.
+    /// Decide how each struct that the contract uses binds.
     ///
     /// A struct binds generically only when its uses give different Rust
     /// fields. A use names a generic struct with its type arguments, so a
@@ -42,7 +42,7 @@ impl<'a> GenericStructs<'a> {
     /// refuse a use whose Rust fields differ from those of the first use.
     pub(crate) fn resolve(info: &'a ContractInfo) -> Self {
         let mut uses = BTreeMap::new();
-        for ty in named_types(info) {
+        for ty in bound_types(info) {
             collect_uses(ty, &mut uses);
         }
         let mut generics = GenericStructs::default();

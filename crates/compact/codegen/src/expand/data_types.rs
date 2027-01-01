@@ -4,7 +4,7 @@ use proc_macro2::{Ident, Literal, TokenStream};
 use quote::quote;
 
 use crate::ir::{AdtArg, Type};
-use crate::types::{ContractInfo, StorageKind};
+use crate::types::ContractInfo;
 
 use super::generics::{GenericStructs, type_params};
 use super::helpers::{make_ident, refuse_shared_names, to_pascal_case};
@@ -29,15 +29,8 @@ pub(crate) fn emit_data_types(
     emitted: &mut HashMap<String, Type>,
 ) -> TokenStream {
     let mut items = Items::default();
-    for type_node in named_types(info) {
-        collect_types(type_node, generics, emitted, &mut items, true);
-    }
-
-    // Generated code never names a tree's element type, so it comes last and
-    // only adds a struct that no other position declared.
-    let tree_elements = info.ledger.iter().filter(|field| is_tree(field.storage));
-    for type_node in tree_elements.filter_map(|field| field.element_type.as_ref()) {
-        collect_types(type_node, generics, emitted, &mut items, false);
+    for type_node in bound_types(info) {
+        collect_types(type_node, generics, emitted, &mut items);
     }
 
     let Items { definitions, impls } = items;
@@ -61,15 +54,17 @@ pub(crate) fn emit_data_types(
     }
 }
 
-/// The types that generated code names, in the order that the bindings
-/// declare them: the types of the ledger fields other than trees, the
-/// arguments and the result of each circuit, the arguments of the
-/// constructor, and the arguments and the result of each witness.
-pub(super) fn named_types(info: &ContractInfo) -> Vec<&Type> {
+/// The types that the contract uses, in the order that the bindings declare
+/// them: the types of the ledger fields, the arguments and the result of each
+/// circuit, the arguments of the constructor, and the arguments and the result
+/// of each witness.
+///
+/// No accessor names the type of a Merkle tree's leaf, but a caller builds a
+/// leaf to find its path.
+pub(super) fn bound_types(info: &ContractInfo) -> Vec<&Type> {
     let ledger = info
         .ledger
         .iter()
-        .filter(|field| !is_tree(field.storage))
         .flat_map(|field| [&field.element_type, &field.key, &field.value])
         .flatten();
     let circuits = info.circuits.iter().flat_map(|circuit| {
@@ -93,32 +88,23 @@ pub(super) fn named_types(info: &ContractInfo) -> Vec<&Type> {
         .collect()
 }
 
-fn is_tree(storage: StorageKind) -> bool {
-    matches!(
-        storage,
-        StorageKind::MerkleTree | StorageKind::HistoricMerkleTree
-    )
-}
-
 /// Collect the struct and enum definitions that `node` needs.
 ///
 /// A struct that `generics` binds generically gets one generic Rust struct.
 /// Any other name serves one Rust type, and `emitted` holds the first Compact
-/// type of each. With `refuse_collisions`, another type of the same name is a
-/// compile error.
+/// type of each. Another type of the same name is a compile error.
 fn collect_types(
     node: &Type,
     generics: &GenericStructs,
     emitted: &mut HashMap<String, Type>,
     items: &mut Items,
-    refuse_collisions: bool,
 ) {
     match node {
         Type::Struct { name, fields } if is_merkle_tree_digest(name, fields) => {}
         Type::Struct { name, fields } => {
             if library_struct(name, fields).is_some() {
                 for (_, field_ty) in fields {
-                    collect_types(field_ty, generics, emitted, items, refuse_collisions);
+                    collect_types(field_ty, generics, emitted, items);
                 }
                 return;
             }
@@ -126,7 +112,7 @@ fn collect_types(
                 // Each instantiation can hold other types.
                 let first = emitted.insert(name.clone(), node.clone()).is_none();
                 for (_, field_ty) in fields {
-                    collect_types(field_ty, generics, emitted, items, refuse_collisions);
+                    collect_types(field_ty, generics, emitted, items);
                 }
                 if first {
                     let params = type_params(declaration, generics);
@@ -141,15 +127,14 @@ fn collect_types(
                 }) if rust_fields(first_fields, generics) == rust_fields(fields, generics) => {
                     // The same Rust fields can still hold structs that differ.
                     for (_, field_ty) in fields {
-                        collect_types(field_ty, generics, emitted, items, refuse_collisions);
+                        collect_types(field_ty, generics, emitted, items);
                     }
                 }
-                Some(_) if refuse_collisions => items.impls.push(refuse_shared_type(name)),
-                Some(_) => {}
+                Some(_) => items.impls.push(refuse_shared_type(name)),
                 None => {
                     emitted.insert(name.clone(), node.clone());
                     for (_, field_ty) in fields {
-                        collect_types(field_ty, generics, emitted, items, refuse_collisions);
+                        collect_types(field_ty, generics, emitted, items);
                     }
                     emit_struct_items(name, &[], fields, generics, items);
                     if is_zswap_coin_public_key(name, fields) {
@@ -162,8 +147,7 @@ fn collect_types(
         }
         Type::Enum { name, variants } => match emitted.get(name) {
             Some(first) if first == node => {}
-            Some(_) if refuse_collisions => items.impls.push(refuse_shared_type(name)),
-            Some(_) => {}
+            Some(_) => items.impls.push(refuse_shared_type(name)),
             None => {
                 emitted.insert(name.clone(), node.clone());
                 let path = declared_type(name);
@@ -183,20 +167,14 @@ fn collect_types(
             }
         },
         Type::Alias { ty: inner, .. } | Type::Vector { ty: inner, .. } => {
-            collect_types(inner, generics, emitted, items, refuse_collisions);
+            collect_types(inner, generics, emitted, items);
         }
         Type::Tuple(types) => {
             for t in types {
-                collect_types(t, generics, emitted, items, refuse_collisions);
+                collect_types(t, generics, emitted, items);
             }
         }
-        Type::Contract { .. } => collect_types(
-            &Type::contract_address(),
-            generics,
-            emitted,
-            items,
-            refuse_collisions,
-        ),
+        Type::Contract { .. } => collect_types(&Type::contract_address(), generics, emitted, items),
         // Leaf types that map directly to built-in or runtime Rust types --
         // no user-defined type definitions need to be emitted for these.
         Type::Boolean
@@ -210,7 +188,7 @@ fn collect_types(
         Type::Adt { args, .. } => {
             for arg in args {
                 if let AdtArg::Type(t) = arg {
-                    collect_types(t, generics, emitted, items, refuse_collisions);
+                    collect_types(t, generics, emitted, items);
                 }
             }
         }

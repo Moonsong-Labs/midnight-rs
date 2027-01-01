@@ -2,17 +2,19 @@ pragma language_version >= 0.23;
 import CompactStandardLibrary;
 
 // Struct instantiations that the bindings accept. Two instantiations that give
-// the same Rust struct share it, and a tree's element type is never named. A
-// Maybe holds a vector of enum members.
+// the same Rust struct share it. Only a tree holds the second instantiation of
+// Note. A Maybe holds a vector of enum members.
 
 export enum Color { red, green }
 export struct Pair<T> { first: T, second: T }
+export struct Note<T> { owner: T, value: Uint<64> }
 export type Amount = Uint<64>;
 
 export ledger amounts: Pair<Amount>;
 export ledger counts: Pair<Uint<64>>;
 export ledger colors: Maybe<Vector<2, Color>>;
-export ledger pairs: MerkleTree<4, Pair<Field>>;
+export ledger last: Note<Field>;
+export ledger notes: MerkleTree<4, Note<Bytes<32>>>;
 
 export circuit second_color(c: Maybe<Vector<2, Color>>): Color {
   assert(c.is_some, "no colors");
